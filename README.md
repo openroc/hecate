@@ -295,6 +295,9 @@ Note: Chromium's fake camera (`--use-fake-device-for-media-stream`) reports a tr
 | `evidence/play-pubdht3.png` | Screenshot of in-app playback on mac13 | `3a60587dea71efe685d6c36ff1f2585d6d9cfcc4b2e095bd6fc9c81db2ebcf55` |
 | `evidence/seq-latejoin-fakecam.webm` | Stream received on late join under the new protocol (fake camera broadcasting), 68 fragments / 699,579 B | `f1afa946fa8b29dd4b76579548a76b92284e911c1fedb332339e1b465e39bd46` |
 | `evidence/seq-latejoin-realcam.webm` | Stream received on late join under the new protocol (**real** camera broadcasting), 56 fragments / 1,342,345 B | `ae7b50d234bb768e12417a7ac44f03474c9cc890705982dbe28e3b120e66568a` |
+| `evidence/mesh30-report.json` | 30-peer mesh report (room `mesh30k#k9`, keep alive on) — 9/9 assertions pass | `b6f2438ff47501ac87f1a5e08d98dcb709024f3498c73b3a8a8e21abedb3018f` |
+| `evidence/mesh-recovery-report.json` | 30-peer dropout/recovery report (room `meshrec30r#k9`, keep alive on) — 57/57 assertions pass | `aa7848f125345b4616c292c0591c292508da9d86c42e1a5d37b4a63015a35fa0` |
+| `evidence/mesh-recovery-keepalive-off-report.json` | Same scenario with keep alive **disabled** (room `meshrec30off#k9`) — 57/57 assertions pass, and the bootstrap-watermark pattern is still present (the attribution evidence) | `78b7ffe0d0b72ce0e7c991658257592c328bc07861140e9b8772ed65243f1345` |
 
 The two `.webm` files are byte-level evidence (compare with the peer via `sha256sum`); the two `.png` files are reference material only and were **not verified pixel by pixel**. The positive evidence for playback capability is the `client>> playback … err=0` line in the subscriber's log.
 
@@ -416,19 +419,44 @@ with the fields that would pin the mechanism down (`seqHasHoles`, `bootstrapRecv
 | --- | --- | --- |
 | First attempt (room `meshrec30k#k9`) | on | 1 FAIL — the viewer coverage assertion failed |
 | Control A (room `meshrec30m#k9`) | on (3 s) | 27/27 PASS |
-| Control B (room `meshrec30n#k9`) | off (`--keepalive-ms 600000`, i.e. effectively disabled) | 27/27 PASS — **the same symptom still reproduced** |
-| Control C (room `meshrec30p#k9`) | on, 6 rounds | 6 FAIL — reproducible with keep alive on |
+| Control B (room `meshrec30n#k9`) | off (`--keepalive-ms 600000`, i.e. effectively disabled) | 27/27 PASS — no FAIL was raised in that run |
+| Control C (room `meshrec30p#k9`) | on, 6 rounds | 6 FAIL — the coverage assertion failed again |
 
 (The control runs above were executed with the **pre-refactor assertion framework**, hence 27 assertions
-instead of 57; they are a diagnostic comparison, not part of the final 57/57 artefact.)
+instead of 57; they are a diagnostic comparison, not part of the final 57/57 artefact. Their raw logs were
+temporary and have been recycled.)
 
-**Conclusion: keep alive is not the cause.** The symptom reproduces with keep alive disabled (control B), and
-the mechanism is visible in the data: every incomplete online viewer had `seqHasHoles = true` and had received
-at least one bootstrap frame, and the missing ranges were **identical and contiguous** across viewers
-(e.g. 28-39, 97-108). That is the **bootstrap watermark being inherited downstream**: bootstrap pushes the
-continuity counter to the watermark and skips the missing media, and a relay that has already jumped over
-that range can never deliver it to its own downstream peers. This is a direct consequence of "the live stream
-must stay contiguous", not a packet loss caused by the dropout.
+Because "no FAIL was raised" is a weaker statement than "the pattern was absent", the attribution was then
+**re-measured with the current script and the current assertions**, so that the claim rests on a
+reproducible artefact rather than on a diagnostic run whose logs are gone:
+
+```powershell
+# same seed, same outage plan, keep alive effectively disabled (600000 ms)
+node scripts\p2p-mesh-recovery-test.js --peers 30 --room meshrec30off#k9 `
+  --bootstrap 127.0.0.1:49737 --port-base 50360 --settle-ms 60000 --interval 400 `
+  --chunk-size 20000 --drop-count 5 --outage-ms 3000,12000,3000,12000 --seed 20261224 `
+  --recover-ms 60000 --catchup-ms 60000 --keepalive-ms 600000 --out evidence\mesh-recovery-keepalive-off-report.json
+```
+
+`evidence/mesh-recovery-keepalive-off-report.json` — **keep alive OFF, 57/57 assertions pass**, and the
+attribution data shows the **same pattern is present**:
+
+| Round | Online viewers complete | Incomplete | Attribution of every missing range |
+| --- | --- | --- | --- |
+| 1 (3 s) | 24/24 | 0 | — |
+| 2 (12 s) | 24/24 | 0 | — |
+| 3 (3 s) | 19/24 | 5 | all 5 are `historical:bootstrap-watermark` (`bootstrapRecv=1`, `seqHasHoles=true`), ranges 26-67 / 27-67 / 63-67 / 26-66 |
+| 4 (12 s) | 19/24 | 5 | all 5 are `historical:bootstrap-watermark`, same ranges |
+
+**Conclusion: keep alive is not the cause.** With keep alive **disabled** the identical bootstrap-watermark
+pattern still appears (and in this run it even affects more viewers), so it cannot be attributed to the
+keep-alive frames. The mechanism is visible in the data of both runs: every incomplete online viewer had
+`seqHasHoles = true` and had received at least one bootstrap frame, and the missing ranges were **identical
+and contiguous** across viewers. That is the **bootstrap watermark being inherited downstream**: bootstrap
+pushes the continuity counter to the watermark and skips the missing media, and a relay that has already
+jumped over that range can never deliver it to its own downstream peers. This is a direct consequence of
+"the live stream must stay contiguous", not a packet loss caused by the dropout — and, as the assertion
+labels say, such a range is **attributable**, not unexplained loss.
 
 ### Reproducing
 

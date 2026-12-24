@@ -359,6 +359,9 @@ node scripts\p2p-test.js --role sub --room demo --dht-port 49739 --firewalled tr
 | `evidence/play-pubdht3.png` | mac13 应用内播放截图 | `3a60587dea71efe685d6c36ff1f2585d6d9cfcc4b2e095bd6fc9c81db2ebcf55` |
 | `evidence/seq-latejoin-fakecam.webm` | 新协议下迟到加入（假摄像头开播）收到的流，68 片 / 699,579 B | `f1afa946fa8b29dd4b76579548a76b92284e911c1fedb332339e1b465e39bd46` |
 | `evidence/seq-latejoin-realcam.webm` | 新协议下迟到加入（**真**摄像头开播）收到的流，56 片 / 1,342,345 B | `ae7b50d234bb768e12417a7ac44f03474c9cc890705982dbe28e3b120e66568a` |
+| `evidence/mesh30-report.json` | 30 peer 组网报告（房间 `mesh30k#k9`，保活开）——9/9 断言全过 | `b6f2438ff47501ac87f1a5e08d98dcb709024f3498c73b3a8a8e21abedb3018f` |
+| `evidence/mesh-recovery-report.json` | 30 peer 掉线恢复报告（房间 `meshrec30r#k9`，保活开）——57/57 断言全过 | `aa7848f125345b4616c292c0591c292508da9d86c42e1a5d37b4a63015a35fa0` |
+| `evidence/mesh-recovery-keepalive-off-report.json` | 同一场景、**关掉保活**（房间 `meshrec30off#k9`）——57/57 断言全过，且 bootstrap 水位线模式照样出现（这就是归因证据） | `78b7ffe0d0b72ce0e7c991658257592c328bc07861140e9b8772ed65243f1345` |
 
 两份 `.webm` 是字节级证据（可用 `sha256sum` 与对端比对），两份 `.png` 只作参考，**未做逐像素校验**；
 播放能力的正向证据是订阅端日志里的 `client>> playback … err=0`。
@@ -483,18 +486,40 @@ node scripts\p2p-mesh-test.js --peers 30 --room mesh30k#k9 --bootstrap 127.0.0.1
 | --- | --- | --- |
 | 首次尝试（房间 `meshrec30k#k9`） | 开 | 1 条 FAIL——观众覆盖断言不通过 |
 | 对照 A（房间 `meshrec30m#k9`） | 开（3 s） | 27/27 通过 |
-| 对照 B（房间 `meshrec30n#k9`） | 关（`--keepalive-ms 600000`，等价于不启用） | 27/27 通过——**同样的症状照样复现** |
-| 对照 C（房间 `meshrec30p#k9`） | 开、6 轮 | 6 条 FAIL——保活开时同样可复现 |
+| 对照 B（房间 `meshrec30n#k9`） | 关（`--keepalive-ms 600000`，等价于不启用） | 27/27 通过——**那一轮没有报 FAIL** |
+| 对照 C（房间 `meshrec30p#k9`） | 开、6 轮 | 6 条 FAIL——覆盖断言再次不通过 |
 
 （上表这几组对照跑的是**断言改造前**的框架，所以是 27 组而不是 57 组；
-它们是诊断性对照，不属于最终 57/57 的那份产物。）
+它们是诊断性对照，不属于最终 57/57 的那份产物，且原始日志是一次性的、已经回收。）
 
-**结论：与保活无因果关系。** 关掉保活的对照组 B 同样复现该症状；而机制在数据里看得见：
-所有内容不完整的在线观众都满足 `seqHasHoles = true` 且 `bootstrapRecv ≥ 1`，
-缺失区间在观众之间**完全相同且连续**（例如 28-39、97-108）。这正是
-**bootstrap 水位线沿转发链被下游继承**：bootstrap 把连续序号推到水位线并跳过缺失媒体，
+因为「那一轮没报 FAIL」只是比「该模式没有出现」**更弱**的结论，所以归因又用**当前脚本、
+当前断言**重测了一遍，让结论落在一份**可复现的产物**上，而不是落在日志已回收的诊断跑上：
+
+```powershell
+# 同一个种子、同一套掉线计划，保活等价于关闭（600000 ms）
+node scripts\p2p-mesh-recovery-test.js --peers 30 --room meshrec30off#k9 `
+  --bootstrap 127.0.0.1:49737 --port-base 50360 --settle-ms 60000 --interval 400 `
+  --chunk-size 20000 --drop-count 5 --outage-ms 3000,12000,3000,12000 --seed 20261224 `
+  --recover-ms 60000 --catchup-ms 60000 --keepalive-ms 600000 --out evidence\mesh-recovery-keepalive-off-report.json
+```
+
+`evidence/mesh-recovery-keepalive-off-report.json`——**保活关闭，57/57 断言全过**，
+而归因数据显示**同样的模式照样出现**：
+
+| 轮次 | 在线观众完整 | 不完整 | 每段缺口的归因 |
+| --- | --- | --- | --- |
+| 第 1 轮（3 s） | 24/24 | 0 | — |
+| 第 2 轮（12 s） | 24/24 | 0 | — |
+| 第 3 轮（3 s） | 19/24 | 5 | 5 个全是 `historical:bootstrap-watermark`（`bootstrapRecv=1`、`seqHasHoles=true`），区间 26-67 / 27-67 / 63-67 / 26-66 |
+| 第 4 轮（12 s） | 19/24 | 5 | 5 个全是 `historical:bootstrap-watermark`，区间同上 |
+
+**结论：与保活无因果关系。** 保活**关闭**时同样的 bootstrap 水位线模式照样出现（这次波及的观众还更多），
+因此它不可能是保活帧造成的。机制在两轮的数据里都看得见：所有内容不完整的在线观众都满足
+`seqHasHoles = true` 且 `bootstrapRecv ≥ 1`，缺失区间在观众之间**完全相同且连续**。
+这正是 **bootstrap 水位线沿转发链被下游继承**：bootstrap 把连续序号推到水位线并跳过缺失媒体，
 而已经跳过那段的中继**永远无法**再把它投递给自己的下游。
-这是「直播流必须连续」这一设计的必然结果，不是掉线造成的丢流。
+这是「直播流必须连续」这一设计的必然结果，不是掉线造成的丢流——而且正如断言命名所示，
+这类缺口是**可归因**的，不是「无法解释的丢包」。
 
 ### 复现命令
 
