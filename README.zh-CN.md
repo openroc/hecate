@@ -513,7 +513,8 @@ node scripts\p2p-mesh-recovery-test.js --peers 30 --room meshrec30off#k9 `
 | 第 3 轮（3 s） | 19/24 | 5 | 5 个全是 `historical:bootstrap-watermark`（`bootstrapRecv=1`、`seqHasHoles=true`），区间 26-67 / 27-67 / 63-67 / 26-66 |
 | 第 4 轮（12 s） | 19/24 | 5 | 5 个全是 `historical:bootstrap-watermark`，区间同上 |
 
-**结论：与保活无因果关系。** 保活**关闭**时同样的 bootstrap 水位线模式照样出现（这次波及的观众还更多），
+**结论：与保活无因果关系。** 保活**关闭**时**同一类**历史 bootstrap 水位线缺口照样出现
+（具体区间逐轮而异：这次是 26-67 / 27-67 / 63-67 / 26-66，保活开启那次是 26-68 / 27-68），
 因此它不可能是保活帧造成的。机制在两轮的数据里都看得见：所有内容不完整的在线观众都满足
 `seqHasHoles = true` 且 `bootstrapRecv ≥ 1`，缺失区间在观众之间**完全相同且连续**。
 这正是 **bootstrap 水位线沿转发链被下游继承**：bootstrap 把连续序号推到水位线并跳过缺失媒体，

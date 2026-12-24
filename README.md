@@ -448,9 +448,10 @@ attribution data shows the **same pattern is present**:
 | 3 (3 s) | 19/24 | 5 | all 5 are `historical:bootstrap-watermark` (`bootstrapRecv=1`, `seqHasHoles=true`), ranges 26-67 / 27-67 / 63-67 / 26-66 |
 | 4 (12 s) | 19/24 | 5 | all 5 are `historical:bootstrap-watermark`, same ranges |
 
-**Conclusion: keep alive is not the cause.** With keep alive **disabled** the identical bootstrap-watermark
-pattern still appears (and in this run it even affects more viewers), so it cannot be attributed to the
-keep-alive frames. The mechanism is visible in the data of both runs: every incomplete online viewer had
+**Conclusion: keep alive is not the cause.** With keep alive **disabled** the **same class** of
+bootstrap-watermark gaps still appears (the exact ranges vary from run to run — 26-67 / 27-67 / 63-67 /
+26-66 here, 26-68 / 27-68 in the keep-alive-on run), so it cannot be attributed to the keep-alive frames.
+The mechanism is visible in the data of both runs: every incomplete online viewer had
 `seqHasHoles = true` and had received at least one bootstrap frame, and the missing ranges were **identical
 and contiguous** across viewers. That is the **bootstrap watermark being inherited downstream**: bootstrap
 pushes the continuity counter to the watermark and skips the missing media, and a relay that has already
