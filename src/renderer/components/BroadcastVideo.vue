@@ -384,8 +384,7 @@ export default {
             self.objectUrl = URL.createObjectURL(mediaSource)
             video.src = self.objectUrl
         },
-        cleanupMediaSource(keepPendingData = false) {
-            const self = this
+        cleanupMediaSource(keepPendingData = false) {            const self = this
 
             if (self.sourceBuffer) {
                 try {
@@ -425,6 +424,13 @@ export default {
                     console.warn('video load failed', e)
                 }
             }
+        },
+        // 主播发来兜底包（init 段 + 关键帧尾巴）时，之前的流要作废重建
+        resetMediaSource() {
+            const self = this
+            console.log('resetMediaSource')
+            self.cleanupMediaSource(false)
+            self.setupMediaSource()
         },
         handleDataPushed() {
             const self = this
@@ -637,6 +643,18 @@ export default {
                 const blob = new Blob([payload.data], { type: 'video/webm' })
                 self.datalist.push(blob)
                 self.handleDataPushed()
+            })
+        }
+
+        // 主播发来「init 段 + 关键帧尾巴」的兜底包时，之前那一段流要作废，
+        // 否则两段流会被拼在一起，解码必然出错。
+        if (window.main && window.main.p2pOnReset) {
+            window.main.p2pOnReset((payload) => {
+                const self = this
+                if (self.mode !== "client") return
+                if (!payload || payload.roomId !== self.roomId) return
+                console.log('p2p stream reset: 重建 MediaSource')
+                self.resetMediaSource()
             })
         }
     },

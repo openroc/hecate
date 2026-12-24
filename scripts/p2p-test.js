@@ -124,11 +124,13 @@ async function main() {
     for (const name of files) {
       if (Date.now() > deadline) break
       const buf = fs.readFileSync(path.join(dir, name))
-      const n = room.broadcastMedia(buf)
+      const res = room.publishMedia(buf)
       sentBytes.push(buf)
       sent += 1
-      if (sent % 10 === 0 || n === 0) {
-        console.log(`[p2p] 已发 ${sent}/${files.length} 片 (${buf.length} B) -> ${n} 个 peer`)
+      if (sent % 10 === 0 || res.sent === 0) {
+        console.log(
+          `[p2p] 已发 ${sent}/${files.length} 片 (${buf.length} B) seq=${res.seq} -> ${res.sent} 个 peer`
+        )
       }
       await sleep(interval)
     }
@@ -145,13 +147,17 @@ async function main() {
     let received = 0
     let bytes = 0
 
-    room.on('media', (payload) => {
+    room.on('media', (m) => {
+      const payload = Buffer.isBuffer(m.payload) ? m.payload : Buffer.from(m.payload)
       received += 1
       bytes += payload.length
       chunks.push(payload)
       if (framer) framer.push(payload)
       if (received % 10 === 0) {
-        console.log(`[p2p] 已收 ${received} 片 / ${bytes} B / peers=${room.conns.size}`)
+        console.log(
+          `[p2p] 已收 ${received} 片 / ${bytes} B / seq=${m.seq} / peers=${room.conns.size} ` +
+            `parent=${room.hasParent ? 'yes' : 'no'} children=${room.children.size}`
+        )
       }
     })
 
@@ -167,6 +173,11 @@ async function main() {
     console.log(`  DHT 状态   : ${JSON.stringify(room.diagnostics())}`)
     console.log(`  收到分片数 : ${received}`)
     console.log(`  收到字节数 : ${bytes}`)
+    console.log(`  连续序号   : selfSeq=${room.selfSeq} recvHigh=${room.recvHigh}`)
+    console.log(
+      `  转发统计   : relayed=${room.stats.relayed} filled=${room.stats.filled} ` +
+        `gaps=${room.stats.gaps} stale=${room.stats.stale} bootstrapRecv=${room.stats.bootstrapRecv}`
+    )
     console.log(`  接收侧 sha256 = ${sha256(Buffer.concat(chunks))}`)
     if (framer) {
       console.log(`  init 段    : ${framer.initSegment ? framer.initSegment.length + ' B' : '(缺失)'}`)

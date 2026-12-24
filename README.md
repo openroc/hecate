@@ -62,6 +62,7 @@ public/                    静态资源（favicon）
 scripts/                   dev-electron.js / install-electron.js
 scripts/dht-node.js        自建 DHT 引导节点（局域网内做 peer 发现）
 scripts/p2p-test.js        P2P 收发验证 CLI（pub/sub）
+scripts/p2p-relay-test.js  转发链确定性测试（内存管道连 pub→mid→leaf，不依赖网络）
 ```
 
 ## 直播链路（P2P）
@@ -73,13 +74,63 @@ scripts/p2p-test.js        P2P 收发验证 CLI（pub/sub）
 ```
 
 - 房间号 `roomId` 经 `sha256` 得 32 字节 topic，hyperswarm 在该 topic 上发现 peer 并直接建连。
-- 主进程拿到 hyperswarm 的 connection 后，**直接把媒体分片写进去**（`src/main/p2p.js` 的 `broadcastMedia`），
+  带密钥时用 `sha256(secret + '\0' + roomId)`，见下文「房间鉴权」。
+- 主进程拿到 hyperswarm 的 connection 后，**直接把媒体分片写进去**（`src/main/p2p.js` 的 `publishMedia`），
   没有任何 http/flv 中转。
-- 帧格式为长度前缀：`1 字节类型 + 4 字节 uint32BE 长度 + 负载`（`0x01` = 媒体分片）。
-  hyperswarm 的 connection 是字节流，一次 data 事件可能合并多帧、也可能把一帧劈开，必须按长度切帧。
+- 帧格式为长度前缀，统一 14 字节帧头：`1 字节类型 + 1 字节 flags + 8 字节 uint64BE 包序号 + 4 字节 uint32BE 长度 + 负载`。
+  hyperswarm 的 connection 是字节流，一次 data 事件可能合并多帧、也可能把一帧劈开，必须按长度切帧；
+  **每条连接一个独立的解析器**（共用一个解析器会让多条连接的字节交错、解析出垃圾）。
 - 同一进程内的多个房间**共享同一个 HyperDHT 实例**（每个房间自建 DHT 会去抢同一个 UDP 端口而 EADDRINUSE）。
 - 旧的 WebSocket 服务仍然保留为回退/对照链路：渲染层默认走 P2P，`HECATE_P2P=0` 可切回 WS；
   `HECATE_P2P_FORWARD_WS=1` 会让 P2P 收到的分片同时往 WS 房间推一份。
+
+### 观众互转：包序号 + 树形转发
+
+主播只负责源头；观众之间可以互相转发，谁离主播近谁就当中继。
+
+**包序号（package number）**：主播给每个媒体分片分配一个**房间级全局递增**的序号，
+转发链上**原样保留**（不重新编号），所以任意两个 peer 都能比较序号：
+
+- `seq == selfSeq + 1` → 连续，交给渲染层（MediaSource 只收到连续的字节，不会解不出画面）；
+- `seq > selfSeq + 1` → 有缺口，记下来并向上游发 `REQ` 索要；
+- `seq <= selfSeq` → 过期/重复包，直接丢弃（不会污染连续性）。
+
+**帧类型**
+
+| 类型 | 含义 |
+| --- | --- |
+| `0x01 FRAME_MEDIA` | 媒体包。`seq` = 包序号；`flags` bit0 = `FILL`（补发包，不推进连续性）、bit1 = `BOOTSTRAP`（init 段 + 关键帧尾巴的兜底包） |
+| `0x02 FRAME_REQ` | 索要数据包。`seq` = 想要的起始序号，负载 = `count(u32) | wantInit(u8)` |
+| `0x03 FRAME_STATE` | 建链后互换状态。`seq` = 我已连续收到的最大序号，负载 = `peerId(8) | parentId(8) | role(1)` |
+
+`parentId` 里放的是**「我选的 parent 的 peerId」**，于是「对端把 parentId 设成我」= 对端选了我做上游 = 对端是我的下游。
+
+**树形拓扑**：每个 peer 只有一个上游（parent = 与我相连、序号最大的那个），可以有多个下游。
+数据只从序号大的流向序号小的（`seq` 严格递减 => 不可能成环）。
+上游选举优先级：主播 > 序号更大 > 建连更早 > peerId 更小（最后一条保证不会出现互选成环）。
+
+**补发**：每个节点在窗口内缓存已收的包（默认最近 200 个包且不超过 5 秒），
+收到 `REQ` 就用缓存里的包回应；缓存里没有的继续往上游要。
+主播是唯一能给出「init 段 + 关键帧尾巴」的角色（`BOOTSTRAP` 包），中继会把 `wantInit` 请求往上游转。
+
+**连接数**：每个房间最多保持 **7** 条 peer 连接（超出时踢掉既不是上游也不是下游、序号最小的那个）；
+**媒体关系（上游 + 下游）少于 4** 时，房间会定时 `swarm.flush()` 继续在 DHT 里找 peer。
+
+**迟到加入**：主播在 peer 连上来的那一刻单独给它发 `BOOTSTRAP`（init 段 + 从最近关键帧 Cluster 开始的连续字节）。
+渲染层收到 `BOOTSTRAP` 时会收到 `P2P_RESET`，先重建 `MediaSource` 再追加新流，否则两段流拼在一起必然解不出来。
+
+### 房间鉴权
+
+topic 的派生带上了密钥：
+
+```
+房间码 = 名称#密钥        （例：live#s3cr3t）
+topic  = sha256(密钥 + '\0' + 名称)
+```
+
+密钥也可以由环境变量 `HECATE_ROOM_SECRET` 统一提供，房间码里的 `#密钥` 优先级更高。
+**没有密钥时退回 `sha256(名称)`**（兼容旧行为），此时公网 DHT 上任何知道房间号的人都能加入，
+日志里会打警告。帧内容本身不加密（每一跳对链路上的 peer 是明文）。
 
 ### DHT 引导节点：默认走公网，自建节点是可选项
 
@@ -229,6 +280,24 @@ node scripts\p2p-test.js --role sub --room demo --dht-port 49739 --firewalled tr
 ⚠️ 口径：这两台机器（Windows 192.168.3.52、mac13 192.168.3.9）在**同一台路由器后面、
 共用同一个公网 IP**（111.197.252.228），所以验证的是「经公网 DHT 做发现 + 打洞/中继成功」，
 不是「两台不同 NAT 之间的连通性」。**不同 NAT 之间的场景尚未验证。**
+
+### 观众互转（包序号 + 树形转发）
+
+| 环节 | 结论 |
+| --- | --- |
+| 转发链逻辑（不依赖网络） | 已验证：`node scripts/p2p-relay-test.js` 用内存管道连 `pub → mid → leaf`（pub 与 leaf **不直连**），7 组断言全过：上游选举、序号在链上原样保留、字节一致、连续性推进、缺口→索要→补发、过期包识别、连接数上限 7 |
+| 真实 DHT 上的观众中继 | 已验证：本机一个主播 + **两个**观众同房间，第二个观众的 `parent` 是**第一个观众**（不是主播），数据经观众中继送达；两端各收 23 片 / 1,564,909 B，sha256 与发送侧一致（`98b5a3e3…`），`selfSeq=23` 连续、`gaps=0`、`stale=0` |
+| 应用级（主播 + 迟到加入的订阅端） | 已验证：Electron 应用开播后 12 秒加入的订阅端先收到 `BOOTSTRAP`（1172 B，upto seq=31），再收 68 片直播包，`selfSeq=98`、`gaps=0`；收到的流 ffmpeg 解出 **437 帧 / 22.10 s**，`signalstats` YMIN 0 / YMAX 255 / YDIF 4.7（有画面变化） |
+| 房间密钥 | 已验证：不同密钥 -> 不同 topic；相同密钥 -> 相同 topic；无密钥时退回旧行为 |
+| 真实摄像头在新协议下 | 已验证：Electron 用真摄像头（`Full HD webcam (1bcf:2283)`，600x300@30）开播，订阅端先收 `BOOTSTRAP`（4002 B，upto seq=15）再收 56 片直播包，`selfSeq=70`、`gaps=0`、`stale=0`；ffmpeg 解出 **481 帧 / 17.94 s**，`signalstats` YMIN 6 / YAVG 125 / YMAX 255 / YDIF 4.53 |
+
+⚠️ 口径：本轮的转发验证都在**同一台机器**（本机 127.0.0.1）或同一局域网内完成，
+跨 NAT 场景下「主播不可直连、只能靠观众接力」的真实链路**尚未验证**；
+「媒体关系数少于 4 就继续找 peer」这条依赖 DHT 的行为只做了代码实现，没有构造出对应的网络条件来验证。
+
+⚠️ 口径（协议版本）：上面两节「公网 DHT 引导」「真实摄像头采集」的历史结论是在**旧帧格式**
+（5 字节帧头、没有包序号、没有转发）下测出来的；换成带包序号的新协议后，
+只在本机重新验证过（见本节）。**mac13 上还没有部署新协议并复测。**
 
 ### 真实摄像头采集
 

@@ -100,7 +100,18 @@ class P2PHub {
     const dht = await this._ensureDht()
     const room = new P2PRoom(roomId, {
       dht,
-      role: 'peer'
+      role: 'peer',
+      // 主播侧提供「init 段 + 关键帧尾巴」：中继没有这个能力，
+      // 会把 wantInit 请求往上游转，直到传到主播。
+      getBootstrap: () => {
+        const init = entry.framer.initSegment
+        const tail = entry.framer.lateJoinTail()
+        if (!init && !tail) return null
+        const parts = []
+        if (init) parts.push(init)
+        if (tail) parts.push(tail)
+        return { bytes: Buffer.concat(parts), watermark: room.outSeq }
+      }
     })
     entry.room = room
 
@@ -112,17 +123,16 @@ class P2PHub {
       const id = peerInfo && peerInfo.id ? peerInfo.id.toString('hex').slice(0, 16) : '?'
       this.logger.info(`p2p peer connected room=${roomId} peer=${id}`)
 
-      // 迟到加入：补发初始化段 + 关键帧尾巴（只发给这一个 peer）
+      // 迟到加入：主播端单独给它补发「初始化段 + 从最近关键帧 Cluster 开始的连续字节」。
       // 注意：framer 里没有 init 说明本机还没开播过，不需要补发。
-      const init = entry.framer.initSegment
-      if (init) {
-        room.sendToPeer(conn, init)
-        this.logger.info(`p2p sent init segment room=${roomId} peer=${id} (${init.byteLength} B)`)
-      }
-      const tail = entry.framer.lateJoinTail()
-      if (tail && tail.byteLength > 0) {
-        room.sendToPeer(conn, tail)
-        this.logger.info(`p2p sent live tail room=${roomId} peer=${id} (${tail.byteLength} B)`)
+      if (room.role === 'pub') {
+        const boot = room.getBootstrap ? room.getBootstrap() : null
+        if (boot && boot.bytes && boot.bytes.byteLength > 0) {
+          room.sendBootstrap(conn, boot.bytes, boot.watermark)
+          this.logger.info(
+            `p2p sent bootstrap room=${roomId} peer=${id} (${boot.bytes.byteLength} B, upto seq=${boot.watermark})`
+          )
+        }
       }
     })
 
@@ -135,11 +145,18 @@ class P2PHub {
       this.logger.warn(`p2p conn error room=${roomId}: ${err.message}`)
     })
 
-    // 远端来的媒体分片 -> 转发给本房间的订阅者（渲染层）
-    room.on('media', (payload) => {
-      const buf = Buffer.isBuffer(payload) ? payload : Buffer.from(payload)
+    // 远端来的媒体分片 -> 转发给本房间的订阅者（渲染层）。
+    // 只有「连续」的包才会走到这里（room 内部维护 selfSeq 连续性），
+    // 所以渲染层拿到的字节顺序始终是连续的。
+    room.on('media', (m) => {
+      const buf = Buffer.isBuffer(m.payload) ? m.payload : Buffer.from(m.payload)
       for (const wc of entry.subscribers) {
         try {
+          // bootstrap（init 段 + 关键帧尾巴）意味着流被重置，
+          // 渲染层要先重建 MediaSource，否则会把两段流拼在一起解不出来。
+          if (m.bootstrap) {
+            try { wc.send('P2P_RESET', { roomId }) } catch { /* ignore */ }
+          }
           wc.send('P2P_MEDIA', { roomId, data: buf })
         } catch (err) {
           this.logger.warn(`p2p forward failed room=${roomId}: ${err.message}`)
@@ -191,7 +208,8 @@ class P2PHub {
 
   /**
    * 主播端：把一个媒体分片广播给所有已连上的 peer。
-   * @returns {number} 写出的连接数
+   * 包序号在 room 里分配（房间级全局递增），转发链上原样保留。
+   * @returns {{seq:number, sent:number}}
    */
   async publish(roomId, data) {
     const entry = await this._room(roomId)
@@ -199,10 +217,13 @@ class P2PHub {
     // framer 与广播必须同步：framer 里记的是「已经广播出去」的字节，
     // 这样迟到者拿到的 tail 才不会和新分片重叠。
     entry.framer.push(buf)
-    const sent = entry.room.broadcastMedia(buf)
+    const res = entry.room.publishMedia(buf)
+    // WS 回退链路：publish 走的一定是「直播中的连续包」，补发包/兜底包不会到这里
     this.forward(roomId, buf)
-    this.logger.debug(`p2p publish room=${roomId} ${buf.byteLength} B -> ${sent} peer(s)`)
-    return sent
+    this.logger.debug(
+      `p2p publish room=${roomId} ${buf.byteLength} B seq=${res.seq} -> ${res.sent} peer(s)`
+    )
+    return res
   }
 
   /** 房间诊断信息 */

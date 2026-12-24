@@ -29,6 +29,8 @@ const autoBroadcast = readArg('--hecate-auto-broadcast=', '0') === '1'
 
 /** 已注册的媒体回调（渲染层可以注册多个，按 roomId 自行过滤） */
 const mediaListeners = new Set()
+/** 已注册的「流重置」回调（bootstrap 兜底包到达时，渲染层要重建 MediaSource） */
+const resetListeners = new Set()
 
 ipcRenderer.on('P2P_MEDIA', (_event, payload) => {
   if (!payload || !payload.data) return
@@ -41,6 +43,16 @@ ipcRenderer.on('P2P_MEDIA', (_event, payload) => {
       cb({ roomId: payload.roomId, data: ab })
     } catch (err) {
       console.warn('p2p media listener failed', err)
+    }
+  }
+})
+
+ipcRenderer.on('P2P_RESET', (_event, payload) => {
+  for (const cb of resetListeners) {
+    try {
+      cb({ roomId: payload && payload.roomId })
+    } catch (err) {
+      console.warn('p2p reset listener failed', err)
     }
   }
 })
@@ -73,6 +85,16 @@ contextBridge.exposeInMainWorld('main', {
   /** 取消所有媒体回调 */
   p2pOffMedia: () => {
     mediaListeners.clear()
+    return true
+  },
+  /** 注册「流重置」回调：bootstrap 兜底包到达时，渲染层需要重建 MediaSource */
+  p2pOnReset: (cb) => {
+    resetListeners.add(cb)
+    return true
+  },
+  /** 取消所有「流重置」回调 */
+  p2pOffReset: () => {
+    resetListeners.clear()
     return true
   },
 })

@@ -317,8 +317,8 @@ ipcMain.handle('p2p:publish', async (event, payload) => {
   if (!roomId) return { ok: false, error: 'empty room id' }
   try {
     const buf = Buffer.from(payload.data)
-    const peers = await hub.publish(roomId, buf)
-    return { ok: true, peers, bytes: buf.byteLength }
+    const res = await hub.publish(roomId, buf)
+    return { ok: true, peers: res.sent, seq: res.seq, bytes: buf.byteLength }
   } catch (err) {
     logger.error(`p2p publish failed room=${roomId}: ${err.message}`)
     return { ok: false, error: err.message }
