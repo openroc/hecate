@@ -520,6 +520,27 @@ async function main() {
   )
   check('收到候选后连接数没有超上限', A.conns.size <= MAX_PEERS, `conns=${A.conns.size}`)
 
+  // 10.11 候选连上的连接确实能参与上游选举（不只是多了一条传输层连接）
+  const elect = makeRoom('candelect#k1', 'candelect', 'peer')
+  elect.swarm = makeFakeSwarm()
+  elect.hop = 5
+  const pkElect = crypto.randomBytes(32)
+  elect._handleCandidates(null, elect._encodeCandidates([cand(pkElect, 1, 1)]))
+  const el = new FakeConn('el')
+  el.remotePublicKey = pkElect
+  elect._onConnection(el, { id: Buffer.alloc(8, 9), publicKey: pkElect })
+  const elPeer = elect.peers.get(el)
+  elPeer.id = Buffer.alloc(8, 9)
+  elPeer.hop = 1 // 对端更靠近主播
+  elect._electParent()
+  check('候选连上的连接被选为上游', elect.parent === el, `parent=${elect.parent ? elect.parent.name : 'null'}`)
+  check(
+    '候选来源的上游被记账',
+    elect.stats.candidateUpstream === 1,
+    `upstream=${elect.stats.candidateUpstream}`
+  )
+  check('该连接被标记为候选来源', elPeer.fromCandidate === true)
+
   console.log('\n== 结果 ==')
   console.log(`断言 ${total} 条，失败 ${failures} 条`)
   if (failures === 0) {

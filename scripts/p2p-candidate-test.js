@@ -13,10 +13,12 @@
 //   - 两个 arm 用**不同的 topic**（room-on / room-off），避免两边的 peer 互相发现；
 //   - 两个 arm 用**不同的端口段**，避免 UDP 端口冲突。
 //
-// 度量：
-//   - 树深度分布（hop 直方图）—— 候选交换应该让「深度」变浅
-//   - 拿到上游的时间（time-to-upstream）—— 候选交换应该让进树更快
+// 度量（下面这些是**观察指标**，不是硬断言 —— 组网拓扑本身有随机性）：
+//   - 树深度分布（hop 直方图）
+//   - 拿到上游的时间（time-to-upstream）
 //   - 候选拨号成功率 —— candidateDialOk / candidateDials
+//   - 候选来源的连接里，有多少真的挂上了上游/下游身份
+//     （candidateConns / candidateParents / candidateUpstream / candidateDownstream）
 //
 // 硬断言（任一条不过 -> exit(1)）：
 //   1. 树根唯一，且是主播
@@ -177,11 +179,17 @@ async function runArm(opts) {
   const peers = instances.map((s) => {
     const parent = s.room.parentPeerId ? s.room.parentPeerId.toString('hex') : null
     const hops = [...s.room.peers.values()].map((p) => p.hop).filter((h) => h !== 0xffff)
+    // 「先当候选、后连上」的连接：看它现在是不是我的上游
+    const parentConn = s.room.parent
+    const parentPeer = parentConn ? s.room.peers.get(parentConn) : null
+    const candConns = [...s.room.peers.values()].filter((p) => p.fromCandidate).length
     return {
       idx: s.idx,
       role: s.role,
       peerId: s.peerIdHex,
       parent,
+      parentFromCandidate: !!(parentPeer && parentPeer.fromCandidate),
+      candConns,
       hop: s.room.hop,
       conns: s.room.conns.size,
       maxConns: s.maxConns,
@@ -264,6 +272,8 @@ async function runArm(opts) {
     dialOk: 0,
     dials: 0,
     dialFail: 0,
+    upstream: 0,
+    downstream: 0,
   }
   for (const p of peers) {
     cand.sent += p.cand.candidatesSent || 0
@@ -280,7 +290,12 @@ async function runArm(opts) {
     cand.dialOk += p.cand.candidateDialOk || 0
     cand.dials += p.cand.candidateDials || 0
     cand.dialFail += p.cand.candidateDialFail || 0
+    cand.upstream += p.cand.candidateUpstream || 0
+    cand.downstream += p.cand.candidateDownstream || 0
   }
+  // 候选来源的连接里，有多少现在正挂着「上游」身份
+  const candidateParents = peers.filter((p) => p.parentFromCandidate).length
+  const candidateConns = peers.reduce((n, p) => n + p.candConns, 0)
 
   const result = {
     arm,
@@ -307,6 +322,9 @@ async function runArm(opts) {
       max: ttus.length ? ttus[ttus.length - 1] : null,
     },
     candidates: cand,
+    /** 候选来源的连接数 / 其中正挂着上游身份的个数（观察指标） */
+    candidateConns,
+    candidateParents,
     dialSuccessRate: cand.dials > 0 ? cand.dialOk / cand.dials : null,
     avgConns: peers.reduce((n, p) => n + p.conns, 0) / peers.length,
     avgRelations: peers.reduce((n, p) => n + p.relations, 0) / peers.length,
@@ -318,6 +336,8 @@ async function runArm(opts) {
       role: p.role,
       hop: p.hop,
       parent: p.parent,
+      parentFromCandidate: p.parentFromCandidate,
+      candConns: p.candConns,
       conns: p.conns,
       maxConns: p.maxConns,
       children: p.children,
@@ -404,7 +424,11 @@ async function main() {
     off.candidates.recv === 0 &&
       off.candidates.added === 0 &&
       off.candidates.dials === 0 &&
-      off.candidates.sent === 0,
+      off.candidates.sent === 0 &&
+      off.candidates.upstream === 0 &&
+      off.candidates.downstream === 0 &&
+      off.candidateConns === 0 &&
+      off.candidateParents === 0,
     JSON.stringify(off.candidates)
   )
 
@@ -435,6 +459,10 @@ async function main() {
       avgConnsOn: on.avgConns,
       avgConnsOff: off.avgConns,
       dialSuccessRateOn: on.dialSuccessRate,
+      candidateConnsOn: on.candidateConns,
+      candidateParentsOn: on.candidateParents,
+      candidateUpstreamOn: on.candidates.upstream,
+      candidateDownstreamOn: on.candidates.downstream,
     },
     assertions,
     assertionFailures: failures.length,
@@ -444,6 +472,13 @@ async function main() {
       '「深度 / 拿到上游的时间」是观察指标，**没有写成硬断言**（组网拓扑本身有随机性，' +
         '把观测值写成断言会变成对随机性的断言）。硬断言只覆盖拓扑不变量与机制开关。',
       '结论只覆盖「同机、同一台机器上的多个 peer 实例」；跨机 / 跨 NAT / 公网 DHT 未验证。',
+      '拨号失败的**具体原因尚未诊断**：报告只记录「8 秒内没连上」这一事实，' +
+        '没有区分「DHT 里找不到对方」「对方连接名额已满」「连接建立后又被踢掉」等原因；' +
+        '报告里的连接名额已满与 hop 门控严格，只能解释「为什么拨号次数只有这么少」，' +
+        '不能解释「为什么这几十次都超时」。',
+      '「候选来源的连接最终挂上上游/下游身份」是观察指标（candidateParents / candidateUpstream / ' +
+        'candidateDownstream），没有写成硬断言 —— 组网拓扑有随机性，这个数可能为 0；' +
+        '「候选连上的连接确实能参与上游选举」由 p2p-relay-test.js 的确定性断言覆盖。',
     ],
   }
 

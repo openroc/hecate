@@ -333,6 +333,9 @@ class P2PRoom extends EventEmitter {
       /** 候选变成真实连接的次数（其中 dialing 是我主动拨的） */
       candidatesConnected: 0,
       candidateDialOk: 0,
+      /** 候选来源的连接被选为上游 / 成为下游的次数（累计，证明候选真的接进了转发树） */
+      candidateUpstream: 0,
+      candidateDownstream: 0,
       /** 主动拨号次数 / 失败次数 */
       candidateDials: 0,
       candidateDialFail: 0,
@@ -881,7 +884,14 @@ class P2PRoom extends EventEmitter {
     this.stats.candidateDials += 1
     try {
       // 复用 hyperswarm 的连接管理：它自带去重 / 优先级 / 重连 / 错误处理，
-      // 不会出现「同一对 peer 两条连接」和「绕过 MAX_PEERS 账目」。
+      // 不会出现「同一对 peer 两条连接」。
+      //
+      // 注意（别把账算在 hyperswarm 头上）：hyperswarm 的 explicit peer 是
+      // **绕过它自己的 `_withinMaxPeers` 因子**的（`_shouldConnectExplicit`），
+      // 所以「连上了几个」这个上限是**本项目**在 `_attach` 里把关的 ——
+      // 超了会挤掉一条既有连接（`_pickVictim`）。
+      // 正因为如此，这里必须自己先卡 `conns.size < MAX_PEERS`：
+      // 否则新连接会把别人挤下线，白抖一轮既有拓扑。
       this.swarm.joinPeer(best.pk)
     } catch (err) {
       best.dialing = false
@@ -899,6 +909,12 @@ class P2PRoom extends EventEmitter {
     this.candidates.delete(key)
     this.stats.candidatesConnected += 1
     if (c.dialing) this.stats.candidateDialOk += 1
+    // 标记这条连接是「先当候选、后连上」的：
+    // 后面它如果被选成上游 / 下游，就能证明候选交换真的接进了转发树，
+    // 而不只是多了一条传输层连接。
+    const conn = this.peerByPub.get(key)
+    const peer = conn ? this.peers.get(conn) : null
+    if (peer) peer.fromCandidate = true
     // 连接已经建立，不需要 hyperswarm 再为它持续重试
     this._leaveSwarmPeer(pk)
   }
@@ -971,6 +987,8 @@ class P2PRoom extends EventEmitter {
         pongSeen: p.pongSeen,
         rtt: p.rtt,
         lastSeen: p.at,
+        /** 这条连接是不是「先当候选、后连上」的 */
+        fromCandidate: !!p.fromCandidate,
       })),
       // 候选人池（阶段二）：pool 是池子大小，items 是池子里的候选明细
       candidates: {
@@ -1061,6 +1079,8 @@ class P2PRoom extends EventEmitter {
       lastSeqSeen: 0,
       /** 主动补齐已经推到的最大序号（避免重复推同一段） */
       fillPushedThrough: 0,
+      /** 这条连接是不是「先当候选、后连上」的（用来实证候选连上后确实参与了上游选举） */
+      fromCandidate: false,
       order: ++connOrder,
       parser: new FrameParser(),
     })
@@ -1272,6 +1292,9 @@ class P2PRoom extends EventEmitter {
     this.parent = best.conn
     this.parentPeerId = best.id
     this.hop = newHop
+    // 候选连上的连接被选为上游 -> 候选交换真的接进了转发树（累计次数）
+    const bestPeer = this.peers.get(best.conn)
+    if (bestPeer && bestPeer.fromCandidate) this.stats.candidateUpstream += 1
     // 告诉对端「我选你做上游」：把 parentId 设成对端的 id
     this._sendState(best.conn)
     this._broadcastState()
@@ -1323,6 +1346,8 @@ class P2PRoom extends EventEmitter {
     // 对端选了我做上游 -> 它是我的下游；否则我不再往它推（避免同一份数据走多条路径）
     if (peer.parentId && this.peerId.equals(peer.parentId)) {
       this.children.add(conn)
+      // 候选连上的连接成了我的下游（对端把我当上游）-> 我在给它转发（累计次数）
+      if (peer.fromCandidate) this.stats.candidateDownstream += 1
       if (this.parent === conn) {
         // 互选成环兜底：对端已经把我当上游，我就不能再当它的上游。
         // （hop 规则下这几乎不会发生，但选举与状态到达之间存在竞态，必须收口。）
