@@ -17,7 +17,14 @@
 //
 
 const { EventEmitter } = require('events')
-const { P2PRoom, FRAME_STATE } = require('../src/main/p2p')
+const crypto = require('crypto')
+const {
+  P2PRoom,
+  FRAME_STATE,
+  FRAME_CANDIDATES,
+  MAX_PEERS,
+  CANDIDATE_ENTRY_LEN,
+} = require('../src/main/p2p')
 
 /** 一条假的连接：write 会把字节投递给对端 */
 class FakeConn extends EventEmitter {
@@ -27,6 +34,8 @@ class FakeConn extends EventEmitter {
     this.peer = null
     this.destroyed = false
     this.written = 0
+    /** 对端的 hyperswarm publicKey（真实连接上由 hyperswarm 填） */
+    this.remotePublicKey = null
     /** 要丢掉的帧类型（用来模拟「旧版本 peer 不支持某个帧」） */
     this.dropTypes = new Set()
   }
@@ -60,7 +69,9 @@ function sleep(ms) {
 }
 
 let failures = 0
+let total = 0
 function check(name, ok, detail) {
+  total += 1
   if (ok) {
     console.log(`  [ok]   ${name}${detail ? ' — ' + detail : ''}`)
   } else {
@@ -88,6 +99,51 @@ function connect(a, b, labelA, labelB) {
   a._attach(ca, { id: Buffer.from(labelA.padEnd(16, '0').slice(0, 16), 'hex') })
   b._attach(cb, { id: Buffer.from(labelB.padEnd(16, '0').slice(0, 16), 'hex') })
   return [ca, cb]
+}
+
+/**
+ * 带 publicKey 的连接：候选交换靠 hyperswarm 的 publicKey（32 字节）定位对端。
+ * 真实连接上这个 key 来自 hyperswarm（出站是 peerInfo.publicKey，入站是 conn.remotePublicKey）。
+ */
+function connectWithKeys(a, b, labelA, labelB, pkA, pkB) {
+  const ca = new FakeConn(labelA)
+  const cb = new FakeConn(labelB)
+  ca.link(cb)
+  ca.remotePublicKey = pkB
+  cb.remotePublicKey = pkA
+  a._attach(ca, { id: Buffer.from(labelA.padEnd(16, '0').slice(0, 16), 'hex'), publicKey: pkB })
+  b._attach(cb, { id: Buffer.from(labelB.padEnd(16, '0').slice(0, 16), 'hex'), publicKey: pkA })
+  return [ca, cb]
+}
+
+/** 假的 swarm：只记录 joinPeer / leavePeer 调用（拨号走 hyperswarm 的连接管理） */
+function makeFakeSwarm() {
+  const calls = { join: [], leave: [] }
+  return {
+    calls,
+    peers: new Map(),
+    keyPair: { publicKey: crypto.randomBytes(32) },
+    connections: new Set(),
+    joinPeer(pk) {
+      calls.join.push(Buffer.from(pk).toString('hex'))
+    },
+    leavePeer(pk) {
+      calls.leave.push(Buffer.from(pk).toString('hex'))
+    },
+    flush() {},
+    leave: async () => {},
+  }
+}
+
+/** 造一个候选条目 */
+function cand(pk, hop, relation) {
+  return {
+    pk,
+    appPeerId: crypto.randomBytes(8),
+    hop,
+    role: 0,
+    relation: relation === undefined ? 1 : relation,
+  }
 }
 
 async function main() {
@@ -293,7 +349,179 @@ async function main() {
   check('bootstrap 水位线的下游不会收到补发帧', kn2.fillSeqs.size === 0,
     `fillSeqs=${[...kn2.fillSeqs].join(',')}`)
 
+  console.log('\n-- 10. 候选人交换：peer 之间交换「已建立媒体关系的 peer」 --')
+
+  // 10.1 候选帧的编解码
+  const cr = makeRoom('cand#k1', 'cr', 'peer')
+  const pkA = crypto.randomBytes(32)
+  const enc = cr._encodeCandidates([cand(pkA, 3, 1)])
+  check('候选载荷长度 = 1 + 44', enc.length === 1 + CANDIDATE_ENTRY_LEN, `len=${enc.length}`)
+  const dec = cr._parseCandidates(enc)
+  check(
+    '候选条目往返一致（publicKey / hop / relation）',
+    !!dec && dec.length === 1 && dec[0].pk.equals(pkA) && dec[0].hop === 3 && dec[0].relation === 1
+  )
+  check(
+    '候选条目带上 appPeerId（8 字节）',
+    !!dec && dec[0].appPeerId.length === 8
+  )
+  check('长度不足的候选帧被整帧丢弃', cr._parseCandidates(Buffer.alloc(10)) === null)
+  check('count 与实际长度不符时整帧丢弃', cr._parseCandidates(enc.subarray(0, 30)) === null)
+  // 一帧最多 8 个候选（协议上限），超了整帧丢弃
+  const overCount = Buffer.alloc(1 + 9 * CANDIDATE_ENTRY_LEN)
+  overCount[0] = 9
+  check('count 超过单帧上限（8）时整帧丢弃', cr._parseCandidates(overCount) === null)
+
+  // 10.2 非法载荷不崩、且不入池
+  const bad = makeRoom('candbad#k1', 'candbad', 'peer')
+  bad.swarm = makeFakeSwarm()
+  bad._handleCandidates(null, Buffer.alloc(7))
+  check('非法长度的候选帧被拒收', bad.stats.candidatesRejected === 1, `rejected=${bad.stats.candidatesRejected}`)
+  check('非法候选帧不会进池', bad.candidates.size === 0)
+
+  // 10.3 收到候选 -> 进池；重复收到 -> 不重复进池
+  const pool = makeRoom('candpool#k1', 'candpool', 'peer')
+  pool.swarm = makeFakeSwarm()
+  pool.hop = 5
+  const pkDup = crypto.randomBytes(32)
+  pool._handleCandidates(null, pool._encodeCandidates([cand(pkDup, 1, 1)]))
+  check('收到的候选进了候选池', pool.candidates.size === 1, `pool=${pool.candidates.size}`)
+  pool._handleCandidates(null, pool._encodeCandidates([cand(pkDup, 1, 1)]))
+  check('重复的候选不重复进池', pool.candidates.size === 1, `pool=${pool.candidates.size}`)
+  check('重复候选被记账', pool.stats.candidatesDup === 1, `dup=${pool.stats.candidatesDup}`)
+
+  // 10.4 已经连上的 peer 不再进候选池
+  const known = makeRoom('candknown#k1', 'candknown', 'peer')
+  known.swarm = makeFakeSwarm()
+  known.hop = 5
+  const pkKnown = crypto.randomBytes(32)
+  const kc2 = new FakeConn('kc')
+  kc2.remotePublicKey = pkKnown
+  known._attach(kc2, { id: Buffer.alloc(8, 1), publicKey: pkKnown })
+  known._handleCandidates(null, known._encodeCandidates([cand(pkKnown, 1, 1)]))
+  check('已经连上的 peer 不进候选池', known.candidates.size === 0, `pool=${known.candidates.size}`)
+  check('已连接的候选被记账', known.stats.candidatesKnown === 1, `known=${known.stats.candidatesKnown}`)
+
+  // 10.5 拨号门控：只拨「自报 hop 严格小于我的 hop」的候选
+  const dial = makeRoom('canddial#k1', 'canddial', 'peer')
+  dial.swarm = makeFakeSwarm()
+  dial.hop = 5
+  const pkNear = crypto.randomBytes(32)
+  const pkFar = crypto.randomBytes(32)
+  dial._handleCandidates(null, dial._encodeCandidates([cand(pkNear, 1, 1), cand(pkFar, 9, 2)]))
+  check('只拨「更靠近主播」的候选', dial.swarm.calls.join.length === 1, `join=${dial.swarm.calls.join.length}`)
+  check(
+    '拨的是 hop 更小的那个',
+    dial.swarm.calls.join[0] === pkNear.toString('hex'),
+    `joined=${dial.swarm.calls.join[0] === pkNear.toString('hex') ? 'near' : 'far'}`
+  )
+  check('拨号被记账', dial.stats.candidateDials === 1, `dials=${dial.stats.candidateDials}`)
+  check('拨号走 hyperswarm 的连接管理（joinPeer）', typeof dial.swarm.calls.join[0] === 'string')
+
+  // 10.6 连接数到上限时不拨号（否则新连接会被立刻踢掉，白抖一轮拓扑）
+  const capped = makeRoom('candcap#k1', 'candcap', 'peer')
+  capped.swarm = makeFakeSwarm()
+  capped.hop = 5
+  for (let i = 0; i < MAX_PEERS; i++) {
+    capped._attach(new FakeConn('c' + i), { id: Buffer.alloc(8, i + 1) })
+  }
+  capped._handleCandidates(null, capped._encodeCandidates([cand(crypto.randomBytes(32), 1, 1)]))
+  check('连接数到上限时不拨号', capped.swarm.calls.join.length === 0, `join=${capped.swarm.calls.join.length}`)
+  check('连接数仍受 MAX_PEERS 约束', capped.conns.size === MAX_PEERS, `conns=${capped.conns.size}`)
+
+  // 10.7 拨号超时算失败，撤掉 explicit 标记；同一候选最多拨 2 次
+  const retry = makeRoom('candretry#k1', 'candretry', 'peer')
+  retry.swarm = makeFakeSwarm()
+  retry.hop = 5
+  const pkRetry = crypto.randomBytes(32)
+  retry._handleCandidates(null, retry._encodeCandidates([cand(pkRetry, 1, 1)]))
+  const rc = [...retry.candidates.values()][0]
+  rc.dialAt = Date.now() - 60000 // 模拟拨号超时
+  retry._dialCandidates()
+  check('拨号超时被记为失败', retry.stats.candidateDialFail === 1, `fail=${retry.stats.candidateDialFail}`)
+  check('超时后撤掉 hyperswarm 的 explicit 标记', retry.swarm.calls.leave.includes(pkRetry.toString('hex')))
+  retry._dialCandidates()
+  retry._dialCandidates()
+  check('同一候选最多拨 2 次', retry.swarm.calls.join.length === 2, `join=${retry.swarm.calls.join.length}`)
+
+  // 10.8 过期候选被淘汰
+  const exp = makeRoom('candexp#k1', 'candexp', 'peer')
+  exp.swarm = makeFakeSwarm()
+  exp.hop = 5
+  const pkExp = crypto.randomBytes(32)
+  exp._handleCandidates(null, exp._encodeCandidates([cand(pkExp, 1, 1)]))
+  const ec = [...exp.candidates.values()][0]
+  ec.at = Date.now() - 120000 // 超过 TTL
+  exp._dialCandidates()
+  check('过期候选被淘汰', exp.candidates.size === 0, `pool=${exp.candidates.size}`)
+  check('过期被记账', exp.stats.candidatesExpired === 1, `expired=${exp.stats.candidatesExpired}`)
+  check('过期候选触发 leavePeer', exp.swarm.calls.leave.includes(pkExp.toString('hex')))
+
+  // 10.9 候选连上 -> 出池 + 记账 + 撤掉 explicit 标记
+  const conn = makeRoom('candconn#k1', 'candconn', 'peer')
+  conn.swarm = makeFakeSwarm()
+  conn.hop = 5
+  const pkConn = crypto.randomBytes(32)
+  conn._handleCandidates(null, conn._encodeCandidates([cand(pkConn, 1, 1)]))
+  const cc2 = new FakeConn('cc2')
+  cc2.remotePublicKey = pkConn
+  conn._onConnection(cc2, { id: Buffer.alloc(8, 9), publicKey: pkConn })
+  check('候选连上后出池', conn.candidates.size === 0, `pool=${conn.candidates.size}`)
+  check('候选连上被记账', conn.stats.candidatesConnected === 1, `connected=${conn.stats.candidatesConnected}`)
+  check('连上后撤掉 explicit 标记', conn.swarm.calls.leave.includes(pkConn.toString('hex')))
+  check('连上后不会突破连接上限', conn.conns.size <= MAX_PEERS, `conns=${conn.conns.size}`)
+
+  // 10.10 收到的候选**不会被转发**（防放大），而且不会变成我自己的媒体关系
+  const P = makeRoom('candpub#k1', 'candpub', 'pub')
+  const A = makeRoom('candpub#k1', 'candA', 'peer')
+  const B = makeRoom('candpub#k1', 'candB', 'peer')
+  const Cc = makeRoom('candpub#k1', 'candC', 'peer')
+  const pkP = crypto.randomBytes(32)
+  const pkB = crypto.randomBytes(32)
+  const pkC = crypto.randomBytes(32)
+  const pkX = crypto.randomBytes(32)
+  const [, paA] = connectWithKeys(P, A, 'p', 'a', pkP, crypto.randomBytes(32))
+  const [abA] = connectWithKeys(A, B, 'a', 'b', crypto.randomBytes(32), pkB)
+  const [acA] = connectWithKeys(A, Cc, 'a', 'c', crypto.randomBytes(32), pkC)
+  await sleep(150)
+  check('A 认主播为上游', A.parent === paA, `parent=${A.parent ? A.parent.name : 'null'}`)
+  // B 告诉 A：X 可以当候选
+  A._handleCandidates(abA, A._encodeCandidates([cand(pkX, 1, 1)]))
+  // 记录 A 发出去的候选帧（按连接分开存，才能检查「没把对端自己通告回去」）
+  const sentByConn = new Map()
+  const origWrite = A._writeFrame.bind(A)
+  A._writeFrame = (conn2, type, flags, seq, payload) => {
+    if (type === FRAME_CANDIDATES) sentByConn.set(conn2, payload)
+    return origWrite(conn2, type, flags, seq, payload)
+  }
+  A._sendCandidates()
+  A._writeFrame = origWrite
+  const sentPks = []
+  for (const f of sentByConn.values()) {
+    const items = A._parseCandidates(f)
+    if (items) for (const it of items) sentPks.push(it.pk.toString('hex'))
+  }
+  const frameToC = A._parseCandidates(sentByConn.get(acA))
+  const pksToC = frameToC ? frameToC.map((it) => it.pk.toString('hex')) : []
+  check('A 确实通告了自己的媒体关系 peer', sentByConn.size > 0 && sentPks.length > 0, `frames=${sentByConn.size}`)
+  check(
+    '通告里不含「收到的候选」（不转发，防放大）',
+    !sentPks.includes(pkX.toString('hex')),
+    `sent=${sentPks.join(',')}`
+  )
+  check(
+    '收到的候选不会变成自己的媒体关系 peer',
+    !A._relationCandidates().some((it) => it.pk.equals(pkX))
+  )
+  check(
+    '发给某 peer 的通告里不含这个 peer 自己',
+    !pksToC.includes(pkC.toString('hex')),
+    `toC=${pksToC.join(',')}`
+  )
+  check('收到候选后连接数没有超上限', A.conns.size <= MAX_PEERS, `conns=${A.conns.size}`)
+
   console.log('\n== 结果 ==')
+  console.log(`断言 ${total} 条，失败 ${failures} 条`)
   if (failures === 0) {
     console.log('全部通过')
   } else {

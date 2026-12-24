@@ -298,6 +298,7 @@ Note: Chromium's fake camera (`--use-fake-device-for-media-stream`) reports a tr
 | `evidence/mesh30-report.json` | 30-peer mesh report (room `mesh30k#k9`, keep alive on) — 9/9 assertions pass | `b6f2438ff47501ac87f1a5e08d98dcb709024f3498c73b3a8a8e21abedb3018f` |
 | `evidence/mesh-recovery-report.json` | 30-peer dropout/recovery report (room `meshrec30r#k9`, keep alive on) — 57/57 assertions pass | `aa7848f125345b4616c292c0591c292508da9d86c42e1a5d37b4a63015a35fa0` |
 | `evidence/mesh-recovery-keepalive-off-report.json` | Same scenario with keep alive **disabled** (room `meshrec30off#k9`) — 57/57 assertions pass, and the bootstrap-watermark pattern is still present (the attribution evidence) | `78b7ffe0d0b72ce0e7c991658257592c328bc07861140e9b8772ed65243f1345` |
+| `evidence/candidate-exchange-report.json` | Candidate-exchange A/B control report (rooms `cand30-on#k9` / `cand30-off#k9`, same seed 20261224) — 17/17 assertions pass | `08a464bcf44ecee1894c0f82f57376b4f0b855423a072410d60b604f90722e0d` |
 
 The two `.webm` files are byte-level evidence (compare with the peer via `sha256sum`); the two `.png` files are reference material only and were **not verified pixel by pixel**. The positive evidence for playback capability is the `client>> playback … err=0` line in the subscriber's log.
 
@@ -606,6 +607,112 @@ failure with the A/B/C control experiment above and is **not** its cause.
 - the historical gap ranges inherited from a bootstrap watermark are a **design consequence** of "the live
   stream must stay contiguous", not a dropout defect; this run documents and attributes them, it does not
   fix them.
+
+## Candidate reserve: peers exchange the peers they are already connected to (2026-12-24)
+
+### Why
+
+The mesh had exactly two paths to a new peer: DHT discovery, plus the `MAX_PEERS = 7` direct-connection
+limit. A peer could only connect when it was *found by the DHT* **and** still had a free connection slot.
+In the 30-peer run the slots fill up fast (6.47 / 7 on average), so **a peer could be one hop away from
+someone and still have no slot to connect** — it just had to wait for the next discovery round.
+
+This round adds a **candidate reserve**: peers tell each other about
+"**the peers I already have a media relationship with (my upstream + my downstream)**",
+so a peer that is not connected yet holds a list of *dialable* peers and can dial them
+as soon as a slot frees up, instead of passively waiting to be discovered.
+
+### Protocol (frame `0x06`)
+
+- payload: `count(1) + count × 44 bytes`,
+  each entry = `publicKey(32) | appPeerId(8) | hop(2) | role(1) | relation(1)`;
+- `relation`: `1` = the peer is my upstream, `2` = the peer is my downstream;
+- **no relay address**: hyperdht registers `hash(own publicKey)` as a DHT target, so the 32-byte
+  publicKey alone is enough to find the peer. This was **verified empirically** (a clean-scenario
+  `joinPeer` connected directly), not inferred from reading the source;
+- at most 8 entries per frame; the payload length must be **exactly** `1 + count × 44` — one byte
+  short or long and the whole frame is dropped;
+- at most one frame per connection per keep-alive cycle (3 s).
+
+### Candidate pool rules (`this.candidates`)
+
+| Rule | Value |
+| --- | --- |
+| TTL | 30 s |
+| Capacity | 16 (oldest is evicted when full; the one being dialed is not) |
+| Deduplication | by publicKey |
+| Already connected | rejected (never dialed twice) |
+| Max dial attempts per candidate | 2 |
+
+### Dialing rules
+
+- reuses hyperswarm's own connection management (`swarm.joinPeer(publicKey)`) — **no second implementation**:
+  it already deduplicates (one connection per publicKey), handles priority and errors, and does not
+  bypass the `MAX_PEERS` connection accounting;
+- three gates: **current connections < `MAX_PEERS`**, **at most 1 dial per round**, and
+  **the candidate's self-reported hop is strictly below (my hop − 1)**;
+- 8 s without a connection counts as a failure and triggers `leavePeer()` to drop the hyperswarm
+  explicit marker (otherwise hyperswarm keeps retrying that peer and inflates its own
+  `maxPeers` factor up to 4×);
+- when a candidate connects: it leaves the pool, is accounted, and `leavePeer()` is called as well
+  (the connection exists, so there is no reason for hyperswarm to keep retrying);
+- received candidates are **never forwarded to third parties** (that would let the candidate set
+  amplify); a dedicated regression assertion checks this.
+
+### Why it cannot create cycles
+
+The hop inside a candidate is **self-reported**, so it is only a sorting hint, never an identity.
+Upstream election still looks exclusively at the **real hop** in the STATE frame, with the rule
+`upstream.hop + 1 < my.hop` — which cannot hold on both sides at once → a unique tree root and zero
+cycles (both A/B arms measured `cycles=0`).
+
+### A/B control run (30 peers on one machine, same seed 20261224)
+
+```powershell
+node scripts/p2p-candidate-test.js --peers 30 --room cand30 --secret k9 `
+  --bootstrap 127.0.0.1:49737 --port-base 50600 --settle-ms 45000 `
+  --seed 20261224 --out evidence/candidate-exchange-report.json
+```
+
+Both arms use the same seed to derive the start order; the only difference is the `candidateExchange` switch.
+
+| Metric | Enabled | Disabled |
+| --- | --- | --- |
+| Tree depth histogram | `{0:1, 1:7, 2:22}` | `{0:1, 1:7, 2:22}` |
+| Median time to upstream | 3859 ms | 6147 ms |
+| p90 time to upstream | 6426 ms | 6503 ms |
+| Average connections | 6.47 | 5.93 |
+| Candidate frames received / sent | 2365 / 2411 | 0 / 0 |
+| Candidates admitted to the pool | 1246 | 0 |
+| Candidates that eventually connected | 637 | 0 |
+| Active dials | 4 succeeded / 48 total (8.3%) | — |
+
+All **17 hard assertions passed**: 6 topology invariants per arm (unique root / root is the publisher /
+no cycles / every non-publisher has an upstream / connections ≤ `MAX_PEERS` / no duplicate connections),
+4 mechanism assertions for the enabled arm (candidate frames received / candidates admitted / dials
+actually happened / dial accounting is self-consistent), and 1 for the disabled arm
+(all candidate statistics are zero).
+
+⚠️ Scope (important):
+- **Topology depth did not improve** (identical histograms in both arms). With 30 peers and
+  `MAX_PEERS = 7` nearly saturated, candidate exchange **does not** flatten the relay tree; what it
+  brings is **average connections rising from 5.93 to 6.47** and **median time-to-upstream falling from
+  6147 ms to 3859 ms** — the latter is a **single observation**, not a statistically significant result;
+- **the active-dial success rate is only 8.3% (4/48)**, for two reasons that are not defects:
+  ① connection slots fill up fast (6.47 / 7 on average), so the gate blocks most dials;
+  ② the hop gate is strict — only candidates whose self-reported hop is below (mine − 1) are worth
+  dialing, and in the mesh there is exactly one peer at hop 0 (the publisher), so there are few
+  dialable candidates to begin with.
+  (Note: candidates eventually connected **637** times, far more than 4 — most candidates get connected
+  through ordinary DHT discovery; active dialing is just one earlier route to the same peer);
+- `MAX_PEERS = 7` **was not raised to make the test pass**; it remains the current spec;
+- this covers **multiple peer instances on one machine** with the **locally hosted DHT bootstrap node
+  only**; cross-machine / cross-NAT / public-DHT is **not verified**;
+- the shared seed only fixes the start order; the DHT internals are still random, so this is an
+  **observational control**, not a strictly identical-condition experiment;
+- depth and timing are **observational metrics**, deliberately not hard assertions (the mesh topology is
+  itself random, so asserting on observations asserts on randomness); the hard assertions only cover
+  topology invariants and the mechanism switches.
 
 ## Troubleshooting
 

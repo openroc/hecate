@@ -59,6 +59,18 @@ const FRAME_STATE = 0x03
 const FRAME_PING = 0x04
 /** 保活应答：对 PING 的即时回应（nonce 原样回带） */
 const FRAME_PONG = 0x05
+/**
+ * 候选人交换帧：把我「已经建立媒体关系」的 peer（上游 + 下游）告诉对端，
+ * 让对端多一批可以拨号的候选人储备（阶段二）。
+ *
+ * 载荷：count(1) + count × [publicKey(32) | appPeerId(8) | hop(2) | role(1) | relation(1)]
+ *
+ * 为什么载荷里只需要 publicKey（32 字节）就能让对方连上我给的人：
+ * hyperdht 的服务端把 `hash(自己的 publicKey)` 注册成 DHT 目标，
+ * 所以 `dht.connect(publicKey)` 能在 DHT 里找到对方，**不需要 relay 地址**。
+ * （这条已用同机 DHT 实验实证：干净场景下 `joinPeer` 直接连上对方。）
+ */
+const FRAME_CANDIDATES = 0x06
 
 /** 帧头长度：type(1) + flags(1) + seq(8) + len(4) */
 const FRAME_HEADER = 14
@@ -85,6 +97,22 @@ const KEEPALIVE_INTERVAL_MS = 3000
 const PEER_TIMEOUT_MS = 15000
 /** 保活载荷长度：nonce(8) | peerId(8) | parentId(8) | hop(2) | role(1) | seqKind(1) */
 const KEEPALIVE_PAYLOAD_LEN = 28
+
+/** 单个候选条目长度：publicKey(32) | appPeerId(8) | hop(2) | role(1) | relation(1) */
+const CANDIDATE_ENTRY_LEN = 44
+/** 一帧最多带几个候选（一条连接的媒体关系上限就是 MAX_PEERS，实际用不满） */
+const CANDIDATES_PER_FRAME = 8
+/** 候选池最多留几个（超了淘汰最老的） */
+const CANDIDATE_POOL_MAX = 16
+/** 候选有效期：超过这么久还没连上就作废（避免拿着过期名单乱拨） */
+const CANDIDATE_TTL_MS = 30000
+/** 同一个候选最多拨几次 */
+const CANDIDATE_MAX_ATTEMPTS = 2
+/** 一次拨号多久没连上就算失败（连接建立前 hyperswarm 不给事件，只能靠超时） */
+const CANDIDATE_DIAL_TIMEOUT_MS = 8000
+/** 候选关系：1 = 对方是我的上游，2 = 对方是我的下游 */
+const CAND_REL_UPSTREAM = 1
+const CAND_REL_DOWNSTREAM = 2
 
 /**
  * 「到主播的跳数」未知。
@@ -208,6 +236,15 @@ class P2PRoom extends EventEmitter {
     this.conns = new Set()
     this.peers = new Map() // conn -> { id, seq, parentId, role, at, parser }
     this.peerId = crypto.randomBytes(8)
+    /**
+     * 候选人交换（阶段二）：把我的媒体关系 peer 告诉对端，对端拿它们当拨号候选。
+     * 默认开启；测试里可以显式关掉做对照。
+     */
+    this.candidateExchange = opts.candidateExchange !== false
+    /** 候选池：publicKey(hex) -> 候选条目（TTL 内有效） */
+    this.candidates = new Map()
+    /** publicKey(hex) -> conn：判断「这个候选是不是已经连上了」 */
+    this.peerByPub = new Map()
     this.parent = null // 上游连接
     this.parentPeerId = null
     /** 到主播的跳数：主播=0，选定上游后=上游 hop+1，还没进树=HOP_UNKNOWN */
@@ -276,6 +313,29 @@ class P2PRoom extends EventEmitter {
       proactiveFill: 0,
       /** 保活里发现「对端的包序号比我新」的次数（记账用） */
       peerAhead: 0,
+      /** 发出的候选人交换帧数 / 条目数 */
+      candidatesSent: 0,
+      candidatesSentItems: 0,
+      /** 收到的候选人交换帧数 / 条目数 */
+      candidatesRecv: 0,
+      candidatesRecvItems: 0,
+      /** 新进候选池的条目数 */
+      candidatesAdded: 0,
+      /** 候选池里已有的重复条目（只刷新时间，不重复入池） */
+      candidatesDup: 0,
+      /** 已经连上了、不需要再当候选的条目 */
+      candidatesKnown: 0,
+      /** 被拒收的条目（自己 / 长度非法等） */
+      candidatesRejected: 0,
+      /** 过期淘汰 / 因池满淘汰 */
+      candidatesExpired: 0,
+      candidatesDropped: 0,
+      /** 候选变成真实连接的次数（其中 dialing 是我主动拨的） */
+      candidatesConnected: 0,
+      candidateDialOk: 0,
+      /** 主动拨号次数 / 失败次数 */
+      candidateDials: 0,
+      candidateDialFail: 0,
     }
     this._closed = false
     /** 传输层是否处于「掉线」状态（房间状态保留，只是网络断开） */
@@ -369,6 +429,10 @@ class P2PRoom extends EventEmitter {
     this.children.clear()
     this.pendingBootstrap.clear()
     this.lastBootstrap = null
+    // 候选池一起清掉：掉线期间保留旧名单没有意义，
+    // 而且 hyperswarm 的 explicit peer 不撤干净会一直重连（还顺带抬高它的连接上限）。
+    this._clearCandidates()
+    this.peerByPub.clear()
     this.stats.peers = 0
     this.emit('transport-suspended')
     return true
@@ -449,6 +513,34 @@ class P2PRoom extends EventEmitter {
     }
     // 包序号同步之后：给「卡住不动的下游」主动补它缺的那几片。
     this._pushMissingToChildren()
+    // 候选人交换：把我的媒体关系 peer 通告给对端（每轮最多一次），并尝试拨候选。
+    this._sendCandidates()
+    this._dialCandidates()
+  }
+
+  /**
+   * 通告我的媒体关系 peer（上游 + 下游）给所有对端。
+   *
+   * 频率：每个保活周期最多一次（对每条连接各一帧），避免刷屏。
+   * 内容：**只包括我自己直连的**媒体关系 peer —— 收到的候选永远不会被转发，
+   * 所以候选不会在网络里扩散（没有放大链）。
+   */
+  _sendCandidates() {
+    if (!this.candidateExchange) return
+    const list = this._relationCandidates()
+    if (!list.length) return
+    for (const conn of [...this.conns]) {
+      const peer = this.peers.get(conn)
+      if (!peer) continue
+      // 别把对端自己通告回去
+      const items = list.filter((it) => !peer.pk || !peer.pk.equals(it.pk))
+      if (!items.length) continue
+      const payload = this._encodeCandidates(items)
+      if (this._writeFrame(conn, FRAME_CANDIDATES, 0, 0, payload)) {
+        this.stats.candidatesSent += 1
+        this.stats.candidatesSentItems += payload[0]
+      }
+    }
   }
 
   /**
@@ -593,6 +685,250 @@ class P2PRoom extends EventEmitter {
     return (this.parent ? 1 : 0) + this._pushTargets().length
   }
 
+  // ── 阶段二：候选人交换 ──────────────────────────────────────────
+  //
+  // 目标：peer 之间互相通告「我已经和哪些 peer 建立了媒体关系（上游 + 下游）」，
+  // 对方拿到这份名单就多了一批可以主动拨号的候选，从而绕开
+  // 「只能靠 DHT 慢慢发现 + 直连数上限」带来的组网局限。
+  //
+  // 三条硬约束（都是为了不重演 FILL 放大事故）：
+  //  1. **不转发收到的候选**：只通告「我自己直连的」媒体关系 peer，
+  //     收到的那份名单永远不进我的通告列表 -> 候选不会在网络里扩散。
+  //  2. **不超连接上限**：只有在 `conns.size < MAX_PEERS` 时才拨号，
+  //     否则新连接会被 `_pickVictim` 立刻踢掉，白白抖动既有拓扑。
+  //  3. **不越权选举**：候选自报的 hop 只用来决定「先拨谁」，
+  //     真正的上游仍然只由 STATE 里的真实 hop 严格递减选出，不会成环。
+
+  /** 组装候选条目：我直连的媒体关系 peer（上游 + 下游） */
+  _relationCandidates() {
+    const out = []
+    const seen = new Set()
+    const push = (conn, relation) => {
+      const p = this.peers.get(conn)
+      if (!p || !p.pk || p.pk.length !== 32) return
+      // 还没拿到对方 peerId（没收到过 STATE）的先不通告：
+      // 对方拿到 appPeerId 才能把它和自己的 peer 表对上。
+      if (!p.id || p.id.length !== 8) return
+      const key = p.pk.toString('hex')
+      if (seen.has(key)) return
+      seen.add(key)
+      out.push({
+        pk: p.pk,
+        appPeerId: p.id,
+        hop: p.hop === undefined ? HOP_UNKNOWN : p.hop,
+        role: p.role === 'pub' ? 1 : 0,
+        relation,
+      })
+    }
+    if (this.parent) push(this.parent, CAND_REL_UPSTREAM)
+    for (const conn of this.children) push(conn, CAND_REL_DOWNSTREAM)
+    return out
+  }
+
+  /** 编码候选帧载荷：count(1) + count × 44 字节 */
+  _encodeCandidates(items) {
+    const n = Math.min(items.length, CANDIDATES_PER_FRAME)
+    const payload = Buffer.alloc(1 + n * CANDIDATE_ENTRY_LEN)
+    payload[0] = n
+    let off = 1
+    for (let i = 0; i < n; i++) {
+      const it = items[i]
+      it.pk.copy(payload, off)
+      if (it.appPeerId && it.appPeerId.length === 8) it.appPeerId.copy(payload, off + 32)
+      payload.writeUInt16BE(it.hop === HOP_UNKNOWN ? HOP_UNKNOWN : it.hop, off + 40)
+      payload[off + 42] = it.role === 'pub' ? 1 : 0
+      payload[off + 43] = it.relation
+      off += CANDIDATE_ENTRY_LEN
+    }
+    return payload
+  }
+
+  /** 解析候选帧载荷；长度不合法就整帧丢弃（返回 null） */
+  _parseCandidates(payload) {
+    const buf = Buffer.isBuffer(payload) ? payload : Buffer.alloc(0)
+    if (buf.length < 1) return null
+    const count = buf[0]
+    // 协议上限：一帧最多 8 个候选。超了说明对方没按协议发，整帧丢掉。
+    if (count > CANDIDATES_PER_FRAME) return null
+    // 严格校验：载荷长度必须正好是 1 + count × 44。
+    // 少一截（截断）或多一截（粘了别的东西）都整帧丢掉。
+    if (buf.length !== 1 + count * CANDIDATE_ENTRY_LEN) return null
+    const out = []
+    let off = 1
+    for (let i = 0; i < count; i++) {
+      out.push({
+        pk: Buffer.from(buf.subarray(off, off + 32)),
+        appPeerId: Buffer.from(buf.subarray(off + 32, off + 40)),
+        hop: buf.readUInt16BE(off + 40),
+        role: buf[off + 42] === 1 ? 'pub' : 'peer',
+        relation: buf[off + 43],
+      })
+      off += CANDIDATE_ENTRY_LEN
+    }
+    return out
+  }
+
+  /** 收到候选帧：进候选池（去重 + TTL + 容量上限），然后立刻尝试拨一个 */
+  _handleCandidates(conn, payload) {
+    this.stats.candidatesRecv += 1
+    const items = this._parseCandidates(payload)
+    if (!items) {
+      this.stats.candidatesRejected += 1
+      return
+    }
+    const myPk =
+      this.swarm && this.swarm.keyPair && this.swarm.keyPair.publicKey
+        ? Buffer.from(this.swarm.keyPair.publicKey)
+        : null
+    let added = 0
+    for (const it of items) {
+      this.stats.candidatesRecvItems += 1
+      if (!it.pk || it.pk.length !== 32) {
+        this.stats.candidatesRejected += 1
+        continue
+      }
+      if (myPk && myPk.equals(it.pk)) {
+        this.stats.candidatesRejected += 1
+        continue
+      }
+      const key = it.pk.toString('hex')
+      if (this.peerByPub.has(key)) {
+        // 已经连上了，没必要再当候选
+        this.stats.candidatesKnown += 1
+        continue
+      }
+      const exist = this.candidates.get(key)
+      if (exist) {
+        // 已经在池里：只刷新有效期，并保留「更近的那个 hop 说法」
+        exist.at = Date.now()
+        if (it.hop !== HOP_UNKNOWN && (exist.hop === HOP_UNKNOWN || it.hop < exist.hop)) {
+          exist.hop = it.hop
+        }
+        this.stats.candidatesDup += 1
+        continue
+      }
+      if (this.candidates.size >= CANDIDATE_POOL_MAX) {
+        // 池满：淘汰最老的（正在拨的不动）
+        let oldest = null
+        for (const c of this.candidates.values()) {
+          if (c.dialing) continue
+          if (!oldest || c.at < oldest.at) oldest = c
+        }
+        if (!oldest) {
+          this.stats.candidatesRejected += 1
+          continue
+        }
+        this._dropCandidate(oldest.pk.toString('hex'), 'pool-full')
+      }
+      this.candidates.set(key, {
+        pk: it.pk,
+        appPeerId: it.appPeerId,
+        hop: it.hop,
+        role: it.role,
+        relation: it.relation,
+        at: Date.now(),
+        attempts: 0,
+        dialing: false,
+        dialAt: 0,
+      })
+      added += 1
+    }
+    this.stats.candidatesAdded += added
+    // 收到就试，别等下一个保活周期
+    this._dialCandidates()
+  }
+
+  /** 主动拨号：挑一个「能让我更靠近主播」的候选去连 */
+  _dialCandidates() {
+    if (!this.candidateExchange) return
+    if (this._closed || this._suspended || !this.swarm) return
+    const now = Date.now()
+
+    // 1) 过期清理（顺带把 hyperswarm 的 explicit 标记撤掉）
+    for (const [key, c] of [...this.candidates]) {
+      if (now - c.at > CANDIDATE_TTL_MS) this._dropCandidate(key, 'expired')
+    }
+
+    // 2) 连接数已经到上限：一个都不拨
+    //    （否则新连接会被 `_attach` 立刻踢掉，既有拓扑白白抖一轮）
+    if (this.conns.size >= MAX_PEERS) return
+
+    // 3) 拨号超时判定（连上之前 hyperswarm 不给事件，只能靠超时）
+    for (const c of this.candidates.values()) {
+      if (!c.dialing) continue
+      if (now - c.dialAt <= CANDIDATE_DIAL_TIMEOUT_MS) continue
+      c.dialing = false
+      this.stats.candidateDialFail += 1
+      this._leaveSwarmPeer(c.pk)
+    }
+
+    // 4) 选目标：自报 hop 严格小于我自己的 hop 才值得拨
+    //    （hop 严格递减是「不可能成环」的唯一保证，所以选举仍由真实 STATE 决定）
+    const myHop = this.hop
+    let best = null
+    for (const c of this.candidates.values()) {
+      if (c.dialing) continue
+      if (c.attempts >= CANDIDATE_MAX_ATTEMPTS) continue
+      if (c.hop === HOP_UNKNOWN) continue
+      if (!(c.hop + 1 < myHop)) continue
+      if (!best || c.hop < best.hop || (c.hop === best.hop && c.at < best.at)) best = c
+    }
+    if (!best) return
+
+    best.dialing = true
+    best.attempts += 1
+    best.dialAt = now
+    this.stats.candidateDials += 1
+    try {
+      // 复用 hyperswarm 的连接管理：它自带去重 / 优先级 / 重连 / 错误处理，
+      // 不会出现「同一对 peer 两条连接」和「绕过 MAX_PEERS 账目」。
+      this.swarm.joinPeer(best.pk)
+    } catch (err) {
+      best.dialing = false
+      this.stats.candidateDialFail += 1
+      this.emit('conn-error', err)
+    }
+  }
+
+  /** 候选变成了真实连接：出池，并撤掉 hypersarm 的 explicit 标记 */
+  _noteCandidateConnected(pk) {
+    if (!pk) return
+    const key = pk.toString('hex')
+    const c = this.candidates.get(key)
+    if (!c) return
+    this.candidates.delete(key)
+    this.stats.candidatesConnected += 1
+    if (c.dialing) this.stats.candidateDialOk += 1
+    // 连接已经建立，不需要 hyperswarm 再为它持续重试
+    this._leaveSwarmPeer(pk)
+  }
+
+  /** 从候选池里移除一个候选，并撤掉 hypersarm 的 explicit 标记 */
+  _dropCandidate(key, reason) {
+    const c = this.candidates.get(key)
+    if (!c) return
+    this.candidates.delete(key)
+    this._leaveSwarmPeer(c.pk)
+    if (reason === 'expired') this.stats.candidatesExpired += 1
+    else this.stats.candidatesDropped += 1
+  }
+
+  /** 撤掉 hyperswarm 的 explicit peer 标记（不关连接，只是别让它一直重试） */
+  _leaveSwarmPeer(pk) {
+    if (!this.swarm || !pk) return
+    try {
+      this.swarm.leavePeer(pk)
+    } catch {
+      /* ignore */
+    }
+  }
+
+  /** 清空候选池（掉线 / 停机时用；同时撤掉所有 explicit 标记） */
+  _clearCandidates() {
+    for (const key of [...this.candidates.keys()]) this._dropCandidate(key, 'cleared')
+    this.candidates.clear()
+  }
+
   /** DHT 状态快照：排查建连问题时用。 */
   diagnostics() {
     const dht = this.dht
@@ -626,6 +962,7 @@ class P2PRoom extends EventEmitter {
       seqHasHoles: this.seqHasHoles,
       peerStates: [...this.peers.values()].map((p) => ({
         id: p.id ? p.id.toString('hex') : null,
+        pk: p.pk ? p.pk.toString('hex') : null,
         seq: p.seq,
         seqKind: p.seqKind,
         parentId: p.parentId ? p.parentId.toString('hex') : null,
@@ -635,12 +972,44 @@ class P2PRoom extends EventEmitter {
         rtt: p.rtt,
         lastSeen: p.at,
       })),
+      // 候选人池（阶段二）：pool 是池子大小，items 是池子里的候选明细
+      candidates: {
+        enabled: this.candidateExchange,
+        pool: this.candidates.size,
+        items: [...this.candidates.values()].map((c) => ({
+          pk: c.pk.toString('hex'),
+          appPeerId: c.appPeerId ? c.appPeerId.toString('hex') : null,
+          hop: c.hop,
+          role: c.role,
+          relation: c.relation,
+          age: Date.now() - c.at,
+          attempts: c.attempts,
+          dialing: c.dialing,
+        })),
+      },
       stats: { ...this.stats },
     }
   }
 
   _onConnection(conn, peerInfo) {
-    this._attach(conn, peerInfo)
+    const peer = this._attach(conn, peerInfo)
+    // 连接建立了：候选池里如果有它，说明这个候选已经变成真实 peer 了
+    if (peer) this._noteCandidateConnected(peer.pk)
+  }
+
+  /**
+   * 取对端的 hyperswarm publicKey（32 字节）。
+   *
+   * 入站连接和出站连接都能拿到：
+   *  - 入站：hyperswarm 的 `_handleServerConnection` 用 `conn.remotePublicKey` 建 PeerInfo；
+   *  - 出站：`swarm.on('connection', (conn, peerInfo))` 的 peerInfo.publicKey。
+   * 两条路都拿不到时返回 null（这种 peer 不参与候选交换）。
+   */
+  _peerPublicKey(conn, peerInfo) {
+    const raw =
+      peerInfo && peerInfo.publicKey ? peerInfo.publicKey : conn ? conn.remotePublicKey : null
+    if (!raw || raw.length !== 32) return null
+    return Buffer.from(raw)
   }
 
   /**
@@ -665,8 +1034,11 @@ class P2PRoom extends EventEmitter {
     }
 
     this.conns.add(conn)
+    /** 对端的 hyperswarm publicKey（32 字节）：候选交换就靠它让对方拨号 */
+    const pk = this._peerPublicKey(conn, peerInfo)
     this.peers.set(conn, {
       id: null,
+      pk,
       seq: 0,
       parentId: null,
       role: 'peer',
@@ -694,6 +1066,7 @@ class P2PRoom extends EventEmitter {
     })
     this.stats.peers = this.conns.size
     this.emit('peer', { conn, peerInfo })
+    if (pk) this.peerByPub.set(pk.toString('hex'), conn)
 
     const peer = this.peers.get(conn)
     peer.parser = new FrameParser()
@@ -717,6 +1090,7 @@ class P2PRoom extends EventEmitter {
     conn.on('close', () => {
       this.conns.delete(conn)
       this.peers.delete(conn)
+      if (peer.pk) this.peerByPub.delete(peer.pk.toString('hex'))
       if (this.parent === conn) {
         // 上游断了 -> 我在树里的位置作废，重新选举。
         // hop 必须一起清成 HOP_UNKNOWN，否则「只接受更近的上游」的规则
@@ -846,6 +1220,8 @@ class P2PRoom extends EventEmitter {
       this._handlePing(conn, Number(frame.seq), frame.payload)
     } else if (frame.type === FRAME_PONG) {
       this._handlePong(conn, Number(frame.seq), frame.payload)
+    } else if (frame.type === FRAME_CANDIDATES) {
+      this._handleCandidates(conn, frame.payload)
     }
   }
 
@@ -1335,6 +1711,8 @@ class P2PRoom extends EventEmitter {
   /** 离开 topic 并释放资源 */
   async stop() {
     this._closed = true
+    // 先撤候选池（在 swarm 还活着的时候撤，撤干净 hypersarm 就不会再去重试这些候选）
+    this._clearCandidates()
     if (this.discoveryTimer) {
       clearInterval(this.discoveryTimer)
       this.discoveryTimer = null
@@ -1381,6 +1759,8 @@ class P2PRoom extends EventEmitter {
     this.parent = null
     this.cache.clear()
     this.cacheOrder = []
+    this._clearCandidates()
+    this.peerByPub.clear()
     this.stats.peers = 0
   }
 }
@@ -1395,6 +1775,7 @@ module.exports = {
   FRAME_STATE,
   FRAME_PING,
   FRAME_PONG,
+  FRAME_CANDIDATES,
   FRAME_HEADER,
   FLAG_FILL,
   FLAG_BOOTSTRAP,
@@ -1404,6 +1785,11 @@ module.exports = {
   CACHE_MAX_AGE_MS,
   KEEPALIVE_INTERVAL_MS,
   PEER_TIMEOUT_MS,
+  CANDIDATE_ENTRY_LEN,
+  CANDIDATES_PER_FRAME,
+  CANDIDATE_POOL_MAX,
+  CANDIDATE_TTL_MS,
+  CANDIDATE_MAX_ATTEMPTS,
   encodeFrame,
   FrameParser,
 }
