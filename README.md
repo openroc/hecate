@@ -320,6 +320,8 @@ node scripts\p2p-test.js --role sub --room demo --dht-port 49739 --firewalled tr
 | `evidence/pubdht-public-dht.webm` | 公网 DHT 引导下的跨机收流原始流（426 片 / 4,415,058 B） | `3a0c48973e7e7fade823c6c3d0e4be182470727b6e7fe8369e16c2d88721d79d` |
 | `evidence/cam-real-publisher-screen.png` | 真摄像头开播端本机截图 | `6748013f23617a7ec2b76c49848e211015313784c4e00357d42b118a3dfbb667` |
 | `evidence/play-pubdht3.png` | mac13 应用内播放截图 | `3a60587dea71efe685d6c36ff1f2585d6d9cfcc4b2e095bd6fc9c81db2ebcf55` |
+| `evidence/seq-latejoin-fakecam.webm` | 新协议下迟到加入（假摄像头开播）收到的流，68 片 / 699,579 B | `f1afa946fa8b29dd4b76579548a76b92284e911c1fedb332339e1b465e39bd46` |
+| `evidence/seq-latejoin-realcam.webm` | 新协议下迟到加入（**真**摄像头开播）收到的流，56 片 / 1,342,345 B | `ae7b50d234bb768e12417a7ac44f03474c9cc890705982dbe28e3b120e66568a` |
 
 两份 `.webm` 是字节级证据（可用 `sha256sum` 与对端比对），两份 `.png` 只作参考，**未做逐像素校验**；
 播放能力的正向证据是订阅端日志里的 `client>> playback … err=0`。
