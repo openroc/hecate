@@ -1,0 +1,96 @@
+
+<video id="ttt"  autoplay controls style="height:400;width:300;">
+
+</video>
+
+<script src="./flv.js"></script>
+<!-- <script src="./hls.js"></script> -->
+<script>
+
+
+async function init() {
+
+    // var e = document.querySelector('video')
+    // console.log('DOMContentLoaded', e)
+
+    var video = document.getElementById('ttt');
+
+    // if(Hls.isSupported()) {
+    //     var hls = new Hls();
+    //     hls.loadSource("http://localhost:8000/live/123.flv"); //src=
+    //     hls.attachMedia(video);
+    //     hls.on(Hls.Events.MANIFEST_PARSED, function() {
+    //         video.play();
+    //     });
+    // }
+
+    if (flvjs.isSupported()) {
+        var flvPlayer = flvjs.createPlayer({
+            type:  'flv', //"video/webm;codecs=vp9,opus",
+            url: 'ws://localhost:8000/live/123.flv', 
+            // isLive: true,
+            // autoCleanupMaxBackwardDuration: 3 * 60,
+            // autoCleanupMinBackwardDuration: 2 * 60,
+            // fixAudioTimestampGap: true,
+            // statisticsInfoReportInterval: 6000,
+            // lazyLoad: true,
+            // lazyLoadRecoverDuration: 3,
+            // lazyLoadMaxDuration: 3 * 60,
+            enableWorker: true,
+            enableStashBuffer: true,
+            stashInitialSize: 128,
+        });
+        flvPlayer.attachMediaElement(video);
+        flvPlayer.load();
+        flvPlayer.play();
+
+        setInterval(() => {
+            console.log(new Date())
+            //console.log('====buffered end:', flvPlayer.buffered.end(0) )
+        }, 1000);
+        
+        // await flvPlayer.play();
+        video.addEventListener("progress", () => {
+
+            console.log('====progress')
+
+            if (flvPlayer.buffered.length == 0) return
+
+            let end = flvPlayer.buffered.end(0); //获取当前buffered值(缓冲区末尾)
+            let delta = end - flvPlayer.currentTime; //获取buffered与当前播放位置的差值
+
+            console.log('====delta', delta, '=>', end, flvPlayer.currentTime)
+
+            // // 延迟过大，通过跳帧的方式更新视频
+            // if (delta > 3 || delta < 0) {
+            //     flvPlayer.currentTime = flvPlayer.buffered.end(0) - 1;
+            //     return;
+            // }
+
+            // // 追帧
+            // if (delta > 2) {
+            //     video.playbackRate = 5;
+            // } else if (delta <= 2 && delta > 1.5) {
+            //     video.playbackRate = 1.5;
+            // } else if (delta <= 1.5 && delta > 0.5) {
+            //     video.playbackRate = 1.15;
+            // } else {
+            //     video.playbackRate = 1;
+            // }
+            // console.log('set playback rate', video.playbackRate)
+        });
+
+        //video.src =  './new.webm'
+
+    }
+
+
+
+}
+
+window.addEventListener('DOMContentLoaded', () => {
+    init()
+});
+
+
+</script>

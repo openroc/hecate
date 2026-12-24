@@ -21,3 +21,28 @@ pnpm-debug.log*
 *.njsproj
 *.sln
 *.sw?
+
+#Electron-builder output
+/dist_electron
+
+# VSCode 本地历史
+.history/
+
+# 运行时产物与临时文件
+ttt.webm
+output*.log
+temp.txt
+
+# 测试素材（保留 test/ 下的脚本与 play.html）
+test/*.webm
+test/*.mp4
+test/*.mov
+test/*.mpg
+test/*.wmv
+test/*.flv
+test/*.m3u8
+test/ts-list/
+test/mp4-list/
+
+# Electron 45 冒烟验证临时目录
+.smoke/
