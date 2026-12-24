@@ -1,202 +1,166 @@
 # hecate-app
 
-hecate 直播原型。2022 年原型是 vue-cli 5 + Electron 13，2026-12 迁移到 **Vite 8 + Electron 45 + Vue 3.5**；
-直播底层从「Web 服务中继」改成 **P2P（hyperswarm + hyperdht）**：媒体分片由主进程直接写到同 topic 的
-hyperswarm peer 连接上，不经过任何 http/flv 服务。载荷格式沿用实测可行的
-**MediaRecorder → WebM 分帧 → MediaSource(MSE)** 方案。
+A prototype of the hecate live-streaming app. The 2022 prototype ran on vue-cli 5 + Electron 13; in 2026-12 it was migrated to **Vite 8 + Electron 45 + Vue 3.5**. The transport layer moved from "relay through a web service" to **P2P (hyperswarm + hyperdht)**: media fragments are written by the main process straight onto the hyperswarm peer connections of the same topic, without any http/flv server in between. The payload format keeps the approach proven in practice — **MediaRecorder → WebM framing → MediaSource (MSE)**.
 
-## 环境要求
+> 中文版本：[README.zh-CN.md](README.zh-CN.md)
 
-- Node >= 22.12（开发机实测 24.23）
-- npm（registry 指向 npmmirror）
+## Requirements
 
-## 安装
+- Node >= 22.12 (24.23 tested on the dev machine)
+- npm (registry pointed at npmmirror)
+
+## Install
 
 ```powershell
 npm install
 ```
 
-npm 会跳过 Electron 二进制下载，`postinstall` 里的 `scripts/install-electron.js` 会补一次（默认走 npmmirror 镜像）。若失败可手动执行：
+npm skips the Electron binary download; the `postinstall` hook in `scripts/install-electron.js` fetches it afterwards (npmmirror mirror by default). If that fails, run it manually:
 
 ```powershell
 $env:ELECTRON_MIRROR='https://npmmirror.com/mirrors/electron/'
 node node_modules\electron\install.js
 ```
 
-## 开发
+## Development
 
 ```powershell
 npm run dev
 ```
 
-先起 Vite dev server（127.0.0.1:5173），再拉起 Electron；主进程通过 `VITE_DEV_SERVER_URL` 加载 dev server。
+This starts the Vite dev server (127.0.0.1:5173) first and then launches Electron; the main process loads the dev server through `VITE_DEV_SERVER_URL`.
 
-## 构建与运行
+## Build and run
 
 ```powershell
 npm run build     # vite build -> dist/
-npm run start     # electron . （生产模式，加载 dist/index.html）
-npm run lint      # eslint（flat config）
+npm run start     # electron . (production mode, loads dist/index.html)
+npm run lint      # eslint (flat config)
 ```
 
-## 打包
+## Packaging
 
 ```powershell
 npm run dist      # electron-builder --win -> dist_electron/
-npm run dist:dir  # 只出免安装目录，便于验证打包内容
+npm run dist:dir  # unpacked directory only, handy for inspecting the packaged output
 ```
 
-## 目录结构
+## Directory layout
 
 ```
-index.html                 Vite 渲染层入口
-vite.config.mjs            构建配置（alias @ -> src、base、target chrome156）
+index.html                 Vite renderer entry
+vite.config.mjs            build config (alias @ -> src, base, target chrome156)
 eslint.config.js           ESLint 10 flat config
-src/main/                  主进程（CommonJS）：窗口、IPC、P2P 直播
-src/main/p2p.js            P2P 传输层：topic 房间、长度前缀帧协议、hyperswarm 广播
-src/main/p2p-hub.js        P2P 中枢：房间管理、WebM 分帧、订阅者转发、迟到补发
-src/main/webm.js           WebM 分帧器：定位 Cluster 边界、关键帧，切初始化段
-src/preload/preload.js     preload（CommonJS，仅依赖 electron）
-src/renderer/              Vue 渲染层
-public/                    静态资源（favicon）
+src/main/                  main process (CommonJS): windows, IPC, P2P live streaming
+src/main/p2p.js            P2P transport: topic rooms, length-prefixed framing, hyperswarm broadcast
+src/main/p2p-hub.js        P2P hub: room management, WebM framing, subscriber forwarding, late-join backfill
+src/main/webm.js           WebM framer: locate Cluster boundaries and keyframes, cut the init segment
+src/preload/preload.js     preload (CommonJS, depends on electron only)
+src/renderer/              Vue renderer
+public/                    static assets (favicon)
 scripts/                   dev-electron.js / install-electron.js
-scripts/dht-node.js        自建 DHT 引导节点（局域网内做 peer 发现）
-scripts/p2p-test.js        P2P 收发验证 CLI（pub/sub）
-scripts/p2p-relay-test.js  转发链确定性测试（内存管道连 pub→mid→leaf，不依赖网络）
+scripts/dht-node.js        self-hosted DHT bootstrap node (for peer discovery inside a LAN)
+scripts/p2p-test.js        P2P send/receive verification CLI (pub/sub)
+scripts/p2p-relay-test.js  deterministic relay-chain test (in-memory pipes wiring pub→mid→leaf, no network)
+scripts/p2p-mesh-test.js    same-machine N-peer mesh test (topology / coverage / continuity / frame-layer fault injection, 9 hard assertions)
 ```
 
-## 直播链路（P2P）
+## Live pipeline (P2P)
 
 ```
-录制端 MediaRecorder --IPC--> 主进程 P2PHub --hyperswarm 连接--> 同 topic peer
+Recorder MediaRecorder --IPC--> main process P2PHub --hyperswarm connection--> peers on the same topic
                                                                   |
-                                                     观众端主进程 --IPC--> MediaSource(MSE)
+                                                       viewer main process --IPC--> MediaSource (MSE)
 ```
 
-- 房间号 `roomId` 经 `sha256` 得 32 字节 topic，hyperswarm 在该 topic 上发现 peer 并直接建连。
-  带密钥时用 `sha256(secret + '\0' + roomId)`，见下文「房间鉴权」。
-- 主进程拿到 hyperswarm 的 connection 后，**直接把媒体分片写进去**（`src/main/p2p.js` 的 `publishMedia`），
-  没有任何 http/flv 中转。
-- 帧格式为长度前缀，统一 14 字节帧头：`1 字节类型 + 1 字节 flags + 8 字节 uint64BE 包序号 + 4 字节 uint32BE 长度 + 负载`。
-  hyperswarm 的 connection 是字节流，一次 data 事件可能合并多帧、也可能把一帧劈开，必须按长度切帧；
-  **每条连接一个独立的解析器**（共用一个解析器会让多条连接的字节交错、解析出垃圾）。
-- 同一进程内的多个房间**共享同一个 HyperDHT 实例**（每个房间自建 DHT 会去抢同一个 UDP 端口而 EADDRINUSE）。
-- 旧的 WebSocket 服务仍然保留为回退/对照链路：渲染层默认走 P2P，`HECATE_P2P=0` 可切回 WS；
-  `HECATE_P2P_FORWARD_WS=1` 会让 P2P 收到的分片同时往 WS 房间推一份。
+- The room id `roomId` is hashed with `sha256` into a 32-byte topic; hyperswarm discovers peers on that topic and connects to them directly. With a secret, the topic is derived as `sha256(secret + '\0' + roomId)` — see [Room authentication](#room-authentication).
+- Once the main process has a hyperswarm connection, it **writes media fragments straight into it** (`publishMedia` in `src/main/p2p.js`); there is no http/flv relay anywhere.
+- Frames use a length prefix with a uniform 14-byte header: `1 byte type + 1 byte flags + 8 byte uint64BE packet sequence number + 4 byte uint32BE length + payload`. A hyperswarm connection is a byte stream, so one `data` event may coalesce several frames or split one frame in half; frames must be cut by length, and **each connection needs its own parser** (sharing one parser interleaves bytes from multiple connections and produces garbage).
+- Multiple rooms in the same process **share a single HyperDHT instance** (giving every room its own DHT would make them contend for the same UDP port and fail with `EADDRINUSE`).
+- The legacy WebSocket service is still kept as a fallback/comparison path: the renderer uses P2P by default, `HECATE_P2P=0` switches back to WS, and `HECATE_P2P_FORWARD_WS=1` mirrors P2P-received fragments into the WS room as well.
 
-### 观众互转：包序号 + 树形转发
+### Viewer-to-viewer relaying: packet sequence numbers + tree topology
 
-主播只负责源头；观众之间可以互相转发，谁离主播近谁就当中继。
+The publisher is only the source; viewers may relay for each other, and whoever is closer to the publisher becomes the relay.
 
-**包序号（package number）**：主播给每个媒体分片分配一个**房间级全局递增**的序号，
-转发链上**原样保留**（不重新编号），所以任意两个 peer 都能比较序号：
+**Packet sequence numbers**: the publisher assigns every media fragment a **room-global increasing** sequence number, and the number is **preserved as-is** along the relay chain (never renumbered), so any two peers can compare sequence numbers:
 
-- `seq == selfSeq + 1` → 连续，交给渲染层（MediaSource 只收到连续的字节，不会解不出画面）；
-- `seq > selfSeq + 1` → 有缺口，记下来并向上游发 `REQ` 索要；
-- `seq <= selfSeq` → 过期/重复包，直接丢弃（不会污染连续性）。
+- `seq == selfSeq + 1` → contiguous, hand it to the renderer (MediaSource only accepts contiguous bytes, otherwise no picture comes out);
+- `seq > selfSeq + 1` → there is a gap; record it and send a `REQ` upstream;
+- `seq <= selfSeq` → stale/duplicate, drop it (it must not pollute contiguity).
 
-**帧类型**
+**Frame types**
 
-| 类型 | 含义 |
+| Type | Meaning |
 | --- | --- |
-| `0x01 FRAME_MEDIA` | 媒体包。`seq` = 包序号；`flags` bit0 = `FILL`（补发包，不推进连续性）、bit1 = `BOOTSTRAP`（init 段 + 关键帧尾巴的兜底包） |
-| `0x02 FRAME_REQ` | 索要数据包。`seq` = 想要的起始序号，负载 = `count(u32) | wantInit(u8)` |
-| `0x03 FRAME_STATE` | 建链后互换状态。`seq` = 我已连续收到的最大序号，负载 = `peerId(8) | parentId(8) | role(1)` |
+| `0x01 FRAME_MEDIA` | Media packet. `seq` = packet sequence number; `flags` bit0 = `FILL` (backfill packet, does not advance contiguity), bit1 = `BOOTSTRAP` (init segment + keyframe tail fallback packet) |
+| `0x02 FRAME_REQ` | Request for packets. `seq` = wanted starting sequence number, payload = `count(u32) \| wantInit(u8)` |
+| `0x03 FRAME_STATE` | State exchange after a link is up. `seq` = highest sequence number received contiguously, payload = `peerId(8) \| parentId(8) \| role(1)` |
 
-`parentId` 里放的是**「我选的 parent 的 peerId」**，于是「对端把 parentId 设成我」= 对端选了我做上游 = 对端是我的下游。
+`parentId` holds **"the peerId of the parent I picked"**, so "the peer set its parentId to me" means the peer chose me as its upstream, i.e. I am the peer's downstream.
 
-**树形拓扑**：每个 peer 只有一个上游（parent = 与我相连、序号最大的那个），可以有多个下游。
-数据只从序号大的流向序号小的（`seq` 严格递减 => 不可能成环）。
-上游选举优先级：主播 > 序号更大 > 建连更早 > peerId 更小（最后一条保证不会出现互选成环）。
+**Tree topology**: every peer has exactly one upstream (parent = the connected peer with the largest sequence number) and may have several downstreams. Data only flows from larger to smaller sequence numbers (`seq` strictly decreasing => a cycle is impossible). Upstream election priority: publisher > larger sequence number > earlier connection > smaller peerId (the last rule rules out mutually choosing each other).
 
-**补发**：每个节点在窗口内缓存已收的包（默认最近 200 个包且不超过 5 秒），
-收到 `REQ` 就用缓存里的包回应；缓存里没有的继续往上游要。
-主播是唯一能给出「init 段 + 关键帧尾巴」的角色（`BOOTSTRAP` 包），中继会把 `wantInit` 请求往上游转。
+**Backfill**: every node caches the packets it has received within a window (the most recent 200 packets and no more than 5 seconds by default) and answers a `REQ` from that cache; packets missing from the cache are requested further upstream. The publisher is the only role that can supply the "init segment + keyframe tail" (the `BOOTSTRAP` packet), and relays forward `wantInit` requests upstream.
 
-**连接数**：每个房间最多保持 **7** 条 peer 连接（超出时踢掉既不是上游也不是下游、序号最小的那个）；
-**媒体关系（上游 + 下游）少于 4** 时，房间会定时 `swarm.flush()` 继续在 DHT 里找 peer。
+**Connection count**: each room keeps at most **7** peer connections (when exceeded, the peer that is neither upstream nor downstream and has the smallest sequence number is evicted); while the number of **media relations (upstream + downstream) is below 4**, the room periodically calls `swarm.flush()` to keep looking for peers in the DHT.
 
-**迟到加入**：主播在 peer 连上来的那一刻单独给它发 `BOOTSTRAP`（init 段 + 从最近关键帧 Cluster 开始的连续字节）。
-渲染层收到 `BOOTSTRAP` 时会收到 `P2P_RESET`，先重建 `MediaSource` 再追加新流，否则两段流拼在一起必然解不出来。
+**Late join**: when a peer connects, the publisher sends it a dedicated `BOOTSTRAP` (init segment + contiguous bytes starting from the most recent keyframe Cluster). The renderer receives a `P2P_RESET` along with the `BOOTSTRAP` and must rebuild the `MediaSource` before appending the new stream — concatenating two stream segments makes decoding fail.
 
-### 房间鉴权
+### Room authentication
 
-topic 的派生带上了密钥：
+Topic derivation includes the secret:
 
 ```
-房间码 = 名称#密钥        （例：live#s3cr3t）
-topic  = sha256(密钥 + '\0' + 名称)
+room code = name#secret        (e.g. live#s3cr3t)
+topic     = sha256(secret + '\0' + name)
 ```
 
-密钥也可以由环境变量 `HECATE_ROOM_SECRET` 统一提供，房间码里的 `#密钥` 优先级更高。
-**没有密钥时退回 `sha256(名称)`**（兼容旧行为），此时公网 DHT 上任何知道房间号的人都能加入，
-日志里会打警告。帧内容本身不加密（每一跳对链路上的 peer 是明文）。
+The secret can also be supplied globally through the `HECATE_ROOM_SECRET` environment variable; the `#secret` suffix in the room code takes precedence. **Without a secret it falls back to `sha256(name)`** (for backwards compatibility), in which case anyone on the public DHT who knows the room name can join and a warning is written to the log. The frame contents themselves are not encrypted (they are plaintext for every peer on the link).
 
-### DHT 引导节点：默认走公网，自建节点是可选项
+### DHT bootstrap nodes: public by default, self-hosted nodes are optional
 
-**默认使用 hyperdht 内置的公网引导节点**（`node1/2/3.hyperdht.org:49737`，
-即 `88.99.3.86` / `142.93.90.113` / `138.68.147.8`）。不设置 `HECATE_DHT_BOOTSTRAP` 时，
-`P2PHub` 不给 hyperdht 传 `bootstrap` 参数，由 hyperdht 自己用这组公网节点，
-启动日志会打印 `p2p dht ready bootstrap=public(hyperdht built-in: …)`。
+**By default hyperdht's built-in public bootstrap nodes are used** (`node1/2/3.hyperdht.org:49737`, i.e. `88.99.3.86` / `142.93.90.113` / `138.68.147.8`). When `HECATE_DHT_BOOTSTRAP` is unset, `P2PHub` passes no `bootstrap` option to hyperdht, so hyperdht uses this built-in set itself, and the startup log prints `p2p dht ready bootstrap=public(hyperdht built-in: …)`.
 
-注意：**域名 `bootstrap.hyperdht.io` 在部分网络里是 NXDOMAIN**（用 DoH 查证过），
-所以只能走 IP；hyperdht 内置列表本身就是 `IP@域名:端口` 形式，
-IP 优先、域名兜底，可以直接用。
+Note: hyperdht's built-in list uses the `IP@host:port` form. dht-rpc (`node_modules/dht-rpc/index.js`) pings the suggested IP first and only falls back to resolving the hostname when that ping fails, so the public nodes keep working even if DNS for the hostnames is unavailable. The hostnames `bootstrap.hyperdht.io` / `bootstrap.hyperdht.co` do not exist at all (authoritative NXDOMAIN, confirmed via DoH) — the real hostnames are the `node1/2/3.hyperdht.org` ones above.
 
-局域网内想用自建引导节点（`scripts/dht-node.js`）时，再显式设置
-`HECATE_DHT_BOOTSTRAP=192.168.3.52:49737`（逗号分隔多个）。
+If you want to run a self-hosted bootstrap node inside your LAN (`scripts/dht-node.js`), set `HECATE_DHT_BOOTSTRAP=192.168.3.52:49737` explicitly (comma-separated for several).
 
-### 局域网直连的两个必要条件
+### Two necessary conditions for direct LAN connections
 
-1. **必须显式声明 `firewalled=false`**。dht-rpc 的 IO 默认就是 `firewalled=true`
-   （`node_modules/dht-rpc/lib/io.js`：`firewalled = true`、`this.firewalled = firewalled !== false`），
-   此时 `dht.remoteAddress()` 恒为 null，对端会认为你被防火墙挡住而走 hole punch；
-   自建拓扑里没有 relay 可用，结果就是 `connection timed out`。
-   本项目在 `src/main/p2p.js` / `p2p-hub.js` 里把默认值固定成 `false`（局域网直连）。
-2. **每个节点必须用互不冲突的 UDP 端口**（`HECATE_DHT_PORT`）。`remoteAddress()`
-   要求 `nat.port === io.serverSocket.address().port`，端口被别的进程占用时地址就学习不到。
+1. **`firewalled=false` must be set explicitly.** dht-rpc's IO defaults to `firewalled=true` (`node_modules/dht-rpc/lib/io.js`: `firewalled = true`, `this.firewalled = firewalled !== false`); then `dht.remoteAddress()` is always null, the peer assumes you are behind a firewall and switches to hole punching, and since a self-hosted topology has no relay available the result is `connection timed out`. This project fixes the default to `false` (direct LAN connections) in `src/main/p2p.js` / `p2p-hub.js`.
+2. **Every node must use a non-conflicting UDP port** (`HECATE_DHT_PORT`). `remoteAddress()` requires `nat.port === io.serverSocket.address().port`; when the port is taken by another process the address cannot be learned.
 
-真在 NAT 后面（跨公网）时反过来要声明 `HECATE_DHT_FIREWALLED=1`：
-节点会走公网 DHT 做打洞/中继，此时 `remoteAddress()` 仍可能是 null，
-但 peer 依然能连上（见下文实测）。
+When you really are behind NAT (across the public internet) the opposite applies: declare `HECATE_DHT_FIREWALLED=1`. The node then uses the public DHT for hole punching/relaying; `remoteAddress()` may still be null, but peers can still connect (see the measurements below).
 
-### 为什么需要 `src/main/webm.js`
+### Why `src/main/webm.js` exists
 
-MediaRecorder 的分片边界不落在 Cluster 边界上
-（实测第 2 片以 `43 c3 82` 开头，第 4 片甚至把 Cluster ID `1f 43 b6 75` 劈成两半）。
-中途加入的观众如果先收到初始化段、再收到「从 Cluster 中间开始」的分片，
-Chromium 的 WebM 解析器还停在「等待 Cluster」状态，会直接报解码错误
-（`video error code 3`）。
+MediaRecorder's fragment boundaries do not fall on Cluster boundaries (in practice fragment 2 starts with `43 c3 82`, and fragment 4 even splits the Cluster ID `1f 43 b6 75` in half). A viewer that joins midway and first receives the init segment and then a fragment that starts in the middle of a Cluster leaves Chromium's WebM parser stuck in the "waiting for Cluster" state, which produces a decoding error (`video error code 3`).
 
-所以主进程按 Cluster 边界重新分帧：新客户端接入时补发
-→「初始化段 + 从最近关键帧 Cluster 开始的连续字节」，这段字节的开头一定是一个
-完整的 Cluster ID，解析器可以正常进入 Cluster 状态。P2P 链路同样依赖这套补发逻辑
-（`P2PHub` 在 `peer` 事件里单独给新 peer 补 init + tail）。
+So the main process re-frames on Cluster boundaries: when a new client attaches it backfills the "init segment + contiguous bytes starting from the most recent keyframe Cluster". Those bytes always start with a complete Cluster ID, so the parser can enter the Cluster state normally. The P2P path depends on the same backfill logic (`P2PHub` sends a dedicated init + tail to each new peer in the `peer` event).
 
-## 主进程环境变量
+## Main process environment variables
 
-| 变量 | 默认 | 说明 |
+| Variable | Default | Description |
 | --- | --- | --- |
-| `HECATE_P2P` | 1 | `0` = 关闭 P2P，只留 WebSocket 链路 |
-| `HECATE_DHT_BOOTSTRAP` | 空 = **公网节点** | 覆盖 DHT 引导节点，形如 `192.168.3.52:49737`，逗号分隔多个；不设置就用 hyperdht 内置公网节点 |
-| `HECATE_DHT_PORT` | 0（自动） | 本机 DHT 的 UDP 端口；同一局域网内各节点必须互不相同 |
-| `HECATE_DHT_FIREWALLED` | 0 | `1` = 声明本机被防火墙挡住（局域网直连用 0；真在 NAT 后面用 1，走打洞/中继） |
-| `HECATE_DHT_HOST` | 空 | DHT 绑定的网卡地址 |
-| `HECATE_P2P_FORWARD_WS` | 0 | `1` = P2P 收到的分片同时转发到 WS 房间 |
-| `HECATE_WS_PORT` | 7777 | WebSocket 服务端口（回退链路） |
-| `HECATE_WS_HOST` | 0.0.0.0 | WebSocket 监听地址 |
-| `HECATE_WS_ADVERTISE_HOST` | 127.0.0.1 | 下发给渲染层的连接地址（WS 链路跨机收流时改） |
-| `HECATE_AUTO_QUIT_MS` | 空 | 诊断用，毫秒后自动退出 |
-| `HECATE_DUMP_DIR` | 空 | 诊断用，把每个媒体分片落盘到该目录，便于离线分析 WebM 结构 |
-| `HECATE_LOG_FILE` | 空 | 把日志同时写到该文件（远端用 `open` 启动 GUI 应用时 stdout 拿不到，只能靠文件回看） |
-| `HECATE_CONFIG` | 空 | 指定 JSON 配置文件路径；默认读应用根目录下的 `hecate.config.json` |
-| `LOG_LEVEL` | debug | log4js 日志级别 |
+| `HECATE_P2P` | 1 | `0` disables P2P and keeps only the WebSocket path |
+| `HECATE_DHT_BOOTSTRAP` | empty = **public nodes** | Overrides the DHT bootstrap nodes, e.g. `192.168.3.52:49737`, comma-separated for several; unset means hyperdht's built-in public nodes |
+| `HECATE_DHT_PORT` | 0 (auto) | Local DHT UDP port; every node in the same LAN must use a different one |
+| `HECATE_DHT_FIREWALLED` | 0 | `1` declares that this machine is behind a firewall (use 0 for direct LAN connections; use 1 behind real NAT to go through hole punching/relaying) |
+| `HECATE_DHT_HOST` | empty | NIC address the DHT binds to |
+| `HECATE_P2P_FORWARD_WS` | 0 | `1` forwards P2P-received fragments into the WS room as well |
+| `HECATE_WS_PORT` | 7777 | WebSocket service port (fallback path) |
+| `HECATE_WS_HOST` | 0.0.0.0 | WebSocket listen address |
+| `HECATE_WS_ADVERTISE_HOST` | 127.0.0.1 | Address handed to the renderer (change it when pulling a WS stream across machines) |
+| `HECATE_AUTO_QUIT_MS` | empty | Diagnostics: auto-exit after N milliseconds |
+| `HECATE_DUMP_DIR` | empty | Diagnostics: write every media fragment to this directory for offline WebM structure analysis |
+| `HECATE_LOG_FILE` | empty | Also write logs to this file (when launching the GUI app remotely with `open`, stdout is not available and only the file can be inspected afterwards) |
+| `HECATE_CONFIG` | empty | Path to a JSON config file; by default `hecate.config.json` in the app root is read |
+| `LOG_LEVEL` | debug | log4js log level |
 
-### 配置文件（GUI 启动场景）
+### Config file (GUI launch scenarios)
 
-macOS 上用 `open`/`launchctl` 启动 GUI 应用时，ssh 里 `export` 的环境变量传不进去
-（launchd 会话拿不到 ssh 的 env），所以支持一个同目录的 JSON 配置文件：
-`<应用目录>/hecate.config.json`，键名与上表的环境变量同名，值写字符串：
+On macOS, when the GUI app is launched through `open`/`launchctl`, environment variables exported in ssh do not reach the app (the launchd session does not inherit ssh's env), so a JSON config file in the same directory is supported: `<app dir>/hecate.config.json`, with keys identical to the environment variables above and string values:
 
 ```json
 {
@@ -207,18 +171,17 @@ macOS 上用 `open`/`launchctl` 启动 GUI 应用时，ssh 里 `export` 的环�
 }
 ```
 
-已在 `src/main/index.js` 顶部读取（必须早于 `require('./log')`，日志文件才读得到），
-已存在的环境变量优先，不被配置文件覆盖。
+It is read at the top of `src/main/index.js` (it must happen before `require('./log')` so the log file is picked up), and already-set environment variables take precedence — the config file never overrides them.
 
-### 自动化钩子（脚本化跑端到端验证）
+### Automation hooks (scripted end-to-end runs)
 
-| 变量 | 说明 |
+| Variable | Description |
 | --- | --- |
-| `HECATE_ROOM_ID` | 启动即用这个房间号开直播间 |
-| `HECATE_JOIN_ROOM_ID` | 启动即加入这个房间（观众端） |
-| `HECATE_AUTO_BROADCAST` | `1` = 启动即开始录制开播 |
+| `HECATE_ROOM_ID` | Start a broadcast room with this room id right away |
+| `HECATE_JOIN_ROOM_ID` | Join this room right away (viewer side) |
+| `HECATE_AUTO_BROADCAST` | `1` starts recording and broadcasting immediately |
 
-配合 Chromium 的假摄像头开关即可无人值守跑通链路：
+Combined with Chromium's fake camera switches, this runs the pipeline unattended:
 
 ```powershell
 $env:HECATE_DHT_BOOTSTRAP='192.168.3.52:49737'
@@ -229,135 +192,172 @@ $env:HECATE_AUTO_QUIT_MS='30000'
 node_modules\electron\dist\electron.exe . --use-fake-device-for-media-stream --use-fake-ui-for-media-stream
 ```
 
-观众端用同一套环境变量换 `HECATE_JOIN_ROOM_ID` 与 `HECATE_DHT_PORT`（端口要错开）即可。
+The viewer side uses the same set of variables with `HECATE_JOIN_ROOM_ID` and a different `HECATE_DHT_PORT` (the ports must not collide).
 
-### 底层连通性验证（不开 GUI）
+### Low-level connectivity verification (no GUI)
 
 ```powershell
-# 一台机器上起 DHT 引导节点
+# Start a DHT bootstrap node on one machine
 node scripts\dht-node.js --host 192.168.3.52 --port 49737
 
-# 订阅端
+# Subscriber
 node scripts\p2p-test.js --role sub --room demo --bootstrap 192.168.3.52:49737 --dht-port 49739 --duration 30000 --out received.webm
 
-# 发布端
+# Publisher
 node scripts\p2p-test.js --role pub --room demo --bootstrap 192.168.3.52:49737 --dht-port 49738 --dir dump --interval 300 --duration 30000
 ```
 
-`p2p-test.js` 会打印 DHT 诊断（NAT 地址、remoteAddress、punches 统计）并对收到的字节做
-WebM 结构校验与 sha256 比对。
+`p2p-test.js` prints DHT diagnostics (NAT address, remoteAddress, punch statistics) and validates the structure of the received bytes against the WebM format, plus a sha256 comparison.
 
-**不传 `--bootstrap` 就用 hyperdht 内置的公网节点**；在 NAT 后面时加 `--firewalled true`：
+**Omitting `--bootstrap` uses hyperdht's built-in public nodes**; behind real NAT add `--firewalled true`:
 
 ```powershell
-# 公网 DHT 订阅端（不传 --bootstrap）
+# Public DHT subscriber (no --bootstrap)
 node scripts\p2p-test.js --role sub --room demo --dht-port 49739 --firewalled true --duration 60000 --out received.webm
 ```
 
-## 跨机验证结论（2026-12-24）
+## Cross-machine verification results (2026-12-24)
 
-同一局域网两台机器实测通过（Windows 192.168.3.52 开播 → mac13 192.168.3.9 收流）：
+Verified between two machines on the same LAN (Windows 192.168.3.52 broadcasting → mac13 192.168.3.9 receiving):
 
-| 环节 | 结论 |
+| Stage | Result |
 | --- | --- |
-| 底层字节一致（Node 对端） | 已验证：108 片 / 1,132,083 B，sha256 双方一致 |
-| 远端解码（ffmpeg） | 已验证：vp9 640x320 + opus，716 帧 / 36.18 s |
-| 远端 **应用内** Chromium/MSE 播放 | 已验证：mac13 上 Electron 36 跑本应用，`client>> playback t=… err=0 size=640x320 transport=p2p`，播放进度随真实时间推进 |
-| 打包后原生依赖 | 已验证：`electron-builder --win --dir` 产物里 sodium-native 被解包到 `app.asar.unpacked`，打包版开播后对端收到 84 片 / 889,310 B |
+| Byte-identical payload (Node peer) | Verified: 108 fragments / 1,132,083 B, sha256 identical on both sides |
+| Remote decoding (ffmpeg) | Verified: vp9 640x320 + opus, 716 frames / 36.18 s |
+| Remote playback **inside the app** (Chromium/MSE) | Verified: Electron 36 running this app on mac13 logged `client>> playback t=… err=0 size=640x320 transport=p2p`, and the playback position advanced with wall-clock time |
+| Native dependencies in the packaged build | Verified: in the `electron-builder --win --dir` output, sodium-native is unpacked into `app.asar.unpacked`; after broadcasting from the packaged build the peer received 84 fragments / 889,310 B |
 
-### 公网 DHT 引导（同一 NAT 内的两台机器）
+### Public DHT bootstrap (two machines inside the same NAT)
 
-两端都**不设** `HECATE_DHT_BOOTSTRAP`（直接用 hyperdht 内置公网节点），
-并设 `HECATE_DHT_FIREWALLED=1`（都在 NAT 后面）：
+With `HECATE_DHT_BOOTSTRAP` unset on both sides (hyperdht's built-in public nodes used directly) and `HECATE_DHT_FIREWALLED=1` set (both behind NAT):
 
-| 环节 | 结论 |
+| Stage | Result |
 | --- | --- |
-| 公网 DHT 可达 | 已验证：两端 `bootstrapped=true`，NAT 地址 `111.197.252.228:<port>` |
-| 跨机发现与传输（Node 对端） | 已验证：mac13 收到 **426 片 / 4,415,058 B**，init 189 B、2 Cluster、2 关键帧、无解析告警，sha256 `3a0c4897…` |
-| 远端解码（ffmpeg） | 已验证：vp9 640x320 + opus 48 kHz，**2779 帧 / 2 分 19 秒**可解 |
-| 远端 **应用内** Chromium/MSE 播放 | 已验证：mac13 Electron 36 订阅端 `client>> playback t=1.29 → 9.29 buffered 同步推进 err=0 size=640x320 transport=p2p` |
+| Public DHT reachable | Verified: `bootstrapped=true` on both sides, NAT address `111.197.252.228:<port>` |
+| Cross-machine discovery and transfer (Node peer) | Verified: mac13 received **426 fragments / 4,415,058 B**, init 189 B, 2 Clusters, 2 keyframes, no parse warnings, sha256 `3a0c4897…` |
+| Remote decoding (ffmpeg) | Verified: vp9 640x320 + opus 48 kHz, **2779 frames / 2 min 19 s** decodable |
+| Remote playback **inside the app** (Chromium/MSE) | Verified: mac13 Electron 36 subscriber logged `client>> playback t=1.29 → 9.29 buffered` advancing in sync, `err=0 size=640x320 transport=p2p` |
 
-⚠️ 口径：这两台机器（Windows 192.168.3.52、mac13 192.168.3.9）在**同一台路由器后面、
-共用同一个公网 IP**（111.197.252.228），所以验证的是「经公网 DHT 做发现 + 打洞/中继成功」，
-不是「两台不同 NAT 之间的连通性」。**不同 NAT 之间的场景尚未验证。**
+⚠️ Scope: those two machines (Windows 192.168.3.52, mac13 192.168.3.9) sit **behind the same router and share the same public IP** (111.197.252.228), so what was verified is "discovery + hole punching/relaying through the public DHT", not connectivity between two different NATs. **The different-NAT scenario has not been verified.**
 
-### 观众互转（包序号 + 树形转发）
+### Viewer-to-viewer relaying (packet sequence numbers + tree topology)
 
-| 环节 | 结论 |
+| Stage | Result |
 | --- | --- |
-| 转发链逻辑（不依赖网络） | 已验证：`node scripts/p2p-relay-test.js` 用内存管道连 `pub → mid → leaf`（pub 与 leaf **不直连**），7 组断言全过：上游选举、序号在链上原样保留、字节一致、连续性推进、缺口→索要→补发、过期包识别、连接数上限 7 |
-| 真实 DHT 上的观众中继 | 已验证：本机一个主播 + **两个**观众同房间，第二个观众的 `parent` 是**第一个观众**（不是主播），数据经观众中继送达；两端各收 23 片 / 1,564,909 B，sha256 与发送侧一致（`98b5a3e3…`），`selfSeq=23` 连续、`gaps=0`、`stale=0` |
-| 应用级（主播 + 迟到加入的订阅端） | 已验证：Electron 应用开播后 12 秒加入的订阅端先收到 `BOOTSTRAP`（1172 B，upto seq=31），再收 68 片直播包，`selfSeq=98`、`gaps=0`；收到的流 ffmpeg 解出 **437 帧 / 22.10 s**，`signalstats` YMIN 0 / YMAX 255 / YDIF 4.7（有画面变化） |
-| 房间密钥 | 已验证：不同密钥 -> 不同 topic；相同密钥 -> 相同 topic；无密钥时退回旧行为 |
-| 真实摄像头在新协议下 | 已验证：Electron 用真摄像头（`Full HD webcam (1bcf:2283)`，600x300@30）开播，订阅端先收 `BOOTSTRAP`（4002 B，upto seq=15）再收 56 片直播包，`selfSeq=70`、`gaps=0`、`stale=0`；ffmpeg 解出 **481 帧 / 17.94 s**，`signalstats` YMIN 6 / YAVG 125 / YMAX 255 / YDIF 4.53 |
+| Relay chain logic (network independent) | Verified: `node scripts/p2p-relay-test.js` wires pub → mid → leaf over in-memory pipes (pub and leaf are **not directly connected**), all **8 assertion groups** pass: upstream election, sequence numbers preserved along the chain, byte equality, contiguity advancement, gap → request → backfill, stale packet detection, a late bootstrap must not rewind the sequence, connection limit of 7 |
+| Real viewer relay over the DHT | Verified: one publisher plus **two** viewers in the same room, the second viewer's `parent` was the **first viewer** (not the publisher), and data reached the leaf through the viewer relay; both ends received 23 fragments / 1,564,909 B, sha256 matching the sending side (`98b5a3e3…`), `selfSeq=23` contiguous, `gaps=0`, `stale=0` |
+| Application level (publisher + late-joining subscriber) | Verified: a subscriber that joined 12 seconds after the Electron app started broadcasting first received `BOOTSTRAP` (1172 B, upto seq=31) and then 68 live fragments, `selfSeq=98`, `gaps=0`; the received stream decoded with ffmpeg into **437 frames / 22.10 s**, `signalstats` YMIN 0 / YMAX 255 / YDIF 4.7 (there is motion) |
+| Room secret | Verified: different secret → different topic; same secret → same topic; without a secret it falls back to the old behaviour |
+| Large mesh, 30 peers on one machine | Verified: see "Multi-user mesh results (30 peers on one machine, 2026-12-24)" below — 30 instances in one room, 29/29 coverage, all sha256 identical, 9 hard assertions pass (scope: **one machine**, not cross-NAT) |
+| Real camera under the new protocol | Verified: Electron broadcasting with a real camera (`Full HD webcam (1bcf:2283)`, 600x300@30); the subscriber received `BOOTSTRAP` (4002 B, upto seq=15) followed by 56 live fragments, `selfSeq=70`, `gaps=0`, `stale=0`; ffmpeg decoded **481 frames / 17.94 s**, `signalstats` YMIN 6 / YAVG 125 / YMAX 255 / YDIF 4.53 |
 
-⚠️ 口径：本轮的转发验证都在**同一台机器**（本机 127.0.0.1）或同一局域网内完成，
-跨 NAT 场景下「主播不可直连、只能靠观众接力」的真实链路**尚未验证**；
-「媒体关系数少于 4 就继续找 peer」这条依赖 DHT 的行为只做了代码实现，没有构造出对应的网络条件来验证。
+⚠️ Scope: the relaying verifications above were done **on a single machine** (127.0.0.1) or inside one LAN; the real cross-NAT chain where the publisher is unreachable and viewers must relay has **not** been verified, and the "keep looking for peers while there are fewer than 4 media relations" behaviour (which depends on the DHT) was only implemented, never exercised under matching network conditions.
 
-⚠️ 口径（协议版本）：上面两节「公网 DHT 引导」「真实摄像头采集」的历史结论是在**旧帧格式**
-（5 字节帧头、没有包序号、没有转发）下测出来的；换成带包序号的新协议后，
-只在本机重新验证过（见本节）。**mac13 上还没有部署新协议并复测。**
+⚠️ Scope (protocol version): the historical results in the "public DHT bootstrap" and "real camera capture" sections above were measured under the **old frame format** (5-byte header, no packet sequence numbers, no relaying). After switching to the new protocol with sequence numbers, only the single-machine case was re-verified (the section above). **The new protocol has not been deployed and re-tested on mac13.**
+(The "Multi-user mesh results" section below was measured under the **new protocol** with **30 instances on one machine**; it does not involve mac13.)
 
-### 真实摄像头采集
+### Real camera capture
 
-| 环节 | 结论 |
+| Stage | Result |
 | --- | --- |
-| 设备存在 | 已验证：PnP 里是 `Full HD webcam`（USB `VID_1BCF&PID_2283`） |
-| Electron 内真实取流 | 已验证：独立探测脚本拿到轨道 label `Full HD webcam (1bcf:2283)`、640x480@30、帧像素非平面（mean 111.5 / std 74.6） |
-| 应用内开播用真摄像头 | 已验证：应用日志 `[renderer] HE:CAM video label=Full HD webcam (1bcf:2283) … size=600x300 fps=30`，**不是** `fake_device_0` |
-| 真摄像头 → P2P → 收流 | 已验证：本机订阅端收到 **68 片 / 1,564,909 B**，init 218 B、2 Cluster、2 关键帧、无解析告警 |
-| 收到的画面确实有内容 | 已验证：ffmpeg `signalstats` 给出 YMIN 6 / YLOW 34 / YAVG 127 / YHIGH 224 / YMAX 255（不是纯色），YDIF 在 0.01–2.1 之间变动（有运动） |
+| Device present | Verified: PnP shows `Full HD webcam` (USB `VID_1BCF&PID_2283`) |
+| Real capture inside Electron | Verified: the standalone probe script got a track labelled `Full HD webcam (1bcf:2283)`, 640x480@30, with non-flat frames (mean 111.5 / std 74.6) |
+| Real camera used for broadcasting in the app | Verified: the app log shows `[renderer] HE:CAM video label=Full HD webcam (1bcf:2283) … size=600x300 fps=30`, **not** `fake_device_0` |
+| Real camera → P2P → received stream | Verified: the local subscriber received **68 fragments / 1,564,909 B**, init 218 B, 2 Clusters, 2 keyframes, no parse warnings |
+| The received picture actually has content | Verified: ffmpeg `signalstats` gives YMIN 6 / YLOW 34 / YAVG 127 / YHIGH 224 / YMAX 255 (not a solid colour), and YDIF varies between 0.01 and 2.1 (there is motion) |
 
-补充：Chromium 的假摄像头（`--use-fake-device-for-media-stream`）轨道 label 是
-`fake_device_0`、帧率 20，所以只要看到 `Full HD webcam` 就说明走的是真实设备。
+Note: Chromium's fake camera (`--use-fake-device-for-media-stream`) reports a track labelled `fake_device_0` at 20 fps, so seeing `Full HD webcam` means a real device was used.
 
-### 验证证据文件（`evidence/`）
+### Verification evidence files (`evidence/`)
 
-| 文件 | 内容 | sha256 |
+| File | Content | sha256 |
 | --- | --- | --- |
-| `evidence/cam-real-sub.webm` | 真摄像头经 P2P 收到的原始流（68 片 / 1,564,909 B） | `98b5a3e38cfd33f603355ec050bb0c0410a48dde1cdf7e79381fbfa4495f8a2f` |
-| `evidence/pubdht-public-dht.webm` | 公网 DHT 引导下的跨机收流原始流（426 片 / 4,415,058 B） | `3a0c48973e7e7fade823c6c3d0e4be182470727b6e7fe8369e16c2d88721d79d` |
-| `evidence/cam-real-publisher-screen.png` | 真摄像头开播端本机截图 | `6748013f23617a7ec2b76c49848e211015313784c4e00357d42b118a3dfbb667` |
-| `evidence/play-pubdht3.png` | mac13 应用内播放截图 | `3a60587dea71efe685d6c36ff1f2585d6d9cfcc4b2e095bd6fc9c81db2ebcf55` |
-| `evidence/seq-latejoin-fakecam.webm` | 新协议下迟到加入（假摄像头开播）收到的流，68 片 / 699,579 B | `f1afa946fa8b29dd4b76579548a76b92284e911c1fedb332339e1b465e39bd46` |
-| `evidence/seq-latejoin-realcam.webm` | 新协议下迟到加入（**真**摄像头开播）收到的流，56 片 / 1,342,345 B | `ae7b50d234bb768e12417a7ac44f03474c9cc890705982dbe28e3b120e66568a` |
+| `evidence/cam-real-sub.webm` | Raw stream received via P2P from the real camera (68 fragments / 1,564,909 B) | `98b5a3e38cfd33f603355ec050bb0c0410a48dde1cdf7e79381fbfa4495f8a2f` |
+| `evidence/pubdht-public-dht.webm` | Raw stream received across machines with public DHT bootstrap (426 fragments / 4,415,058 B) | `3a0c48973e7e7fade823c6c3d0e4be182470727b6e7fe8369e16c2d88721d79d` |
+| `evidence/cam-real-publisher-screen.png` | Screenshot of the local machine while broadcasting from the real camera | `6748013f23617a7ec2b76c49848e211015313784c4e00357d42b118a3dfbb667` |
+| `evidence/play-pubdht3.png` | Screenshot of in-app playback on mac13 | `3a60587dea71efe685d6c36ff1f2585d6d9cfcc4b2e095bd6fc9c81db2ebcf55` |
+| `evidence/seq-latejoin-fakecam.webm` | Stream received on late join under the new protocol (fake camera broadcasting), 68 fragments / 699,579 B | `f1afa946fa8b29dd4b76579548a76b92284e911c1fedb332339e1b465e39bd46` |
+| `evidence/seq-latejoin-realcam.webm` | Stream received on late join under the new protocol (**real** camera broadcasting), 56 fragments / 1,342,345 B | `ae7b50d234bb768e12417a7ac44f03474c9cc890705982dbe28e3b120e66568a` |
 
-两份 `.webm` 是字节级证据（可用 `sha256sum` 与对端比对），两份 `.png` 只作参考，**未做逐像素校验**；
-播放能力的正向证据是订阅端日志里的 `client>> playback … err=0`。
+The two `.webm` files are byte-level evidence (compare with the peer via `sha256sum`); the two `.png` files are reference material only and were **not verified pixel by pixel**. The positive evidence for playback capability is the `client>> playback … err=0` line in the subscriber's log.
 
-远端机器选型踩坑（都记在这里免得重复试）：
+Remote machine selection pitfalls (recorded here so they are not repeated):
 
-- mac13 = macOS 11.7.10：Electron 38/44 会 `dyld: Library not loaded: QuickLookUI.framework`（该框架 macOS 12 才有），
-  所以只能跑更老的 Electron。
-- Electron 30 在 mac13 上 **加载 `sodium-native` 直接 SIGSEGV**（崩在 `node_module_register` 的原生模块注册阶段，
-  `EXC_BAD_ACCESS`），最小复现是「Electron + `require('sodium-native')`」。
-  **Electron 36 同一台机器正常**（`SODIUM-OK`），本项目远端验证就用 Electron 36。
-- macmini = macOS 12.7.6：Electron 45 报 `dyld: Symbol not found: (_OBJC_CLASS_$_SMAppService)`（macOS 13 才有），且无 GUI 会话。
-- 用 `open` 启动时窗口在图形会话里前台，Chromium 才不会节流媒体时钟；
-  从 ssh 直接跑 Electron 时窗口不可见，播放进度会卡在某个时间点（`buffered` 仍在增长，`err=0`）。
+- mac13 = macOS 11.7.10: Electron 38/44 fails with `dyld: Library not loaded: QuickLookUI.framework` (that framework only exists on macOS 12), so only older Electron versions run there.
+- Electron 30 on mac13 **crashes with SIGSEGV while loading `sodium-native`** (it dies during native module registration, `EXC_BAD_ACCESS`); the minimal reproduction is "Electron + `require('sodium-native')`". **Electron 36 works on the same machine** (`SODIUM-OK`), and this project's remote verification uses Electron 36.
+- macmini = macOS 12.7.6: Electron 45 reports `dyld: Symbol not found: (_OBJC_CLASS_$_SMAppService)` (macOS 13 only), and it has no GUI session.
+- When launched with `open`, the window is in the foreground of the graphical session, which is what keeps Chromium from throttling the media clock; running Electron straight from ssh leaves the window invisible and playback stalls at some point (the `buffered` value still grows, `err=0`).
 
-## 排错
+## Multi-user mesh results (30 peers on one machine, 2026-12-24)
 
-- **主进程弹「A JavaScript error occurred in the main process / EPIPE」**：
-  把 Electron 的输出接进一个会提前结束的管道（例如 `... | Select-Object -First 1`）时，
-  log4js 的 stdout appender 写 socket 会抛 EPIPE，未捕获异常会让 Electron 弹窗。
-  已在 `src/main/log.js` 里显式吞掉 stdout 的 `EPIPE`（其余错误照常抛出）。
-- **远端机器上 Electron 启动即 SIGSEGV**：多半是原生模块在当前 Electron 版本上崩
-  （macOS 11 + Electron 30 加载 `sodium-native` 必崩，Electron 36 正常）。
-- **`p2p publish room=… 0 peer(s)`**：多半是 DHT 端口冲突或 `firewalled` 声明问题，见上文两条必要条件。
-- **摄像头探测脚本整个挂住、不输出任何东西**：`session.defaultSession` 在 `app.whenReady()` 之前访问会抛异常，
-  Electron 会弹一个模态错误框把进程卡住（看起来像「挂死」）。
-  权限回调要放进 `app.whenReady()` 里注册；示例见 `scripts/cam-probe/probe.js`。
+Scope: **30 peer instances on a single machine** (same IP, same NAT) joined through a **self-hosted DHT bootstrap node** running on that machine. This is a **same-machine 30-instance mesh** — **not** cross-machine and **not** cross-NAT. The fragments are synthetic (20,000 B each, 30 of them, 400 ms apart), so only protocol behaviour is exercised (relay tree, coverage, backfill, stale filtering); decoding and picture correctness are out of scope.
 
-## 已知限制
+```powershell
+# Start a DHT bootstrap node on one machine
+node scripts\dht-node.js --host 127.0.0.1 --port 49737
 
-- P2P 依赖 DHT 引导节点；默认用 hyperdht 内置公网节点，若公网不可达再自建（见上）。
-- 公网 DHT 已实测走通，但**两台机器在同一台路由器后面（同一公网 IP）**；
-  两个**不同 NAT** 之间的连通性、以及纯中继（无打洞）路径尚未验证。
-- 只验证过同一局域网内的直连与「同 NAT 内的公网 DHT 发现 + 打洞」；
-  真正跨运营商的大 NAT 仍需另行验证。
-- 直播为 WebM/VP9+MSE 方案，浏览器（非 Electron）无法直接消费，仍需 2026-12 评估过的档位 C（mpegts.js/flv.js）才适合普通浏览器收流。
-- 中途加入的观众从「最近的含关键帧 Cluster」开始播放，极端情况下比直播边缘落后几秒。
-- 打包只验证过 Windows 目录版（`--win --dir`）；NSIS 安装包、代码签名、macOS/Linux 打包未验证。
-- 远端观众端目前固定用 Electron 36；Electron 30 会在 macOS 11 上加载原生模块时崩溃。
+# 30 peers in one room (the script has hard assertions and exits non-zero if any fails)
+node scripts\p2p-mesh-test.js --peers 30 --room mesh30e#k9 --bootstrap 127.0.0.1:49737 `
+  --port-base 49800 --publish-count 30 --interval 400 --settle-ms 150000 --chunk-size 20000 `
+  --out evidence\mesh30-report.json
+```
+
+The script carries **9 hard assertions**; all 9 passed in this run:
+
+| Assertion | Result | Evidence |
+| --- | --- | --- |
+| Every viewer has exactly one upstream, and that upstream is inside the mesh | Pass | all 29 viewers have an upstream, and every upstream is one of the 30 instances |
+| The relay tree is acyclic | Pass | walking `parentId` never loops |
+| Every upstream chain roots at the publisher | Pass | root set = {publisher} |
+| 100 % coverage | Pass | 29/29 viewers received all 30 fragments; 0 partial, 0 empty |
+| Content equality (sha256) | Pass | 29/29 match the publisher's sha256 |
+| One peer with both gaps > 0 and filled > 0 | Pass | #2: gaps +1 / filled +2 (constructed, see below) |
+| The gap caused by the injected loss is repaired by a backfill | Pass | victim #10 lost seq=1 and received **FILL frames carrying seq=1** (6 backfill frames in total); final missing = [] |
+| Both frame-layer injections actually fired | Pass | downstream loss ×1 (seq=1) + upstream loss ×1 (seq=4) |
+| Stale packets are recognised and do not trigger the bootstrap fallback | Pass | stale +3 == 3 injections, bootstrapRecv +0 in the same window |
+
+Measured numbers (`evidence/mesh30-report.json`):
+
+| Metric | Result |
+| --- | --- |
+| Time to a stable mesh | 61.4 s (converged early) |
+| Coverage / content equality | 29/29 complete, 29/29 sha256 identical (publisher sha256 `7bf6e0ec…`) |
+| Relay topology | all 29 viewers have an upstream: upstream = publisher **7**, **upstream = another viewer 22** (so those 22 viewers received the stream through viewer relaying, not by connecting to the publisher) |
+| Relaying nodes / max tree depth | 17 / 4 (depth histogram 1:7, 2:12, 3:8, 4:2) |
+| Connection churn | 3192 connect events, 3010 close events; 14 peers reached `MAX_PEERS = 7` at some point |
+| Frame-layer injection ① (downstream loss) | #2 → #10, seq=1 dropped |
+| Frame-layer injection ② (upstream loss) | #0 → #2, seq=4 dropped (target #2 had already backfilled someone else) |
+| Gap repair | #10 gaps +3, received 6 backfill frames (one of them carrying seq=1), ended with 0 missing |
+| Same peer in both roles | #2 was both a victim (gaps +1) and a backfiller (filled +2) |
+| Stale filtering | old packet seq=29 replayed to #0 three times → stale 0→3, bootstrapRecv 0→0 |
+
+About `MAX_PEERS = 7` (**it was not raised to make the test pass**): the publisher can connect to at most 7 peers, so the remaining 22 viewers can only be reached through viewer relaying. That is why the relay tree reaches depth 4 and why the run shows 3192 connect / 3010 close events. This is the real behaviour under the current cap, not a defect verdict; making the tree flatter for 30 viewers would need the connection cap to be evaluated as a **separate spec change** (not done here).
+
+⚠️ Scope:
+- **All 30 peers run on one machine**, sharing one IP and one NAT, so what was verified is
+  "multi-viewer relaying / backfill / stale filtering at the protocol level"; it is **not** a
+  cross-machine or cross-NAT result;
+- the DHT here is the **locally hosted bootstrap node** (127.0.0.1:49737) — a different thing from the
+  "public DHT bootstrap" section above; do not mix the two conclusions;
+- this run verified protocol behaviour only; decoding / MSE playback / picture correctness at 30 viewers were **not** verified;
+- the fragments are synthetic — **no** real camera was used (see the camera results above);
+- fault injection happens at the **frame layer** (monkey-patching `_writeFrame` to drop one frame),
+  not via TCP/`tc` packet loss, so it does not cover real network loss.
+
+## Troubleshooting
+
+- **The main process pops up "A JavaScript error occurred in the main process / EPIPE"**: when Electron's output is piped into something that terminates early (for example `... | Select-Object -First 1`), log4js' stdout appender gets an EPIPE on the socket and the uncaught exception makes Electron show a dialog. `src/main/log.js` explicitly swallows stdout `EPIPE` (all other errors still throw).
+- **Electron crashes with SIGSEGV immediately on a remote machine**: most likely a native module crashing on that Electron version (macOS 11 + Electron 30 always crashes while loading `sodium-native`; Electron 36 is fine).
+- **`p2p publish room=… 0 peer(s)`**: usually a DHT port conflict or a wrong `firewalled` declaration — see the two necessary conditions above.
+- **The camera probe script hangs completely with no output**: accessing `session.defaultSession` before `app.whenReady()` throws, and Electron shows a modal error dialog that blocks the process (it looks like a hang). The permission callback must be registered inside `app.whenReady()`; see `scripts/cam-probe/probe.js`.
+
+## Known limitations
+
+- P2P depends on DHT bootstrap nodes; hyperdht's built-in public nodes are used by default, and a self-hosted node is the fallback when the public ones are unreachable (see above).
+- The public DHT path has been verified in practice, but only with **two machines behind the same router (the same public IP)**; connectivity between two **different NATs**, as well as the purely relayed (no hole punching) path, has not been verified.
+- Only direct connections inside one LAN and "public DHT discovery + hole punching within one NAT" have been verified; a real large NAT across carriers still needs separate verification.
+- The 30-peer mesh was verified **on a single machine only** (same IP / same NAT, self-hosted DHT bootstrap); a cross-machine / cross-NAT 30-viewer scenario is **unverified**, and so is decoding and playback at that scale.
+- Live streaming uses the WebM/VP9 + MSE approach, which browsers (outside Electron) cannot consume directly; ordinary browser playback needs option C (mpegts.js/flv.js), which was evaluated in 2026-12.
+- A viewer joining midway starts playback from "the most recent Cluster containing a keyframe", so in extreme cases it can lag the live edge by a few seconds.
+- Only the Windows unpacked build (`--win --dir`) has been verified for packaging; the NSIS installer, code signing, and macOS/Linux packaging are unverified.
+- The remote viewer side is currently pinned to Electron 36; Electron 30 crashes on macOS 11 while loading native modules.

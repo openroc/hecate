@@ -550,10 +550,17 @@ class P2PRoom extends EventEmitter {
     }
 
     if (flags & FLAG_FILL) {
-      // 补发包：只进缓存 + 往下游转发（可能不是我要的那段，但下游可能需要）
+      // 补发包：进缓存 + 只往「还缺这个包」的下游转发。
+      //
+      // 这里不能无条件下游转发：补发包会在「上游↔下游」之间来回弹射，
+      // 一次补发能放大成上万帧（多 peer 场景实测过），把带宽和 CPU 全吃掉。
+      // 判据是下游**广播的序号**：对方的序号 >= 这个包的序号，说明人家已经有了。
       this._cachePut(seq, payload)
       this._advance()
-      this._forward(seq, payload, flags)
+      for (const conn of this._pushFillTargets(seq)) {
+        this._writeFrame(conn, FRAME_MEDIA, FLAG_FILL, seq, payload)
+        this.stats.relayed += 1
+      }
       return
     }
 
@@ -572,7 +579,7 @@ class P2PRoom extends EventEmitter {
     }
 
     this._advance()
-    this._forward(seq, payload, flags)
+    this._forward(seq, payload, flags, conn)
   }
 
   /** 把缓存里连续的包交给渲染层。
@@ -725,11 +732,26 @@ class P2PRoom extends EventEmitter {
   }
 
   /** 把收到的包转发给下游 */
-  _forward(seq, payload, flags) {
+  _forward(seq, payload, flags, sourceConn) {
     for (const conn of this._pushTargets()) {
+      // 不把包原路退回发送方：否则「上游收到的包 → 又推回上游」，
+      // 上游再转发给其它下游，形成扇出放大。
+      if (sourceConn && conn === sourceConn) continue
       this._writeFrame(conn, FRAME_MEDIA, flags, seq, payload)
       this.stats.relayed += 1
     }
+  }
+
+  /** 补发包的下游集合：只推给「还没拿到这个序号」的下游。 */
+  _pushFillTargets(seq) {
+    const out = []
+    for (const conn of this._pushTargets()) {
+      const p = this.peers.get(conn)
+      if (!p) continue
+      if (p.seq >= seq) continue // 对方已经有这个包了
+      out.push(conn)
+    }
+    return out
   }
 
   /** 下游集合：只推给「没选别人做上游、且序号不比我新」的 peer。

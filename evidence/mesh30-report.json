@@ -1,0 +1,2506 @@
+{
+  "meta": {
+    "generatedAt": "2026-12-24T09:32:52.395Z",
+    "peerCount": 30,
+    "roomId": "mesh30e#k9",
+    "bootstrap": "127.0.0.1:49737",
+    "portRange": [
+      49800,
+      49829
+    ],
+    "maxPeers": 7,
+    "chunkSource": "synthetic",
+    "published": 30,
+    "intervalMs": 400,
+    "settleMs": 61448,
+    "publishMs": 12284,
+    "publisherSha256": "7bf6e0ecda683357c67f57be02884176bccf6f514ea8cd5fd0490f99f156323e",
+    "scope": "同机 N 实例组网（同一 IP / 同一 NAT），非跨 NAT"
+  },
+  "coverage": {
+    "totalPeers": 29,
+    "complete": 29,
+    "completeExclInjection": 29,
+    "partial": 0,
+    "empty": 0,
+    "contentMatch": 29,
+    "completeIdx": [
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11,
+      12,
+      13,
+      14,
+      15,
+      16,
+      17,
+      18,
+      19,
+      20,
+      21,
+      22,
+      23,
+      24,
+      25,
+      26,
+      27,
+      28,
+      29
+    ],
+    "partialIdx": [],
+    "emptyIdx": []
+  },
+  "topology": {
+    "peers": [
+      {
+        "idx": 0,
+        "role": "pub",
+        "peerId": "b90fa9d5aee7c9cf",
+        "parent": null,
+        "children": 7,
+        "conns": 7,
+        "selfSeq": 0,
+        "relayed": 0
+      },
+      {
+        "idx": 1,
+        "role": "peer",
+        "peerId": "d63c21c53327f4e1",
+        "parent": "b90fa9d5aee7c9cf",
+        "children": 2,
+        "conns": 7,
+        "selfSeq": 0,
+        "relayed": 0
+      },
+      {
+        "idx": 2,
+        "role": "peer",
+        "peerId": "c0537936410c38ad",
+        "parent": "b90fa9d5aee7c9cf",
+        "children": 4,
+        "conns": 6,
+        "selfSeq": 0,
+        "relayed": 0
+      },
+      {
+        "idx": 3,
+        "role": "peer",
+        "peerId": "3a4f933a76d228b2",
+        "parent": "b90fa9d5aee7c9cf",
+        "children": 0,
+        "conns": 7,
+        "selfSeq": 0,
+        "relayed": 0
+      },
+      {
+        "idx": 4,
+        "role": "peer",
+        "peerId": "a608d4a0e2775859",
+        "parent": "b90fa9d5aee7c9cf",
+        "children": 1,
+        "conns": 4,
+        "selfSeq": 0,
+        "relayed": 0
+      },
+      {
+        "idx": 5,
+        "role": "peer",
+        "peerId": "e71f425b4fab7704",
+        "parent": "b90fa9d5aee7c9cf",
+        "children": 1,
+        "conns": 5,
+        "selfSeq": 0,
+        "relayed": 0
+      },
+      {
+        "idx": 6,
+        "role": "peer",
+        "peerId": "761f18bd4a546b6a",
+        "parent": "b90fa9d5aee7c9cf",
+        "children": 2,
+        "conns": 7,
+        "selfSeq": 0,
+        "relayed": 0
+      },
+      {
+        "idx": 7,
+        "role": "peer",
+        "peerId": "c1d96402f38902a6",
+        "parent": "b90fa9d5aee7c9cf",
+        "children": 2,
+        "conns": 4,
+        "selfSeq": 0,
+        "relayed": 0
+      },
+      {
+        "idx": 8,
+        "role": "peer",
+        "peerId": "4b472648e4015502",
+        "parent": "c1d96402f38902a6",
+        "children": 0,
+        "conns": 7,
+        "selfSeq": 0,
+        "relayed": 0
+      },
+      {
+        "idx": 9,
+        "role": "peer",
+        "peerId": "6e4ac4c94aeca02d",
+        "parent": "d63c21c53327f4e1",
+        "children": 0,
+        "conns": 7,
+        "selfSeq": 0,
+        "relayed": 0
+      },
+      {
+        "idx": 10,
+        "role": "peer",
+        "peerId": "ecd8ce0430d1caa4",
+        "parent": "c0537936410c38ad",
+        "children": 0,
+        "conns": 4,
+        "selfSeq": 0,
+        "relayed": 0
+      },
+      {
+        "idx": 11,
+        "role": "peer",
+        "peerId": "6fd28ac1a475cd46",
+        "parent": "e71f425b4fab7704",
+        "children": 1,
+        "conns": 7,
+        "selfSeq": 0,
+        "relayed": 0
+      },
+      {
+        "idx": 12,
+        "role": "peer",
+        "peerId": "1890baa4bdf78295",
+        "parent": "c0537936410c38ad",
+        "children": 2,
+        "conns": 7,
+        "selfSeq": 0,
+        "relayed": 0
+      },
+      {
+        "idx": 13,
+        "role": "peer",
+        "peerId": "0dbc02959b283a2c",
+        "parent": "d63c21c53327f4e1",
+        "children": 1,
+        "conns": 7,
+        "selfSeq": 0,
+        "relayed": 0
+      },
+      {
+        "idx": 14,
+        "role": "peer",
+        "peerId": "2515940a7543ae6a",
+        "parent": "761f18bd4a546b6a",
+        "children": 2,
+        "conns": 6,
+        "selfSeq": 0,
+        "relayed": 0
+      },
+      {
+        "idx": 15,
+        "role": "peer",
+        "peerId": "0a98507d67344615",
+        "parent": "c0537936410c38ad",
+        "children": 1,
+        "conns": 7,
+        "selfSeq": 0,
+        "relayed": 0
+      },
+      {
+        "idx": 16,
+        "role": "peer",
+        "peerId": "3ca52915bde27440",
+        "parent": "a608d4a0e2775859",
+        "children": 0,
+        "conns": 5,
+        "selfSeq": 0,
+        "relayed": 0
+      },
+      {
+        "idx": 17,
+        "role": "peer",
+        "peerId": "f8b7751a9f9c9e96",
+        "parent": "761f18bd4a546b6a",
+        "children": 1,
+        "conns": 6,
+        "selfSeq": 0,
+        "relayed": 0
+      },
+      {
+        "idx": 18,
+        "role": "peer",
+        "peerId": "a7f796fd3d6ff597",
+        "parent": "1890baa4bdf78295",
+        "children": 0,
+        "conns": 6,
+        "selfSeq": 0,
+        "relayed": 0
+      },
+      {
+        "idx": 19,
+        "role": "peer",
+        "peerId": "34ba7b427d0141a4",
+        "parent": "0a98507d67344615",
+        "children": 0,
+        "conns": 7,
+        "selfSeq": 0,
+        "relayed": 0
+      },
+      {
+        "idx": 20,
+        "role": "peer",
+        "peerId": "afa4ea248d149933",
+        "parent": "c1d96402f38902a6",
+        "children": 0,
+        "conns": 5,
+        "selfSeq": 0,
+        "relayed": 0
+      },
+      {
+        "idx": 21,
+        "role": "peer",
+        "peerId": "5e14d271e0fb6cfd",
+        "parent": "f8b7751a9f9c9e96",
+        "children": 0,
+        "conns": 5,
+        "selfSeq": 0,
+        "relayed": 0
+      },
+      {
+        "idx": 22,
+        "role": "peer",
+        "peerId": "4cdbf186b826e51c",
+        "parent": "0dbc02959b283a2c",
+        "children": 0,
+        "conns": 6,
+        "selfSeq": 0,
+        "relayed": 0
+      },
+      {
+        "idx": 23,
+        "role": "peer",
+        "peerId": "7feccb0cd40888c5",
+        "parent": "1890baa4bdf78295",
+        "children": 2,
+        "conns": 6,
+        "selfSeq": 0,
+        "relayed": 0
+      },
+      {
+        "idx": 24,
+        "role": "peer",
+        "peerId": "7681e8387ed76be6",
+        "parent": "6fd28ac1a475cd46",
+        "children": 0,
+        "conns": 6,
+        "selfSeq": 0,
+        "relayed": 0
+      },
+      {
+        "idx": 25,
+        "role": "peer",
+        "peerId": "bf8323ffd1a4a12c",
+        "parent": "2515940a7543ae6a",
+        "children": 0,
+        "conns": 4,
+        "selfSeq": 0,
+        "relayed": 0
+      },
+      {
+        "idx": 26,
+        "role": "peer",
+        "peerId": "c5a050dfe6eea5a1",
+        "parent": "c0537936410c38ad",
+        "children": 0,
+        "conns": 7,
+        "selfSeq": 0,
+        "relayed": 0
+      },
+      {
+        "idx": 27,
+        "role": "peer",
+        "peerId": "ccc36f444b44b1d3",
+        "parent": "7feccb0cd40888c5",
+        "children": 0,
+        "conns": 7,
+        "selfSeq": 0,
+        "relayed": 0
+      },
+      {
+        "idx": 28,
+        "role": "peer",
+        "peerId": "046f3c7c2b799dbb",
+        "parent": "7feccb0cd40888c5",
+        "children": 0,
+        "conns": 7,
+        "selfSeq": 0,
+        "relayed": 0
+      },
+      {
+        "idx": 29,
+        "role": "peer",
+        "peerId": "ccb95c743d07f051",
+        "parent": "2515940a7543ae6a",
+        "children": 0,
+        "conns": 6,
+        "selfSeq": 0,
+        "relayed": 0
+      }
+    ],
+    "withParent": 29,
+    "parentIsPub": 7,
+    "parentIsPeer": 22,
+    "relaysActive": 17,
+    "maxDepth": 4,
+    "depthHistogram": {
+      "0": 1,
+      "1": 7,
+      "2": 12,
+      "3": 8,
+      "4": 2
+    },
+    "cycles": [],
+    "totalConnectEvents": 3192,
+    "totalCloseEvents": 3010,
+    "peersAtCap": 14,
+    "connHistogram": {
+      "4": 4,
+      "5": 4,
+      "6": 8,
+      "7": 14
+    }
+  },
+  "injection": {
+    "dropUpstream": {
+      "fired": 1,
+      "seq": 4,
+      "target": "c0537936410c38ad",
+      "armedIdx": 2,
+      "targetIdx": 2
+    },
+    "dropDownstream": {
+      "fired": 1,
+      "seq": 1,
+      "target": "ecd8ce0430d1caa4",
+      "childIdx": 10,
+      "victimIdx": 10,
+      "parentIdx": 2
+    },
+    "stale": {
+      "peerIdx": 0,
+      "sourceIdx": 1,
+      "injectedSeq": 29,
+      "injected": 3,
+      "before": {
+        "gaps": 0,
+        "filled": 2,
+        "stale": 0,
+        "fillRecv": 0,
+        "bootstrapRecv": 0,
+        "selfSeq": 30,
+        "relayed": 0
+      },
+      "after": {
+        "gaps": 0,
+        "filled": 2,
+        "stale": 3,
+        "fillRecv": 0,
+        "bootstrapRecv": 0,
+        "selfSeq": 30,
+        "relayed": 0
+      }
+    },
+    "midIdx": 2,
+    "upstreamIdx": 0,
+    "childIdx": 10,
+    "victimIdx": 10,
+    "constructedIdx": 2,
+    "samePeerIdx": [
+      2
+    ]
+  },
+  "assertions": [
+    {
+      "name": "每个观众有且仅有一个上游（且上游在组网内）",
+      "ok": true,
+      "detail": "无上游=[] 上游不在组网内=[]"
+    },
+    {
+      "name": "转发树无环",
+      "ok": true,
+      "detail": "成环=[]"
+    },
+    {
+      "name": "所有上游链的根都是主播",
+      "ok": true,
+      "detail": "根不是主播=[]"
+    },
+    {
+      "name": "覆盖率 100%（每个观众都收齐全部分片）",
+      "ok": true,
+      "detail": "完整 29/29，部分 0，零收 0"
+    },
+    {
+      "name": "内容一致（sha256 与主播一致）",
+      "ok": true,
+      "detail": "一致 29/29"
+    },
+    {
+      "name": "同一个 peer 上 gaps>0 且 filled>0（既缺过包，也给别人补发过）",
+      "ok": true,
+      "detail": "#2(gaps+1,filled+2)；注入②构造目标=#2"
+    },
+    {
+      "name": "注入丢包造成的缺口被补发修复（受害者 gaps>0 且收到过该序号的 FILL 帧）",
+      "ok": true,
+      "detail": "victim=#10 gaps +3，丢的是 seq=1，收到补发 6 次（其中含 seq=1：true），最终 missing=[]"
+    },
+    {
+      "name": "两段帧层注入都命中（下游丢包 1 次 + 上游丢包 1 次）",
+      "ok": true,
+      "detail": "下游丢包 1 次(seq=1)，上游丢包 1 次(seq=4)"
+    },
+    {
+      "name": "过期包被识别（stale 增量 == 注入次数，且不触发 bootstrap 兜底）",
+      "ok": true,
+      "detail": "注入 3 次，stale +3，bootstrapRecv +0"
+    }
+  ],
+  "perPeer": [
+    {
+      "idx": 0,
+      "role": "pub",
+      "peerId": "b90fa9d5aee7c9cf",
+      "parent": null,
+      "parentIdx": null,
+      "children": 7,
+      "conns": 7,
+      "maxConns": 7,
+      "hitCap": 1,
+      "connectEvents": 7,
+      "closeEvents": 0,
+      "depth": 0,
+      "cycle": false,
+      "selfSeq": 30,
+      "recvHigh": 30,
+      "received": 0,
+      "missing": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15,
+        16,
+        17,
+        18,
+        19,
+        20,
+        21,
+        22,
+        23,
+        24,
+        25,
+        26,
+        27,
+        28,
+        29,
+        30
+      ],
+      "missingExclInjection": [
+        2,
+        3,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15,
+        16,
+        17,
+        18,
+        19,
+        20,
+        21,
+        22,
+        23,
+        24,
+        25,
+        26,
+        27,
+        28,
+        29,
+        30
+      ],
+      "contentSha": null,
+      "contentMatch": null,
+      "stats": {
+        "bytesIn": 63826,
+        "bytesOut": 4229681,
+        "peers": 7,
+        "framesOut": 428,
+        "framesIn": 233,
+        "published": 30,
+        "relayed": 0,
+        "stale": 3,
+        "gaps": 0,
+        "filled": 2,
+        "bootstrapSent": 0,
+        "bootstrapRecv": 0
+      },
+      "fillRecv": 0,
+      "fillSeqs": [],
+      "fillSent": 2,
+      "reqRecv": 7,
+      "reqSent": 0,
+      "gapEvents": [],
+      "reqSamples": [
+        {
+          "want": 3,
+          "count": 14,
+          "from": "c0537936"
+        },
+        {
+          "want": 4,
+          "count": 16,
+          "from": "c0537936"
+        },
+        {
+          "want": 6,
+          "count": 14,
+          "from": "c1d96402"
+        },
+        {
+          "want": 6,
+          "count": 14,
+          "from": "761f18bd"
+        },
+        {
+          "want": 6,
+          "count": 14,
+          "from": "e71f425b"
+        },
+        {
+          "want": 6,
+          "count": 14,
+          "from": "e71f425b"
+        },
+        {
+          "want": 6,
+          "count": 14,
+          "from": "e71f425b"
+        }
+      ],
+      "fillSamples": [
+        {
+          "seq": 4,
+          "to": "c0537936"
+        },
+        {
+          "seq": 5,
+          "to": "c0537936"
+        }
+      ],
+      "bootstrapMedia": 0,
+      "deltas": {
+        "gaps": 0,
+        "filled": 2,
+        "stale": 0,
+        "fillRecv": 0,
+        "bootstrapRecv": 0
+      }
+    },
+    {
+      "idx": 1,
+      "role": "peer",
+      "peerId": "d63c21c53327f4e1",
+      "parent": "b90fa9d5aee7c9cf",
+      "parentIdx": 0,
+      "children": 2,
+      "conns": 7,
+      "maxConns": 7,
+      "hitCap": 1,
+      "connectEvents": 109,
+      "closeEvents": 102,
+      "depth": 1,
+      "cycle": false,
+      "selfSeq": 30,
+      "recvHigh": 30,
+      "received": 30,
+      "missing": [],
+      "missingExclInjection": [],
+      "contentSha": "7bf6e0ecda683357c67f57be02884176bccf6f514ea8cd5fd0490f99f156323e",
+      "contentMatch": true,
+      "stats": {
+        "bytesIn": 606477,
+        "bytesOut": 1310830,
+        "peers": 7,
+        "framesOut": 385,
+        "framesIn": 411,
+        "published": 0,
+        "relayed": 62,
+        "stale": 0,
+        "gaps": 0,
+        "filled": 0,
+        "bootstrapSent": 0,
+        "bootstrapRecv": 0
+      },
+      "fillRecv": 0,
+      "fillSeqs": [],
+      "fillSent": 0,
+      "reqRecv": 0,
+      "reqSent": 0,
+      "gapEvents": [],
+      "reqSamples": [],
+      "fillSamples": [],
+      "bootstrapMedia": 0,
+      "deltas": {
+        "gaps": 0,
+        "filled": 0,
+        "stale": 0,
+        "fillRecv": 0,
+        "bootstrapRecv": 0
+      }
+    },
+    {
+      "idx": 2,
+      "role": "peer",
+      "peerId": "c0537936410c38ad",
+      "parent": "b90fa9d5aee7c9cf",
+      "parentIdx": 0,
+      "children": 4,
+      "conns": 6,
+      "maxConns": 6,
+      "hitCap": 0,
+      "connectEvents": 102,
+      "closeEvents": 96,
+      "depth": 1,
+      "cycle": false,
+      "selfSeq": 30,
+      "recvHigh": 30,
+      "received": 30,
+      "missing": [],
+      "missingExclInjection": [],
+      "contentSha": "7bf6e0ecda683357c67f57be02884176bccf6f514ea8cd5fd0490f99f156323e",
+      "contentMatch": true,
+      "stats": {
+        "bytesIn": 624986,
+        "bytesOut": 2510375,
+        "peers": 6,
+        "framesOut": 404,
+        "framesIn": 325,
+        "published": 0,
+        "relayed": 124,
+        "stale": 0,
+        "gaps": 1,
+        "filled": 2,
+        "bootstrapSent": 0,
+        "bootstrapRecv": 0
+      },
+      "fillRecv": 2,
+      "fillSeqs": [
+        4,
+        5
+      ],
+      "fillSent": 10,
+      "reqRecv": 1,
+      "reqSent": 2,
+      "gapEvents": [
+        {
+          "from": 4,
+          "at": 1798104754700
+        }
+      ],
+      "reqSamples": [
+        {
+          "want": 1,
+          "count": 16,
+          "from": "ecd8ce04"
+        }
+      ],
+      "fillSamples": [
+        {
+          "seq": 1,
+          "to": "ecd8ce04"
+        },
+        {
+          "seq": 2,
+          "to": "ecd8ce04"
+        },
+        {
+          "seq": 4,
+          "to": "ecd8ce04"
+        },
+        {
+          "seq": 4,
+          "to": "1890baa4"
+        },
+        {
+          "seq": 4,
+          "to": "0a98507d"
+        },
+        {
+          "seq": 4,
+          "to": "c5a050df"
+        },
+        {
+          "seq": 5,
+          "to": "ecd8ce04"
+        },
+        {
+          "seq": 5,
+          "to": "1890baa4"
+        }
+      ],
+      "bootstrapMedia": 0,
+      "deltas": {
+        "gaps": 1,
+        "filled": 2,
+        "stale": 0,
+        "fillRecv": 2,
+        "bootstrapRecv": 0
+      }
+    },
+    {
+      "idx": 3,
+      "role": "peer",
+      "peerId": "3a4f933a76d228b2",
+      "parent": "b90fa9d5aee7c9cf",
+      "parentIdx": 0,
+      "children": 0,
+      "conns": 7,
+      "maxConns": 7,
+      "hitCap": 1,
+      "connectEvents": 120,
+      "closeEvents": 113,
+      "depth": 1,
+      "cycle": false,
+      "selfSeq": 30,
+      "recvHigh": 30,
+      "received": 30,
+      "missing": [],
+      "missingExclInjection": [],
+      "contentSha": "7bf6e0ecda683357c67f57be02884176bccf6f514ea8cd5fd0490f99f156323e",
+      "contentMatch": true,
+      "stats": {
+        "bytesIn": 606188,
+        "bytesOut": 30275,
+        "peers": 7,
+        "framesOut": 332,
+        "framesIn": 394,
+        "published": 0,
+        "relayed": 1,
+        "stale": 0,
+        "gaps": 0,
+        "filled": 0,
+        "bootstrapSent": 0,
+        "bootstrapRecv": 0
+      },
+      "fillRecv": 0,
+      "fillSeqs": [],
+      "fillSent": 0,
+      "reqRecv": 0,
+      "reqSent": 0,
+      "gapEvents": [],
+      "reqSamples": [],
+      "fillSamples": [],
+      "bootstrapMedia": 0,
+      "deltas": {
+        "gaps": 0,
+        "filled": 0,
+        "stale": 0,
+        "fillRecv": 0,
+        "bootstrapRecv": 0
+      }
+    },
+    {
+      "idx": 4,
+      "role": "peer",
+      "peerId": "a608d4a0e2775859",
+      "parent": "b90fa9d5aee7c9cf",
+      "parentIdx": 0,
+      "children": 1,
+      "conns": 4,
+      "maxConns": 4,
+      "hitCap": 0,
+      "connectEvents": 110,
+      "closeEvents": 106,
+      "depth": 1,
+      "cycle": false,
+      "selfSeq": 30,
+      "recvHigh": 30,
+      "received": 30,
+      "missing": [],
+      "missingExclInjection": [],
+      "contentSha": "7bf6e0ecda683357c67f57be02884176bccf6f514ea8cd5fd0490f99f156323e",
+      "contentMatch": true,
+      "stats": {
+        "bytesIn": 604029,
+        "bytesOut": 627626,
+        "peers": 4,
+        "framesOut": 263,
+        "framesIn": 267,
+        "published": 0,
+        "relayed": 31,
+        "stale": 0,
+        "gaps": 0,
+        "filled": 0,
+        "bootstrapSent": 0,
+        "bootstrapRecv": 0
+      },
+      "fillRecv": 0,
+      "fillSeqs": [],
+      "fillSent": 0,
+      "reqRecv": 0,
+      "reqSent": 0,
+      "gapEvents": [],
+      "reqSamples": [],
+      "fillSamples": [],
+      "bootstrapMedia": 0,
+      "deltas": {
+        "gaps": 0,
+        "filled": 0,
+        "stale": 0,
+        "fillRecv": 0,
+        "bootstrapRecv": 0
+      }
+    },
+    {
+      "idx": 5,
+      "role": "peer",
+      "peerId": "e71f425b4fab7704",
+      "parent": "b90fa9d5aee7c9cf",
+      "parentIdx": 0,
+      "children": 1,
+      "conns": 5,
+      "maxConns": 5,
+      "hitCap": 0,
+      "connectEvents": 115,
+      "closeEvents": 110,
+      "depth": 1,
+      "cycle": false,
+      "selfSeq": 30,
+      "recvHigh": 30,
+      "received": 30,
+      "missing": [],
+      "missingExclInjection": [],
+      "contentSha": "7bf6e0ecda683357c67f57be02884176bccf6f514ea8cd5fd0490f99f156323e",
+      "contentMatch": true,
+      "stats": {
+        "bytesIn": 605421,
+        "bytesOut": 669168,
+        "peers": 5,
+        "framesOut": 315,
+        "framesIn": 351,
+        "published": 0,
+        "relayed": 31,
+        "stale": 0,
+        "gaps": 0,
+        "filled": 2,
+        "bootstrapSent": 0,
+        "bootstrapRecv": 0
+      },
+      "fillRecv": 0,
+      "fillSeqs": [],
+      "fillSent": 2,
+      "reqRecv": 3,
+      "reqSent": 3,
+      "gapEvents": [],
+      "reqSamples": [
+        {
+          "want": 6,
+          "count": 14,
+          "from": "6fd28ac1"
+        },
+        {
+          "want": 6,
+          "count": 14,
+          "from": "6fd28ac1"
+        },
+        {
+          "want": 4,
+          "count": 16,
+          "from": "046f3c7c"
+        }
+      ],
+      "fillSamples": [
+        {
+          "seq": 4,
+          "to": "046f3c7c"
+        },
+        {
+          "seq": 5,
+          "to": "046f3c7c"
+        }
+      ],
+      "bootstrapMedia": 0,
+      "deltas": {
+        "gaps": 0,
+        "filled": 2,
+        "stale": 0,
+        "fillRecv": 0,
+        "bootstrapRecv": 0
+      }
+    },
+    {
+      "idx": 6,
+      "role": "peer",
+      "peerId": "761f18bd4a546b6a",
+      "parent": "b90fa9d5aee7c9cf",
+      "parentIdx": 0,
+      "children": 2,
+      "conns": 7,
+      "maxConns": 7,
+      "hitCap": 1,
+      "connectEvents": 108,
+      "closeEvents": 101,
+      "depth": 1,
+      "cycle": false,
+      "selfSeq": 30,
+      "recvHigh": 30,
+      "received": 30,
+      "missing": [],
+      "missingExclInjection": [],
+      "contentSha": "7bf6e0ecda683357c67f57be02884176bccf6f514ea8cd5fd0490f99f156323e",
+      "contentMatch": true,
+      "stats": {
+        "bytesIn": 606975,
+        "bytesOut": 1290835,
+        "peers": 7,
+        "framesOut": 385,
+        "framesIn": 441,
+        "published": 0,
+        "relayed": 62,
+        "stale": 0,
+        "gaps": 0,
+        "filled": 2,
+        "bootstrapSent": 0,
+        "bootstrapRecv": 0
+      },
+      "fillRecv": 0,
+      "fillSeqs": [],
+      "fillSent": 2,
+      "reqRecv": 1,
+      "reqSent": 1,
+      "gapEvents": [],
+      "reqSamples": [
+        {
+          "want": 4,
+          "count": 16,
+          "from": "7feccb0c"
+        }
+      ],
+      "fillSamples": [
+        {
+          "seq": 4,
+          "to": "7feccb0c"
+        },
+        {
+          "seq": 5,
+          "to": "7feccb0c"
+        }
+      ],
+      "bootstrapMedia": 0,
+      "deltas": {
+        "gaps": 0,
+        "filled": 2,
+        "stale": 0,
+        "fillRecv": 0,
+        "bootstrapRecv": 0
+      }
+    },
+    {
+      "idx": 7,
+      "role": "peer",
+      "peerId": "c1d96402f38902a6",
+      "parent": "b90fa9d5aee7c9cf",
+      "parentIdx": 0,
+      "children": 2,
+      "conns": 4,
+      "maxConns": 4,
+      "hitCap": 0,
+      "connectEvents": 107,
+      "closeEvents": 103,
+      "depth": 1,
+      "cycle": false,
+      "selfSeq": 30,
+      "recvHigh": 30,
+      "received": 30,
+      "missing": [],
+      "missingExclInjection": [],
+      "contentSha": "7bf6e0ecda683357c67f57be02884176bccf6f514ea8cd5fd0490f99f156323e",
+      "contentMatch": true,
+      "stats": {
+        "bytesIn": 604374,
+        "bytesOut": 1308090,
+        "peers": 4,
+        "framesOut": 297,
+        "framesIn": 288,
+        "published": 0,
+        "relayed": 63,
+        "stale": 0,
+        "gaps": 0,
+        "filled": 2,
+        "bootstrapSent": 0,
+        "bootstrapRecv": 0
+      },
+      "fillRecv": 0,
+      "fillSeqs": [],
+      "fillSent": 2,
+      "reqRecv": 1,
+      "reqSent": 1,
+      "gapEvents": [],
+      "reqSamples": [
+        {
+          "want": 4,
+          "count": 16,
+          "from": "a7f796fd"
+        }
+      ],
+      "fillSamples": [
+        {
+          "seq": 4,
+          "to": "a7f796fd"
+        },
+        {
+          "seq": 5,
+          "to": "a7f796fd"
+        }
+      ],
+      "bootstrapMedia": 0,
+      "deltas": {
+        "gaps": 0,
+        "filled": 2,
+        "stale": 0,
+        "fillRecv": 0,
+        "bootstrapRecv": 0
+      }
+    },
+    {
+      "idx": 8,
+      "role": "peer",
+      "peerId": "4b472648e4015502",
+      "parent": "c1d96402f38902a6",
+      "parentIdx": 7,
+      "children": 0,
+      "conns": 7,
+      "maxConns": 7,
+      "hitCap": 1,
+      "connectEvents": 114,
+      "closeEvents": 107,
+      "depth": 2,
+      "cycle": false,
+      "selfSeq": 30,
+      "recvHigh": 30,
+      "received": 30,
+      "missing": [],
+      "missingExclInjection": [],
+      "contentSha": "7bf6e0ecda683357c67f57be02884176bccf6f514ea8cd5fd0490f99f156323e",
+      "contentMatch": true,
+      "stats": {
+        "bytesIn": 605457,
+        "bytesOut": 10137,
+        "peers": 7,
+        "framesOut": 327,
+        "framesIn": 351,
+        "published": 0,
+        "relayed": 0,
+        "stale": 0,
+        "gaps": 0,
+        "filled": 0,
+        "bootstrapSent": 0,
+        "bootstrapRecv": 0
+      },
+      "fillRecv": 0,
+      "fillSeqs": [],
+      "fillSent": 0,
+      "reqRecv": 0,
+      "reqSent": 0,
+      "gapEvents": [],
+      "reqSamples": [],
+      "fillSamples": [],
+      "bootstrapMedia": 0,
+      "deltas": {
+        "gaps": 0,
+        "filled": 0,
+        "stale": 0,
+        "fillRecv": 0,
+        "bootstrapRecv": 0
+      }
+    },
+    {
+      "idx": 9,
+      "role": "peer",
+      "peerId": "6e4ac4c94aeca02d",
+      "parent": "d63c21c53327f4e1",
+      "parentIdx": 1,
+      "children": 0,
+      "conns": 7,
+      "maxConns": 7,
+      "hitCap": 1,
+      "connectEvents": 114,
+      "closeEvents": 107,
+      "depth": 2,
+      "cycle": false,
+      "selfSeq": 30,
+      "recvHigh": 30,
+      "received": 30,
+      "missing": [],
+      "missingExclInjection": [],
+      "contentSha": "7bf6e0ecda683357c67f57be02884176bccf6f514ea8cd5fd0490f99f156323e",
+      "contentMatch": true,
+      "stats": {
+        "bytesIn": 605967,
+        "bytesOut": 50103,
+        "peers": 7,
+        "framesOut": 327,
+        "framesIn": 381,
+        "published": 0,
+        "relayed": 2,
+        "stale": 0,
+        "gaps": 0,
+        "filled": 0,
+        "bootstrapSent": 0,
+        "bootstrapRecv": 0
+      },
+      "fillRecv": 0,
+      "fillSeqs": [],
+      "fillSent": 0,
+      "reqRecv": 0,
+      "reqSent": 0,
+      "gapEvents": [],
+      "reqSamples": [],
+      "fillSamples": [],
+      "bootstrapMedia": 0,
+      "deltas": {
+        "gaps": 0,
+        "filled": 0,
+        "stale": 0,
+        "fillRecv": 0,
+        "bootstrapRecv": 0
+      }
+    },
+    {
+      "idx": 10,
+      "role": "peer",
+      "peerId": "ecd8ce0430d1caa4",
+      "parent": "c0537936410c38ad",
+      "parentIdx": 2,
+      "children": 0,
+      "conns": 4,
+      "maxConns": 4,
+      "hitCap": 0,
+      "connectEvents": 111,
+      "closeEvents": 107,
+      "depth": 2,
+      "cycle": false,
+      "selfSeq": 30,
+      "recvHigh": 30,
+      "received": 30,
+      "missing": [],
+      "missingExclInjection": [],
+      "contentSha": "7bf6e0ecda683357c67f57be02884176bccf6f514ea8cd5fd0490f99f156323e",
+      "contentMatch": true,
+      "stats": {
+        "bytesIn": 703927,
+        "bytesOut": 7168,
+        "peers": 4,
+        "framesOut": 232,
+        "framesIn": 266,
+        "published": 0,
+        "relayed": 0,
+        "stale": 0,
+        "gaps": 3,
+        "filled": 0,
+        "bootstrapSent": 0,
+        "bootstrapRecv": 0
+      },
+      "fillRecv": 6,
+      "fillSeqs": [
+        1,
+        2,
+        4,
+        5,
+        4,
+        5
+      ],
+      "fillSent": 0,
+      "reqRecv": 0,
+      "reqSent": 2,
+      "gapEvents": [
+        {
+          "from": 1,
+          "at": 1798104753472
+        },
+        {
+          "from": 4,
+          "at": 1798104754716
+        },
+        {
+          "from": 4,
+          "at": 1798104754730
+        }
+      ],
+      "reqSamples": [],
+      "fillSamples": [],
+      "bootstrapMedia": 0,
+      "deltas": {
+        "gaps": 3,
+        "filled": 0,
+        "stale": 0,
+        "fillRecv": 6,
+        "bootstrapRecv": 0
+      }
+    },
+    {
+      "idx": 11,
+      "role": "peer",
+      "peerId": "6fd28ac1a475cd46",
+      "parent": "e71f425b4fab7704",
+      "parentIdx": 5,
+      "children": 1,
+      "conns": 7,
+      "maxConns": 7,
+      "hitCap": 1,
+      "connectEvents": 106,
+      "closeEvents": 99,
+      "depth": 2,
+      "cycle": false,
+      "selfSeq": 30,
+      "recvHigh": 30,
+      "received": 30,
+      "missing": [],
+      "missingExclInjection": [],
+      "contentSha": "7bf6e0ecda683357c67f57be02884176bccf6f514ea8cd5fd0490f99f156323e",
+      "contentMatch": true,
+      "stats": {
+        "bytesIn": 605433,
+        "bytesOut": 690403,
+        "peers": 7,
+        "framesOut": 355,
+        "framesIn": 351,
+        "published": 0,
+        "relayed": 32,
+        "stale": 0,
+        "gaps": 0,
+        "filled": 2,
+        "bootstrapSent": 0,
+        "bootstrapRecv": 0
+      },
+      "fillRecv": 0,
+      "fillSeqs": [],
+      "fillSent": 2,
+      "reqRecv": 2,
+      "reqSent": 2,
+      "gapEvents": [],
+      "reqSamples": [
+        {
+          "want": 4,
+          "count": 16,
+          "from": "ecd8ce04"
+        },
+        {
+          "want": 6,
+          "count": 14,
+          "from": "7681e838"
+        }
+      ],
+      "fillSamples": [
+        {
+          "seq": 4,
+          "to": "ecd8ce04"
+        },
+        {
+          "seq": 5,
+          "to": "ecd8ce04"
+        }
+      ],
+      "bootstrapMedia": 0,
+      "deltas": {
+        "gaps": 0,
+        "filled": 2,
+        "stale": 0,
+        "fillRecv": 0,
+        "bootstrapRecv": 0
+      }
+    },
+    {
+      "idx": 12,
+      "role": "peer",
+      "peerId": "1890baa4bdf78295",
+      "parent": "c0537936410c38ad",
+      "parentIdx": 2,
+      "children": 2,
+      "conns": 7,
+      "maxConns": 7,
+      "hitCap": 1,
+      "connectEvents": 107,
+      "closeEvents": 100,
+      "depth": 2,
+      "cycle": false,
+      "selfSeq": 30,
+      "recvHigh": 30,
+      "received": 30,
+      "missing": [],
+      "missingExclInjection": [],
+      "contentSha": "7bf6e0ecda683357c67f57be02884176bccf6f514ea8cd5fd0490f99f156323e",
+      "contentMatch": true,
+      "stats": {
+        "bytesIn": 646817,
+        "bytesOut": 1270709,
+        "peers": 7,
+        "framesOut": 380,
+        "framesIn": 433,
+        "published": 0,
+        "relayed": 63,
+        "stale": 0,
+        "gaps": 2,
+        "filled": 0,
+        "bootstrapSent": 0,
+        "bootstrapRecv": 0
+      },
+      "fillRecv": 2,
+      "fillSeqs": [
+        4,
+        5
+      ],
+      "fillSent": 3,
+      "reqRecv": 0,
+      "reqSent": 0,
+      "gapEvents": [
+        {
+          "from": 4,
+          "at": 1798104754731
+        },
+        {
+          "from": 4,
+          "at": 1798104754732
+        }
+      ],
+      "reqSamples": [],
+      "fillSamples": [
+        {
+          "seq": 4,
+          "to": "a7f796fd"
+        },
+        {
+          "seq": 4,
+          "to": "7feccb0c"
+        },
+        {
+          "seq": 5,
+          "to": "ccc36f44"
+        }
+      ],
+      "bootstrapMedia": 0,
+      "deltas": {
+        "gaps": 2,
+        "filled": 0,
+        "stale": 0,
+        "fillRecv": 2,
+        "bootstrapRecv": 0
+      }
+    },
+    {
+      "idx": 13,
+      "role": "peer",
+      "peerId": "0dbc02959b283a2c",
+      "parent": "d63c21c53327f4e1",
+      "parentIdx": 1,
+      "children": 1,
+      "conns": 7,
+      "maxConns": 7,
+      "hitCap": 1,
+      "connectEvents": 108,
+      "closeEvents": 101,
+      "depth": 2,
+      "cycle": false,
+      "selfSeq": 30,
+      "recvHigh": 30,
+      "received": 30,
+      "missing": [],
+      "missingExclInjection": [],
+      "contentSha": "7bf6e0ecda683357c67f57be02884176bccf6f514ea8cd5fd0490f99f156323e",
+      "contentMatch": true,
+      "stats": {
+        "bytesIn": 605899,
+        "bytesOut": 610371,
+        "peers": 7,
+        "framesOut": 351,
+        "framesIn": 377,
+        "published": 0,
+        "relayed": 30,
+        "stale": 0,
+        "gaps": 0,
+        "filled": 0,
+        "bootstrapSent": 0,
+        "bootstrapRecv": 0
+      },
+      "fillRecv": 0,
+      "fillSeqs": [],
+      "fillSent": 0,
+      "reqRecv": 0,
+      "reqSent": 0,
+      "gapEvents": [],
+      "reqSamples": [],
+      "fillSamples": [],
+      "bootstrapMedia": 0,
+      "deltas": {
+        "gaps": 0,
+        "filled": 0,
+        "stale": 0,
+        "fillRecv": 0,
+        "bootstrapRecv": 0
+      }
+    },
+    {
+      "idx": 14,
+      "role": "peer",
+      "peerId": "2515940a7543ae6a",
+      "parent": "761f18bd4a546b6a",
+      "parentIdx": 6,
+      "children": 2,
+      "conns": 6,
+      "maxConns": 6,
+      "hitCap": 0,
+      "connectEvents": 103,
+      "closeEvents": 97,
+      "depth": 2,
+      "cycle": false,
+      "selfSeq": 30,
+      "recvHigh": 30,
+      "received": 30,
+      "missing": [],
+      "missingExclInjection": [],
+      "contentSha": "7bf6e0ecda683357c67f57be02884176bccf6f514ea8cd5fd0490f99f156323e",
+      "contentMatch": true,
+      "stats": {
+        "bytesIn": 605899,
+        "bytesOut": 1229689,
+        "peers": 6,
+        "framesOut": 346,
+        "framesIn": 377,
+        "published": 0,
+        "relayed": 61,
+        "stale": 0,
+        "gaps": 0,
+        "filled": 0,
+        "bootstrapSent": 0,
+        "bootstrapRecv": 0
+      },
+      "fillRecv": 0,
+      "fillSeqs": [],
+      "fillSent": 0,
+      "reqRecv": 0,
+      "reqSent": 0,
+      "gapEvents": [],
+      "reqSamples": [],
+      "fillSamples": [],
+      "bootstrapMedia": 0,
+      "deltas": {
+        "gaps": 0,
+        "filled": 0,
+        "stale": 0,
+        "fillRecv": 0,
+        "bootstrapRecv": 0
+      }
+    },
+    {
+      "idx": 15,
+      "role": "peer",
+      "peerId": "0a98507d67344615",
+      "parent": "c0537936410c38ad",
+      "parentIdx": 2,
+      "children": 1,
+      "conns": 7,
+      "maxConns": 7,
+      "hitCap": 1,
+      "connectEvents": 106,
+      "closeEvents": 99,
+      "depth": 2,
+      "cycle": false,
+      "selfSeq": 30,
+      "recvHigh": 30,
+      "received": 30,
+      "missing": [],
+      "missingExclInjection": [],
+      "contentSha": "7bf6e0ecda683357c67f57be02884176bccf6f514ea8cd5fd0490f99f156323e",
+      "contentMatch": true,
+      "stats": {
+        "bytesIn": 705474,
+        "bytesOut": 690384,
+        "peers": 7,
+        "framesOut": 354,
+        "framesIn": 357,
+        "published": 0,
+        "relayed": 34,
+        "stale": 0,
+        "gaps": 3,
+        "filled": 0,
+        "bootstrapSent": 0,
+        "bootstrapRecv": 0
+      },
+      "fillRecv": 4,
+      "fillSeqs": [
+        4,
+        5,
+        4,
+        5
+      ],
+      "fillSent": 3,
+      "reqRecv": 0,
+      "reqSent": 1,
+      "gapEvents": [
+        {
+          "from": 4,
+          "at": 1798104754718
+        },
+        {
+          "from": 4,
+          "at": 1798104754733
+        },
+        {
+          "from": 4,
+          "at": 1798104754748
+        }
+      ],
+      "reqSamples": [],
+      "fillSamples": [
+        {
+          "seq": 4,
+          "to": "34ba7b42"
+        },
+        {
+          "seq": 5,
+          "to": "34ba7b42"
+        },
+        {
+          "seq": 4,
+          "to": "34ba7b42"
+        }
+      ],
+      "bootstrapMedia": 0,
+      "deltas": {
+        "gaps": 3,
+        "filled": 0,
+        "stale": 0,
+        "fillRecv": 4,
+        "bootstrapRecv": 0
+      }
+    },
+    {
+      "idx": 16,
+      "role": "peer",
+      "peerId": "3ca52915bde27440",
+      "parent": "a608d4a0e2775859",
+      "parentIdx": 4,
+      "children": 0,
+      "conns": 5,
+      "maxConns": 5,
+      "hitCap": 0,
+      "connectEvents": 110,
+      "closeEvents": 105,
+      "depth": 2,
+      "cycle": false,
+      "selfSeq": 30,
+      "recvHigh": 30,
+      "received": 30,
+      "missing": [],
+      "missingExclInjection": [],
+      "contentSha": "7bf6e0ecda683357c67f57be02884176bccf6f514ea8cd5fd0490f99f156323e",
+      "contentMatch": true,
+      "stats": {
+        "bytesIn": 604403,
+        "bytesOut": 8153,
+        "peers": 5,
+        "framesOut": 263,
+        "framesIn": 289,
+        "published": 0,
+        "relayed": 0,
+        "stale": 0,
+        "gaps": 0,
+        "filled": 0,
+        "bootstrapSent": 0,
+        "bootstrapRecv": 0
+      },
+      "fillRecv": 0,
+      "fillSeqs": [],
+      "fillSent": 0,
+      "reqRecv": 0,
+      "reqSent": 0,
+      "gapEvents": [],
+      "reqSamples": [],
+      "fillSamples": [],
+      "bootstrapMedia": 0,
+      "deltas": {
+        "gaps": 0,
+        "filled": 0,
+        "stale": 0,
+        "fillRecv": 0,
+        "bootstrapRecv": 0
+      }
+    },
+    {
+      "idx": 17,
+      "role": "peer",
+      "peerId": "f8b7751a9f9c9e96",
+      "parent": "761f18bd4a546b6a",
+      "parentIdx": 6,
+      "children": 1,
+      "conns": 6,
+      "maxConns": 6,
+      "hitCap": 0,
+      "connectEvents": 107,
+      "closeEvents": 101,
+      "depth": 2,
+      "cycle": false,
+      "selfSeq": 30,
+      "recvHigh": 30,
+      "received": 30,
+      "missing": [],
+      "missingExclInjection": [],
+      "contentSha": "7bf6e0ecda683357c67f57be02884176bccf6f514ea8cd5fd0490f99f156323e",
+      "contentMatch": true,
+      "stats": {
+        "bytesIn": 604845,
+        "bytesOut": 609379,
+        "peers": 6,
+        "framesOut": 319,
+        "framesIn": 315,
+        "published": 0,
+        "relayed": 30,
+        "stale": 0,
+        "gaps": 0,
+        "filled": 0,
+        "bootstrapSent": 0,
+        "bootstrapRecv": 0
+      },
+      "fillRecv": 0,
+      "fillSeqs": [],
+      "fillSent": 0,
+      "reqRecv": 0,
+      "reqSent": 0,
+      "gapEvents": [],
+      "reqSamples": [],
+      "fillSamples": [],
+      "bootstrapMedia": 0,
+      "deltas": {
+        "gaps": 0,
+        "filled": 0,
+        "stale": 0,
+        "fillRecv": 0,
+        "bootstrapRecv": 0
+      }
+    },
+    {
+      "idx": 18,
+      "role": "peer",
+      "peerId": "a7f796fd3d6ff597",
+      "parent": "1890baa4bdf78295",
+      "parentIdx": 12,
+      "children": 0,
+      "conns": 6,
+      "maxConns": 6,
+      "hitCap": 0,
+      "connectEvents": 110,
+      "closeEvents": 104,
+      "depth": 3,
+      "cycle": false,
+      "selfSeq": 30,
+      "recvHigh": 30,
+      "received": 30,
+      "missing": [],
+      "missingExclInjection": [],
+      "contentSha": "7bf6e0ecda683357c67f57be02884176bccf6f514ea8cd5fd0490f99f156323e",
+      "contentMatch": true,
+      "stats": {
+        "bytesIn": 724879,
+        "bytesOut": 10714,
+        "peers": 6,
+        "framesOut": 346,
+        "framesIn": 323,
+        "published": 0,
+        "relayed": 0,
+        "stale": 2,
+        "gaps": 3,
+        "filled": 0,
+        "bootstrapSent": 0,
+        "bootstrapRecv": 0
+      },
+      "fillRecv": 3,
+      "fillSeqs": [
+        4,
+        5,
+        4
+      ],
+      "fillSent": 0,
+      "reqRecv": 0,
+      "reqSent": 1,
+      "gapEvents": [
+        {
+          "from": 4,
+          "at": 1798104754707
+        },
+        {
+          "from": 4,
+          "at": 1798104754738
+        },
+        {
+          "from": 4,
+          "at": 1798104754755
+        }
+      ],
+      "reqSamples": [],
+      "fillSamples": [],
+      "bootstrapMedia": 0,
+      "deltas": {
+        "gaps": 3,
+        "filled": 0,
+        "stale": 2,
+        "fillRecv": 3,
+        "bootstrapRecv": 0
+      }
+    },
+    {
+      "idx": 19,
+      "role": "peer",
+      "peerId": "34ba7b427d0141a4",
+      "parent": "0a98507d67344615",
+      "parentIdx": 15,
+      "children": 0,
+      "conns": 7,
+      "maxConns": 7,
+      "hitCap": 1,
+      "connectEvents": 121,
+      "closeEvents": 114,
+      "depth": 3,
+      "cycle": false,
+      "selfSeq": 30,
+      "recvHigh": 30,
+      "received": 30,
+      "missing": [],
+      "missingExclInjection": [],
+      "contentSha": "7bf6e0ecda683357c67f57be02884176bccf6f514ea8cd5fd0490f99f156323e",
+      "contentMatch": true,
+      "stats": {
+        "bytesIn": 725559,
+        "bytesOut": 10819,
+        "peers": 7,
+        "framesOut": 349,
+        "framesIn": 363,
+        "published": 0,
+        "relayed": 0,
+        "stale": 1,
+        "gaps": 4,
+        "filled": 0,
+        "bootstrapSent": 0,
+        "bootstrapRecv": 0
+      },
+      "fillRecv": 3,
+      "fillSeqs": [
+        4,
+        5,
+        4
+      ],
+      "fillSent": 0,
+      "reqRecv": 0,
+      "reqSent": 0,
+      "gapEvents": [
+        {
+          "from": 4,
+          "at": 1798104754745
+        },
+        {
+          "from": 4,
+          "at": 1798104754746
+        },
+        {
+          "from": 4,
+          "at": 1798104754764
+        },
+        {
+          "from": 4,
+          "at": 1798104754788
+        }
+      ],
+      "reqSamples": [],
+      "fillSamples": [],
+      "bootstrapMedia": 0,
+      "deltas": {
+        "gaps": 4,
+        "filled": 0,
+        "stale": 1,
+        "fillRecv": 3,
+        "bootstrapRecv": 0
+      }
+    },
+    {
+      "idx": 20,
+      "role": "peer",
+      "peerId": "afa4ea248d149933",
+      "parent": "c1d96402f38902a6",
+      "parentIdx": 7,
+      "children": 0,
+      "conns": 5,
+      "maxConns": 5,
+      "hitCap": 0,
+      "connectEvents": 109,
+      "closeEvents": 104,
+      "depth": 2,
+      "cycle": false,
+      "selfSeq": 30,
+      "recvHigh": 30,
+      "received": 30,
+      "missing": [],
+      "missingExclInjection": [],
+      "contentSha": "7bf6e0ecda683357c67f57be02884176bccf6f514ea8cd5fd0490f99f156323e",
+      "contentMatch": true,
+      "stats": {
+        "bytesIn": 604369,
+        "bytesOut": 8122,
+        "peers": 5,
+        "framesOut": 262,
+        "framesIn": 287,
+        "published": 0,
+        "relayed": 0,
+        "stale": 0,
+        "gaps": 0,
+        "filled": 0,
+        "bootstrapSent": 0,
+        "bootstrapRecv": 0
+      },
+      "fillRecv": 0,
+      "fillSeqs": [],
+      "fillSent": 0,
+      "reqRecv": 0,
+      "reqSent": 0,
+      "gapEvents": [],
+      "reqSamples": [],
+      "fillSamples": [],
+      "bootstrapMedia": 0,
+      "deltas": {
+        "gaps": 0,
+        "filled": 0,
+        "stale": 0,
+        "fillRecv": 0,
+        "bootstrapRecv": 0
+      }
+    },
+    {
+      "idx": 21,
+      "role": "peer",
+      "peerId": "5e14d271e0fb6cfd",
+      "parent": "f8b7751a9f9c9e96",
+      "parentIdx": 17,
+      "children": 0,
+      "conns": 5,
+      "maxConns": 5,
+      "hitCap": 0,
+      "connectEvents": 112,
+      "closeEvents": 107,
+      "depth": 3,
+      "cycle": false,
+      "selfSeq": 30,
+      "recvHigh": 30,
+      "received": 30,
+      "missing": [],
+      "missingExclInjection": [],
+      "contentSha": "7bf6e0ecda683357c67f57be02884176bccf6f514ea8cd5fd0490f99f156323e",
+      "contentMatch": true,
+      "stats": {
+        "bytesIn": 604454,
+        "bytesOut": 8153,
+        "peers": 5,
+        "framesOut": 263,
+        "framesIn": 292,
+        "published": 0,
+        "relayed": 0,
+        "stale": 0,
+        "gaps": 0,
+        "filled": 0,
+        "bootstrapSent": 0,
+        "bootstrapRecv": 0
+      },
+      "fillRecv": 0,
+      "fillSeqs": [],
+      "fillSent": 0,
+      "reqRecv": 0,
+      "reqSent": 0,
+      "gapEvents": [],
+      "reqSamples": [],
+      "fillSamples": [],
+      "bootstrapMedia": 0,
+      "deltas": {
+        "gaps": 0,
+        "filled": 0,
+        "stale": 0,
+        "fillRecv": 0,
+        "bootstrapRecv": 0
+      }
+    },
+    {
+      "idx": 22,
+      "role": "peer",
+      "peerId": "4cdbf186b826e51c",
+      "parent": "0dbc02959b283a2c",
+      "parentIdx": 13,
+      "children": 0,
+      "conns": 6,
+      "maxConns": 6,
+      "hitCap": 0,
+      "connectEvents": 111,
+      "closeEvents": 105,
+      "depth": 3,
+      "cycle": false,
+      "selfSeq": 30,
+      "recvHigh": 30,
+      "received": 30,
+      "missing": [],
+      "missingExclInjection": [],
+      "contentSha": "7bf6e0ecda683357c67f57be02884176bccf6f514ea8cd5fd0490f99f156323e",
+      "contentMatch": true,
+      "stats": {
+        "bytesIn": 604930,
+        "bytesOut": 10912,
+        "peers": 6,
+        "framesOut": 352,
+        "framesIn": 320,
+        "published": 0,
+        "relayed": 0,
+        "stale": 0,
+        "gaps": 0,
+        "filled": 0,
+        "bootstrapSent": 0,
+        "bootstrapRecv": 0
+      },
+      "fillRecv": 0,
+      "fillSeqs": [],
+      "fillSent": 0,
+      "reqRecv": 0,
+      "reqSent": 0,
+      "gapEvents": [],
+      "reqSamples": [],
+      "fillSamples": [],
+      "bootstrapMedia": 0,
+      "deltas": {
+        "gaps": 0,
+        "filled": 0,
+        "stale": 0,
+        "fillRecv": 0,
+        "bootstrapRecv": 0
+      }
+    },
+    {
+      "idx": 23,
+      "role": "peer",
+      "peerId": "7feccb0cd40888c5",
+      "parent": "1890baa4bdf78295",
+      "parentIdx": 12,
+      "children": 2,
+      "conns": 6,
+      "maxConns": 6,
+      "hitCap": 0,
+      "connectEvents": 103,
+      "closeEvents": 97,
+      "depth": 3,
+      "cycle": false,
+      "selfSeq": 30,
+      "recvHigh": 30,
+      "received": 30,
+      "missing": [],
+      "missingExclInjection": [],
+      "contentSha": "7bf6e0ecda683357c67f57be02884176bccf6f514ea8cd5fd0490f99f156323e",
+      "contentMatch": true,
+      "stats": {
+        "bytesIn": 685695,
+        "bytesOut": 1331452,
+        "peers": 6,
+        "framesOut": 406,
+        "framesIn": 369,
+        "published": 0,
+        "relayed": 66,
+        "stale": 0,
+        "gaps": 3,
+        "filled": 0,
+        "bootstrapSent": 0,
+        "bootstrapRecv": 0
+      },
+      "fillRecv": 3,
+      "fillSeqs": [
+        4,
+        4,
+        5
+      ],
+      "fillSent": 4,
+      "reqRecv": 0,
+      "reqSent": 1,
+      "gapEvents": [
+        {
+          "from": 4,
+          "at": 1798104754711
+        },
+        {
+          "from": 4,
+          "at": 1798104754747
+        },
+        {
+          "from": 4,
+          "at": 1798104754752
+        }
+      ],
+      "reqSamples": [],
+      "fillSamples": [
+        {
+          "seq": 4,
+          "to": "ccc36f44"
+        },
+        {
+          "seq": 4,
+          "to": "046f3c7c"
+        },
+        {
+          "seq": 4,
+          "to": "ccc36f44"
+        },
+        {
+          "seq": 4,
+          "to": "046f3c7c"
+        }
+      ],
+      "bootstrapMedia": 0,
+      "deltas": {
+        "gaps": 3,
+        "filled": 0,
+        "stale": 0,
+        "fillRecv": 3,
+        "bootstrapRecv": 0
+      }
+    },
+    {
+      "idx": 24,
+      "role": "peer",
+      "peerId": "7681e8387ed76be6",
+      "parent": "6fd28ac1a475cd46",
+      "parentIdx": 11,
+      "children": 0,
+      "conns": 6,
+      "maxConns": 6,
+      "hitCap": 0,
+      "connectEvents": 109,
+      "closeEvents": 103,
+      "depth": 3,
+      "cycle": false,
+      "selfSeq": 30,
+      "recvHigh": 30,
+      "received": 30,
+      "missing": [],
+      "missingExclInjection": [],
+      "contentSha": "7bf6e0ecda683357c67f57be02884176bccf6f514ea8cd5fd0490f99f156323e",
+      "contentMatch": true,
+      "stats": {
+        "bytesIn": 604952,
+        "bytesOut": 69082,
+        "peers": 6,
+        "framesOut": 295,
+        "framesIn": 322,
+        "published": 0,
+        "relayed": 1,
+        "stale": 0,
+        "gaps": 0,
+        "filled": 2,
+        "bootstrapSent": 0,
+        "bootstrapRecv": 0
+      },
+      "fillRecv": 0,
+      "fillSeqs": [],
+      "fillSent": 2,
+      "reqRecv": 1,
+      "reqSent": 1,
+      "gapEvents": [],
+      "reqSamples": [
+        {
+          "want": 4,
+          "count": 16,
+          "from": "0a98507d"
+        }
+      ],
+      "fillSamples": [
+        {
+          "seq": 4,
+          "to": "0a98507d"
+        },
+        {
+          "seq": 5,
+          "to": "0a98507d"
+        }
+      ],
+      "bootstrapMedia": 0,
+      "deltas": {
+        "gaps": 0,
+        "filled": 2,
+        "stale": 0,
+        "fillRecv": 0,
+        "bootstrapRecv": 0
+      }
+    },
+    {
+      "idx": 25,
+      "role": "peer",
+      "peerId": "bf8323ffd1a4a12c",
+      "parent": "2515940a7543ae6a",
+      "parentIdx": 14,
+      "children": 0,
+      "conns": 4,
+      "maxConns": 4,
+      "hitCap": 0,
+      "connectEvents": 112,
+      "closeEvents": 108,
+      "depth": 3,
+      "cycle": false,
+      "selfSeq": 30,
+      "recvHigh": 30,
+      "received": 30,
+      "missing": [],
+      "missingExclInjection": [],
+      "contentSha": "7bf6e0ecda683357c67f57be02884176bccf6f514ea8cd5fd0490f99f156323e",
+      "contentMatch": true,
+      "stats": {
+        "bytesIn": 603944,
+        "bytesOut": 10044,
+        "peers": 4,
+        "framesOut": 324,
+        "framesIn": 262,
+        "published": 0,
+        "relayed": 0,
+        "stale": 0,
+        "gaps": 0,
+        "filled": 0,
+        "bootstrapSent": 0,
+        "bootstrapRecv": 0
+      },
+      "fillRecv": 0,
+      "fillSeqs": [],
+      "fillSent": 0,
+      "reqRecv": 0,
+      "reqSent": 0,
+      "gapEvents": [],
+      "reqSamples": [],
+      "fillSamples": [],
+      "bootstrapMedia": 0,
+      "deltas": {
+        "gaps": 0,
+        "filled": 0,
+        "stale": 0,
+        "fillRecv": 0,
+        "bootstrapRecv": 0
+      }
+    },
+    {
+      "idx": 26,
+      "role": "peer",
+      "peerId": "c5a050dfe6eea5a1",
+      "parent": "c0537936410c38ad",
+      "parentIdx": 2,
+      "children": 0,
+      "conns": 7,
+      "maxConns": 7,
+      "hitCap": 1,
+      "connectEvents": 111,
+      "closeEvents": 104,
+      "depth": 2,
+      "cycle": false,
+      "selfSeq": 30,
+      "recvHigh": 30,
+      "received": 30,
+      "missing": [],
+      "missingExclInjection": [],
+      "contentSha": "7bf6e0ecda683357c67f57be02884176bccf6f514ea8cd5fd0490f99f156323e",
+      "contentMatch": true,
+      "stats": {
+        "bytesIn": 685406,
+        "bytesOut": 10075,
+        "peers": 7,
+        "framesOut": 325,
+        "framesIn": 352,
+        "published": 0,
+        "relayed": 0,
+        "stale": 0,
+        "gaps": 4,
+        "filled": 0,
+        "bootstrapSent": 0,
+        "bootstrapRecv": 0
+      },
+      "fillRecv": 2,
+      "fillSeqs": [
+        4,
+        5
+      ],
+      "fillSent": 0,
+      "reqRecv": 0,
+      "reqSent": 0,
+      "gapEvents": [
+        {
+          "from": 4,
+          "at": 1798104754744
+        },
+        {
+          "from": 4,
+          "at": 1798104754744
+        },
+        {
+          "from": 4,
+          "at": 1798104754745
+        },
+        {
+          "from": 4,
+          "at": 1798104754745
+        }
+      ],
+      "reqSamples": [],
+      "fillSamples": [],
+      "bootstrapMedia": 0,
+      "deltas": {
+        "gaps": 4,
+        "filled": 0,
+        "stale": 0,
+        "fillRecv": 2,
+        "bootstrapRecv": 0
+      }
+    },
+    {
+      "idx": 27,
+      "role": "peer",
+      "peerId": "ccc36f444b44b1d3",
+      "parent": "7feccb0cd40888c5",
+      "parentIdx": 23,
+      "children": 0,
+      "conns": 7,
+      "maxConns": 7,
+      "hitCap": 1,
+      "connectEvents": 111,
+      "closeEvents": 104,
+      "depth": 4,
+      "cycle": false,
+      "selfSeq": 30,
+      "recvHigh": 30,
+      "received": 30,
+      "missing": [],
+      "missingExclInjection": [],
+      "contentSha": "7bf6e0ecda683357c67f57be02884176bccf6f514ea8cd5fd0490f99f156323e",
+      "contentMatch": true,
+      "stats": {
+        "bytesIn": 725287,
+        "bytesOut": 12400,
+        "peers": 7,
+        "framesOut": 400,
+        "framesIn": 347,
+        "published": 0,
+        "relayed": 0,
+        "stale": 0,
+        "gaps": 5,
+        "filled": 0,
+        "bootstrapSent": 0,
+        "bootstrapRecv": 0
+      },
+      "fillRecv": 3,
+      "fillSeqs": [
+        4,
+        5,
+        4
+      ],
+      "fillSent": 0,
+      "reqRecv": 0,
+      "reqSent": 0,
+      "gapEvents": [
+        {
+          "from": 4,
+          "at": 1798104754744
+        },
+        {
+          "from": 4,
+          "at": 1798104754744
+        },
+        {
+          "from": 4,
+          "at": 1798104754744
+        },
+        {
+          "from": 4,
+          "at": 1798104754751
+        },
+        {
+          "from": 4,
+          "at": 1798104754754
+        }
+      ],
+      "reqSamples": [],
+      "fillSamples": [],
+      "bootstrapMedia": 0,
+      "deltas": {
+        "gaps": 5,
+        "filled": 0,
+        "stale": 0,
+        "fillRecv": 3,
+        "bootstrapRecv": 0
+      }
+    },
+    {
+      "idx": 28,
+      "role": "peer",
+      "peerId": "046f3c7c2b799dbb",
+      "parent": "7feccb0cd40888c5",
+      "parentIdx": 23,
+      "children": 0,
+      "conns": 7,
+      "maxConns": 7,
+      "hitCap": 1,
+      "connectEvents": 110,
+      "closeEvents": 103,
+      "depth": 4,
+      "cycle": false,
+      "selfSeq": 30,
+      "recvHigh": 30,
+      "received": 30,
+      "missing": [],
+      "missingExclInjection": [],
+      "contentSha": "7bf6e0ecda683357c67f57be02884176bccf6f514ea8cd5fd0490f99f156323e",
+      "contentMatch": true,
+      "stats": {
+        "bytesIn": 745321,
+        "bytesOut": 32402,
+        "peers": 7,
+        "framesOut": 401,
+        "framesIn": 350,
+        "published": 0,
+        "relayed": 1,
+        "stale": 0,
+        "gaps": 5,
+        "filled": 0,
+        "bootstrapSent": 0,
+        "bootstrapRecv": 0
+      },
+      "fillRecv": 4,
+      "fillSeqs": [
+        4,
+        4,
+        4,
+        5
+      ],
+      "fillSent": 0,
+      "reqRecv": 0,
+      "reqSent": 1,
+      "gapEvents": [
+        {
+          "from": 4,
+          "at": 1798104754729
+        },
+        {
+          "from": 4,
+          "at": 1798104754729
+        },
+        {
+          "from": 4,
+          "at": 1798104754730
+        },
+        {
+          "from": 4,
+          "at": 1798104754753
+        },
+        {
+          "from": 4,
+          "at": 1798104754754
+        }
+      ],
+      "reqSamples": [],
+      "fillSamples": [],
+      "bootstrapMedia": 0,
+      "deltas": {
+        "gaps": 5,
+        "filled": 0,
+        "stale": 0,
+        "fillRecv": 4,
+        "bootstrapRecv": 0
+      }
+    },
+    {
+      "idx": 29,
+      "role": "peer",
+      "peerId": "ccb95c743d07f051",
+      "parent": "2515940a7543ae6a",
+      "parentIdx": 14,
+      "children": 0,
+      "conns": 6,
+      "maxConns": 6,
+      "hitCap": 0,
+      "connectEvents": 109,
+      "closeEvents": 103,
+      "depth": 3,
+      "cycle": false,
+      "selfSeq": 30,
+      "recvHigh": 30,
+      "received": 30,
+      "missing": [],
+      "missingExclInjection": [],
+      "contentSha": "7bf6e0ecda683357c67f57be02884176bccf6f514ea8cd5fd0490f99f156323e",
+      "contentMatch": true,
+      "stats": {
+        "bytesIn": 604879,
+        "bytesOut": 10881,
+        "peers": 6,
+        "framesOut": 351,
+        "framesIn": 317,
+        "published": 0,
+        "relayed": 0,
+        "stale": 0,
+        "gaps": 0,
+        "filled": 0,
+        "bootstrapSent": 0,
+        "bootstrapRecv": 0
+      },
+      "fillRecv": 0,
+      "fillSeqs": [],
+      "fillSent": 0,
+      "reqRecv": 0,
+      "reqSent": 0,
+      "gapEvents": [],
+      "reqSamples": [],
+      "fillSamples": [],
+      "bootstrapMedia": 0,
+      "deltas": {
+        "gaps": 0,
+        "filled": 0,
+        "stale": 0,
+        "fillRecv": 0,
+        "bootstrapRecv": 0
+      }
+    }
+  ]
+}
