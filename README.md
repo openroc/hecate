@@ -298,7 +298,7 @@ Note: Chromium's fake camera (`--use-fake-device-for-media-stream`) reports a tr
 | `evidence/mesh30-report.json` | 30-peer mesh report (room `mesh30k#k9`, keep alive on) — 9/9 assertions pass | `b6f2438ff47501ac87f1a5e08d98dcb709024f3498c73b3a8a8e21abedb3018f` |
 | `evidence/mesh-recovery-report.json` | 30-peer dropout/recovery report (room `meshrec30r#k9`, keep alive on) — 57/57 assertions pass | `aa7848f125345b4616c292c0591c292508da9d86c42e1a5d37b4a63015a35fa0` |
 | `evidence/mesh-recovery-keepalive-off-report.json` | Same scenario with keep alive **disabled** (room `meshrec30off#k9`) — 57/57 assertions pass, and the bootstrap-watermark pattern is still present (the attribution evidence) | `78b7ffe0d0b72ce0e7c991658257592c328bc07861140e9b8772ed65243f1345` |
-| `evidence/candidate-exchange-report.json` | Candidate-exchange A/B control report (rooms `cand30-on#k9` / `cand30-off#k9`, same seed 20261224) — 17/17 assertions pass | `b6edb90e7ec33257b418056b82a8f8c33ddd5f8e42ee7b960c8b7f08230b6ab9` |
+| `evidence/candidate-exchange-report.json` | Candidate-exchange A/B control report (rooms `cand30-on#k9` / `cand30-off#k9`, same seed 20261224) — 17/17 assertions pass | `da01668e59ae1738cf91d5a0955dab20b7614ed16c2a60eda39f01f5d62e63b0` |
 
 The two `.webm` files are byte-level evidence (compare with the peer via `sha256sum`); the two `.png` files are reference material only and were **not verified pixel by pixel**. The positive evidence for playback capability is the `client>> playback … err=0` line in the subscriber's log.
 
@@ -683,44 +683,57 @@ Both arms use the same seed to derive the start order; the only difference is th
 | Metric | Enabled | Disabled |
 | --- | --- | --- |
 | Tree depth histogram | `{0:1, 1:7, 2:22}` | `{0:1, 1:7, 2:22}` |
-| Median time to upstream | 3821 ms | 12274 ms |
-| p90 time to upstream | 6397 ms | 12523 ms |
-| Average connections | 6.53 | 6.07 |
-| Candidate frames received / sent | 2360 / 2409 | 0 / 0 |
-| Candidates admitted to the pool | 1259 | 0 |
-| Candidates that eventually connected | 641 | 0 |
-| Candidate-sourced connections (alive at snapshot / of those holding the upstream role) | 44 / 0 | 0 / 0 |
-| Active dials | 1 succeeded / 45 total (2.2%) | — |
+| Median time to upstream | 3959 ms | 12245 ms |
+| p90 time to upstream | 6544 ms | 12373 ms |
+| Average connections | 6.33 | 6.33 |
+| Candidate frames received / sent | 2422 / 2480 | 0 / 0 |
+| Candidates admitted to the pool | 1280 | 0 |
+| Candidates that eventually connected | 655 | 0 |
+| Candidate-sourced connections (alive at snapshot / of those holding the upstream role) | 32 / 0 | 0 / 0 |
+| Active dials | 0 succeeded / 44 total (0%) | — |
+| **Connections I dialled myself** (alive at snapshot / of those holding the upstream role) | **0 / 0** | 0 / 0 |
 
 All **17 hard assertions passed**: 6 topology invariants per arm (unique root / root is the publisher /
 no cycles / every non-publisher has an upstream / connections ≤ `MAX_PEERS` / no duplicate connections),
 4 mechanism assertions for the enabled arm (candidate frames received / candidates admitted / dials
-actually happened / dial accounting is self-consistent), and 1 for the disabled arm
-(all candidate statistics are zero).
+actually happened / dial accounting is self-consistent: succeeded + failed + in-flight = total), and 1 for the
+disabled arm (all candidate statistics are zero).
 
 ⚠️ Scope (important):
 - **Topology depth did not improve** (identical histograms in both arms). With 30 peers and
   `MAX_PEERS = 7` nearly saturated, candidate exchange **does not** flatten the relay tree;
-- what it actually brings is two things: **average connections rising from 6.07 to 6.53** and
-  **median time-to-upstream falling from 12274 ms to 3821 ms** (p90 from 12523 ms to 6397 ms).
-  The latter is a **single observation**, not a statistically significant result;
-- **of the candidate-sourced connections, 0 hold the upstream role at snapshot time** (the cumulative
-  "was selected as upstream" counter fired **1** time and was later replaced). In other words, the
-  measurable benefit of this round is "connects more, enters the tree sooner", **not** "the tree was
-  rearranged" — the upstream slots in the tree are mostly still won by ordinary DHT discovery.
+- **average connections were identical this time** (6.33 / 6.33) — the 6.53 vs 6.07 gap reported in
+  the earlier run **did not reproduce**, so that figure is noise-dominated on a single machine and
+  must not be treated as a result;
+- the only difference that reproduced is **entering the tree sooner**: median 12245 ms → 3959 ms,
+  p90 12373 ms → 6544 ms. That is still a **single observation**, not a statistically significant result;
+- **two different metrics must not be mixed up** (this is the focus of the current correction):
+  - `wasCandidate` (**was once a candidate**): 32 connections. It includes connections established
+    by ordinary DHT discovery that merely happened to appear in the candidate pool, so it **cannot**
+    be used to claim "candidate exchange produced N upstreams";
+  - `dialedByMe` (**I dialled it myself**): **0 connections**. All 44 active dials in this run
+    **timed out after 8 s**, `dialOk = 0` — in other words **not a single connection was established
+    by candidate dialling**, and at snapshot time no "dialled by me" connection held the upstream
+    role either (`dialedParents = 0`, `dialedUpstream = 0`).
+  - therefore **"candidate exchange brought in N upstreams" cannot be claimed**. The honest conclusion
+    is: in the current single-machine setup candidate exchange brings **earlier entry into the relay
+    tree**, while the **active-dial path did not succeed even once**;
+- **of the candidate-sourced connections, 0 hold the upstream role at snapshot time** (the independent
+  connection count of "was selected as upstream" is **0** as well).
   That a candidate-sourced connection **can** participate in upstream election is covered by a
   deterministic assertion in `p2p-relay-test.js` (group 10.11: the candidate-sourced connection is
-  selected as upstream / the upstream counter increments / the connection is tagged as candidate-sourced);
-  the cumulative count in the 30-peer run is **1**;
-- **the active-dial success rate is only 2.2% (1/45)**. Two separate things must not be mixed up:
-  ① *why there were only 45 dials at all* is clear: connection slots fill up fast (6.53 / 7 on average),
+  selected as upstream / the upstream counter increments / the connection is tagged as candidate-sourced,
+  plus the newly added "tagged as dialled by me" / "dialled upstream is counted" /
+  "dial accounting identity holds");
+- **the active-dial success rate is 0% (0/44)**. Two separate things must not be mixed up:
+  ① *why there were only 44 dials at all* is clear: connection slots fill up fast (6.33 / 7 on average),
   so the gate blocks most dials; the hop gate is also strict — only candidates whose self-reported hop
   is below (mine − 1) are worth dialing, and in the mesh there is exactly one peer at hop 0;
   ② *why those 44 dials timed out is **not diagnosed*** — the report only records the fact
   "no connection within 8 s", and does not separate "the peer was not findable in the DHT",
   "the peer's own slots were full", or "the connection was established and then evicted",
   so **no verdict** is given here on whether that is a defect or normal behaviour.
-  (Note: candidates eventually connected **641** times, far more than 1 — most candidates get connected
+  (Note: candidates eventually connected **655** times, far more than 0 — most candidates get connected
   through ordinary DHT discovery; active dialing is just one earlier route to the same peer);
 - `MAX_PEERS = 7` **was not raised to make the test pass**; it remains the current spec;
 - this covers **multiple peer instances on one machine** with the **locally hosted DHT bootstrap node
@@ -729,7 +742,15 @@ actually happened / dial accounting is self-consistent), and 1 for the disabled 
   **observational control**, not a strictly identical-condition experiment;
 - depth, timing and the candidate-sourced connection counts are **observational metrics**, deliberately
   not hard assertions (the mesh topology is itself random, so asserting on observations asserts on
-  randomness); the hard assertions only cover topology invariants and the mechanism switches.
+  randomness); the hard assertions only cover topology invariants and the mechanism switches;
+- the `dialedByMe` metric has a **known residual ambiguity**: if the peer discovers the other side
+  itself and connects back inside the dialling window, that connection is also attributed to
+  "dialled by me" — i.e. this metric **may overstate** the benefit of candidate exchange.
+  In this run the metric is 0, so the ambiguity does not affect the conclusion;
+- `candidateUpstream` / `candidateDownstream` / `dialedUpstream` count **distinct connections**
+  (the same connection switching upstreams back and forth is only counted once), not elections.
+  `candidateDownstream` is also only counted when a connection **first** becomes a downstream
+  (that check runs on every frame; counting per frame would inflate connections into frames).
 
 ## Troubleshooting
 

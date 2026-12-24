@@ -182,14 +182,18 @@ async function runArm(opts) {
     // 「先当候选、后连上」的连接：看它现在是不是我的上游
     const parentConn = s.room.parent
     const parentPeer = parentConn ? s.room.peers.get(parentConn) : null
-    const candConns = [...s.room.peers.values()].filter((p) => p.fromCandidate).length
+    // 「我主动拨的」连接：更严格的一档口径
+    const candConns = [...s.room.peers.values()].filter((p) => p.wasCandidate).length
+    const dialedConns = [...s.room.peers.values()].filter((p) => p.dialedByMe).length
     return {
       idx: s.idx,
       role: s.role,
       peerId: s.peerIdHex,
       parent,
-      parentFromCandidate: !!(parentPeer && parentPeer.fromCandidate),
+      parentFromCandidate: !!(parentPeer && parentPeer.wasCandidate),
+      parentDialedByMe: !!(parentPeer && parentPeer.dialedByMe),
       candConns,
+      dialedConns,
       hop: s.room.hop,
       conns: s.room.conns.size,
       maxConns: s.maxConns,
@@ -272,8 +276,10 @@ async function runArm(opts) {
     dialOk: 0,
     dials: 0,
     dialFail: 0,
+    dialPending: 0,
     upstream: 0,
     downstream: 0,
+    dialedUpstream: 0,
   }
   for (const p of peers) {
     cand.sent += p.cand.candidatesSent || 0
@@ -290,12 +296,17 @@ async function runArm(opts) {
     cand.dialOk += p.cand.candidateDialOk || 0
     cand.dials += p.cand.candidateDials || 0
     cand.dialFail += p.cand.candidateDialFail || 0
+    cand.dialPending += p.cand.candidateDialPending || 0
     cand.upstream += p.cand.candidateUpstream || 0
     cand.downstream += p.cand.candidateDownstream || 0
+    cand.dialedUpstream += p.cand.dialedUpstream || 0
   }
   // 候选来源的连接里，有多少现在正挂着「上游」身份
   const candidateParents = peers.filter((p) => p.parentFromCandidate).length
+  // 更严格的一档：**我主动拨的**连接里，有多少现在正挂着「上游」身份
+  const dialedParents = peers.filter((p) => p.parentDialedByMe).length
   const candidateConns = peers.reduce((n, p) => n + p.candConns, 0)
+  const dialedConns = peers.reduce((n, p) => n + p.dialedConns, 0)
 
   const result = {
     arm,
@@ -325,6 +336,9 @@ async function runArm(opts) {
     /** 候选来源的连接数 / 其中正挂着上游身份的个数（观察指标） */
     candidateConns,
     candidateParents,
+    /** 我主动拨的连接数 / 其中正挂着上游身份的个数（更严格的观察指标） */
+    dialedConns,
+    dialedParents,
     dialSuccessRate: cand.dials > 0 ? cand.dialOk / cand.dials : null,
     avgConns: peers.reduce((n, p) => n + p.conns, 0) / peers.length,
     avgRelations: peers.reduce((n, p) => n + p.relations, 0) / peers.length,
@@ -337,7 +351,9 @@ async function runArm(opts) {
       hop: p.hop,
       parent: p.parent,
       parentFromCandidate: p.parentFromCandidate,
+      parentDialedByMe: p.parentDialedByMe,
       candConns: p.candConns,
+      dialedConns: p.dialedConns,
       conns: p.conns,
       maxConns: p.maxConns,
       children: p.children,
@@ -415,9 +431,11 @@ async function main() {
   check('[on] 候选确实进了池', on.candidates.added > 0, `added=${on.candidates.added}`)
   check('[on] 确实主动拨过号', on.candidates.dials > 0, `dials=${on.candidates.dials}`)
   check(
-    '[on] 拨号记账自洽（成功 + 失败 = 总数）',
-    on.candidates.dialOk + on.candidates.dialFail <= on.candidates.dials,
-    `ok=${on.candidates.dialOk} fail=${on.candidates.dialFail} dials=${on.candidates.dials}`
+    '[on] 拨号记账自洽（成功 + 失败 + 在途 = 总数）',
+    on.candidates.dialOk + on.candidates.dialFail + on.candidates.dialPending ===
+      on.candidates.dials,
+    `ok=${on.candidates.dialOk} fail=${on.candidates.dialFail} ` +
+      `pending=${on.candidates.dialPending} dials=${on.candidates.dials}`
   )
   check(
     '[off] 候选相关统计全为 0',
@@ -427,8 +445,11 @@ async function main() {
       off.candidates.sent === 0 &&
       off.candidates.upstream === 0 &&
       off.candidates.downstream === 0 &&
+      off.candidates.dialedUpstream === 0 &&
       off.candidateConns === 0 &&
-      off.candidateParents === 0,
+      off.candidateParents === 0 &&
+      off.dialedConns === 0 &&
+      off.dialedParents === 0,
     JSON.stringify(off.candidates)
   )
 
@@ -463,6 +484,10 @@ async function main() {
       candidateParentsOn: on.candidateParents,
       candidateUpstreamOn: on.candidates.upstream,
       candidateDownstreamOn: on.candidates.downstream,
+      /** 更严格的口径：我主动拨的连接 / 其中挂着上游身份的 / 被选为上游的累计次数 */
+      dialedConnsOn: on.dialedConns,
+      dialedParentsOn: on.dialedParents,
+      dialedUpstreamOn: on.candidates.dialedUpstream,
     },
     assertions,
     assertionFailures: failures.length,
@@ -479,6 +504,11 @@ async function main() {
       '「候选来源的连接最终挂上上游/下游身份」是观察指标（candidateParents / candidateUpstream / ' +
         'candidateDownstream），没有写成硬断言 —— 组网拓扑有随机性，这个数可能为 0；' +
         '「候选连上的连接确实能参与上游选举」由 p2p-relay-test.js 的确定性断言覆盖。',
+      '「wasCandidate（曾作为候选出现）」与「dialedByMe（我主动拨号发起）」是两个不同口径：' +
+        '前者包含「靠常规 DHT 发现连上、只是恰好在候选池里出现过」的连接；' +
+        '要说「候选交换带来了多少上游」只能用后者（dialedConns / dialedParents / dialedUpstream）。',
+      'dialedByMe 的归属存在**已知残留歧义**：拨号窗口内如果对方自己发现了对方并反向连过来，' +
+        '这条连接也会被算成「我拨的」（口径偏保守，倾向于把成果算给候选交换）。',
     ],
   }
 
@@ -498,7 +528,11 @@ async function main() {
   console.log(`p90 on=${on.timeToUpstreamMs.p90} ms / off=${off.timeToUpstreamMs.p90} ms`)
   console.log(
     `候选拨号 on: dials=${on.candidates.dials} ok=${on.candidates.dialOk} fail=${on.candidates.dialFail} ` +
-      `成功率=${on.dialSuccessRate}`
+      `pending=${on.candidates.dialPending} 成功率=${on.dialSuccessRate}`
+  )
+  console.log(
+    `主动拨号口径 on: dialedConns=${on.dialedConns} dialedParents=${on.dialedParents} ` +
+      `dialedUpstream=${on.candidates.dialedUpstream}`
   )
   console.log(`候选帧 on: sent=${on.candidates.sent} recv=${on.candidates.recv} added=${on.candidates.added}`)
 

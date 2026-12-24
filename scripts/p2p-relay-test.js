@@ -539,7 +539,22 @@ async function main() {
     elect.stats.candidateUpstream === 1,
     `upstream=${elect.stats.candidateUpstream}`
   )
-  check('该连接被标记为候选来源', elPeer.fromCandidate === true)
+  check('该连接被标记为候选来源', elPeer.wasCandidate === true)
+  // 10.11b 更严格的口径：这条上游**是我主动拨号**建起来的
+  check('该连接被标记为主动拨号', elPeer.dialedByMe === true)
+  check(
+    '主动拨的上游被记账',
+    elect.stats.dialedUpstream === 1,
+    `dialedUpstream=${elect.stats.dialedUpstream}`
+  )
+  // 10.11c 拨号记账恒等式：发起 = 成功 + 失败 + 在途
+  check(
+    '拨号记账恒等式成立（dials = ok + fail + pending）',
+    elect.stats.candidateDials ===
+      elect.stats.candidateDialOk + elect.stats.candidateDialFail + elect.stats.candidateDialPending,
+    `dials=${elect.stats.candidateDials} ok=${elect.stats.candidateDialOk} ` +
+      `fail=${elect.stats.candidateDialFail} pending=${elect.stats.candidateDialPending}`
+  )
 
   console.log('\n== 结果 ==')
   console.log(`断言 ${total} 条，失败 ${failures} 条`)

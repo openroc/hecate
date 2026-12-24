@@ -245,6 +245,25 @@ class P2PRoom extends EventEmitter {
     this.candidates = new Map()
     /** publicKey(hex) -> conn：判断「这个候选是不是已经连上了」 */
     this.peerByPub = new Map()
+    /**
+     * 我**主动拨号**过的 publicKey(hex)。
+     *
+     * 注意区分两个概念：
+     *  - `wasCandidate`：这个对端**曾经作为候选**出现在我的候选池里
+     *    （它可能是被常规 DHT 发现连上的，不是我拨的）；
+     *  - `dialedByMe`：这条连接**是我主动拨号**发起的。
+     * 「候选交换带来了多少上游」这类结论必须用后者，不能用前者。
+     */
+    this.dialedPks = new Set()
+    /**
+     * 记账用的「已计过的上游连接」集合。
+     * 上游选举会反复发生（上游掉线、换成更近的又换回来），
+     * 不去重的话计数会变成「选举次数」而不是「有多少条候选来源的连接当过我的上游」。
+     */
+    this.candidateUpstreamConns = new Set()
+    this.dialedUpstreamConns = new Set()
+    /** 候选来源的连接里，曾当过我下游的独立连接集合（去重，避免来回切换被重复计数） */
+    this.candidateDownstreamConns = new Set()
     this.parent = null // 上游连接
     this.parentPeerId = null
     /** 到主播的跳数：主播=0，选定上游后=上游 hop+1，还没进树=HOP_UNKNOWN */
@@ -333,9 +352,17 @@ class P2PRoom extends EventEmitter {
       /** 候选变成真实连接的次数（其中 dialing 是我主动拨的） */
       candidatesConnected: 0,
       candidateDialOk: 0,
-      /** 候选来源的连接被选为上游 / 成为下游的次数（累计，证明候选真的接进了转发树） */
+      /** 在途拨号（已发出 joinPeer、还没判定成功/失败的候选数） */
+      candidateDialPending: 0,
+      /** 候选来源的连接**独立连接数**：曾当过我的上游（证明候选真的接进了转发树） */
       candidateUpstream: 0,
+      /** 候选来源的连接**独立连接数**：曾是我的下游 */
       candidateDownstream: 0,
+      /**
+       * 我**主动拨**建立的连接里，曾当过我的上游的**独立连接数**
+       * （比 candidateUpstream 更严格的一档；也是「候选交换带来多少上游」唯一可用的口径）
+       */
+      dialedUpstream: 0,
       /** 主动拨号次数 / 失败次数 */
       candidateDials: 0,
       candidateDialFail: 0,
@@ -862,6 +889,9 @@ class P2PRoom extends EventEmitter {
       if (now - c.dialAt <= CANDIDATE_DIAL_TIMEOUT_MS) continue
       c.dialing = false
       this.stats.candidateDialFail += 1
+      this.stats.candidateDialPending = Math.max(0, this.stats.candidateDialPending - 1)
+      // 这次拨号没有带来连接 -> 不能算「我拨的」，把标记撤掉
+      this.dialedPks.delete(c.pk.toString('hex'))
       this._leaveSwarmPeer(c.pk)
     }
 
@@ -882,6 +912,14 @@ class P2PRoom extends EventEmitter {
     best.attempts += 1
     best.dialAt = now
     this.stats.candidateDials += 1
+    // 记账口径：`candidateDials`（发起过几次）=
+    //   `candidateDialOk`（连上了）+ `candidateDialFail`（明确失败）
+    //   + `candidateDialPending`（还在等，尚未有结论）。
+    // pending 在「连上 / 超时失败 / 放弃拨号」三种收口时各减 1。
+    this.stats.candidateDialPending += 1
+    // 先记下「这个 publicKey 是我主动拨的」，后面对端连上来时
+    // `_attach` 才能把这条连接标成 `dialedByMe`（区别于「只是当过候选」）。
+    this.dialedPks.add(best.pk.toString('hex'))
     try {
       // 复用 hyperswarm 的连接管理：它自带去重 / 优先级 / 重连 / 错误处理，
       // 不会出现「同一对 peer 两条连接」。
@@ -896,6 +934,8 @@ class P2PRoom extends EventEmitter {
     } catch (err) {
       best.dialing = false
       this.stats.candidateDialFail += 1
+      this.stats.candidateDialPending = Math.max(0, this.stats.candidateDialPending - 1)
+      this.dialedPks.delete(best.pk.toString('hex'))
       this.emit('conn-error', err)
     }
   }
@@ -908,13 +948,21 @@ class P2PRoom extends EventEmitter {
     if (!c) return
     this.candidates.delete(key)
     this.stats.candidatesConnected += 1
-    if (c.dialing) this.stats.candidateDialOk += 1
-    // 标记这条连接是「先当候选、后连上」的：
+    // 标记这条连接的对端**曾经作为候选**出现在我的池子里：
     // 后面它如果被选成上游 / 下游，就能证明候选交换真的接进了转发树，
     // 而不只是多了一条传输层连接。
+    // ⚠️ 这**不等于**「这条连接是我主动拨的」—— 那要看 `dialedByMe`。
     const conn = this.peerByPub.get(key)
     const peer = conn ? this.peers.get(conn) : null
-    if (peer) peer.fromCandidate = true
+    if (peer) peer.wasCandidate = true
+    // 「拨号成功」用**更严格**的口径：这条连接必须是我拨号等来的（`dialedByMe`）。
+    // 如果拨号早已超时、这次是靠常规 DHT 发现连上的，就不算拨号成功，
+    // pending 也不在这里收口（超时那次已经按失败收过了）。
+    if (c.dialing) {
+      if (peer && peer.dialedByMe) this.stats.candidateDialOk += 1
+      else this.stats.candidateDialFail += 1
+      this.stats.candidateDialPending = Math.max(0, this.stats.candidateDialPending - 1)
+    }
     // 连接已经建立，不需要 hyperswarm 再为它持续重试
     this._leaveSwarmPeer(pk)
   }
@@ -924,6 +972,14 @@ class P2PRoom extends EventEmitter {
     const c = this.candidates.get(key)
     if (!c) return
     this.candidates.delete(key)
+    // 还在拨号中的候选被移出池 -> 这次拨号不会有结果了，按「失败」收口，
+    // 否则 `candidateDialPending` 会永久悬挂（记账恒等式就不成立了）。
+    if (c.dialing) {
+      c.dialing = false
+      this.stats.candidateDialFail += 1
+      this.stats.candidateDialPending = Math.max(0, this.stats.candidateDialPending - 1)
+      this.dialedPks.delete(key)
+    }
     this._leaveSwarmPeer(c.pk)
     if (reason === 'expired') this.stats.candidatesExpired += 1
     else this.stats.candidatesDropped += 1
@@ -943,6 +999,9 @@ class P2PRoom extends EventEmitter {
   _clearCandidates() {
     for (const key of [...this.candidates.keys()]) this._dropCandidate(key, 'cleared')
     this.candidates.clear()
+    // 「我拨的」这份名单也要清：留着会让后面**靠常规 DHT 发现**连回来的
+    // peer 被误记成主动拨号成果。
+    this.dialedPks.clear()
   }
 
   /** DHT 状态快照：排查建连问题时用。 */
@@ -988,7 +1047,9 @@ class P2PRoom extends EventEmitter {
         rtt: p.rtt,
         lastSeen: p.at,
         /** 这条连接是不是「先当候选、后连上」的 */
-        fromCandidate: !!p.fromCandidate,
+        wasCandidate: !!p.wasCandidate,
+        /** 这条连接是不是「我主动拨号」发起的（更严格口径） */
+        dialedByMe: !!p.dialedByMe,
       })),
       // 候选人池（阶段二）：pool 是池子大小，items 是池子里的候选明细
       candidates: {
@@ -1079,14 +1140,26 @@ class P2PRoom extends EventEmitter {
       lastSeqSeen: 0,
       /** 主动补齐已经推到的最大序号（避免重复推同一段） */
       fillPushedThrough: 0,
-      /** 这条连接是不是「先当候选、后连上」的（用来实证候选连上后确实参与了上游选举） */
-      fromCandidate: false,
+      /** 这条连接的对端是否**曾经作为候选**出现在我的候选池里（不代表是我拨的） */
+      wasCandidate: false,
+      /**
+       * 这条连接是不是**我主动拨号**发起的。
+       *
+       * 口径：`dialedPks` 里登记着「我正在等这个 publicKey 连上来」，
+       * 连接建立时消费掉一次（一次性归因）。
+       * 残留归属歧义：拨号窗口内对方也可能**自己**发现了对方而反向连过来，
+       * 这时会被算成「我拨的」——属于保守偏向（在拨号窗口内的连接都归我）。
+       */
+      dialedByMe: !!(pk && this.dialedPks.has(pk.toString('hex'))),
       order: ++connOrder,
       parser: new FrameParser(),
     })
     this.stats.peers = this.conns.size
     this.emit('peer', { conn, peerInfo })
     if (pk) this.peerByPub.set(pk.toString('hex'), conn)
+    // 「我拨的」这个归因只兑现一次：同一条 publicKey 之后重连（走 DHT 常规发现）
+    // 不该继续被算成主动拨号的成果。
+    if (pk && this.dialedPks.has(pk.toString('hex'))) this.dialedPks.delete(pk.toString('hex'))
 
     const peer = this.peers.get(conn)
     peer.parser = new FrameParser()
@@ -1122,6 +1195,10 @@ class P2PRoom extends EventEmitter {
       }
       this.children.delete(conn)
       this.pendingBootstrap.delete(conn)
+      // 连接没了，之前基于它的计数归零集合也清掉（避免集合无限增长）
+      this.candidateUpstreamConns.delete(conn)
+      this.dialedUpstreamConns.delete(conn)
+      this.candidateDownstreamConns.delete(conn)
       this.stats.peers = this.conns.size
       this.emit('peer-closed', peerInfo)
     })
@@ -1292,9 +1369,19 @@ class P2PRoom extends EventEmitter {
     this.parent = best.conn
     this.parentPeerId = best.id
     this.hop = newHop
-    // 候选连上的连接被选为上游 -> 候选交换真的接进了转发树（累计次数）
+    // 候选连上的连接被选为上游 -> 候选交换真的接进了转发树
+    // 口径：**独立连接数**（同一条连接来回换上游时只记一次），不是选举次数。
     const bestPeer = this.peers.get(best.conn)
-    if (bestPeer && bestPeer.fromCandidate) this.stats.candidateUpstream += 1
+    if (bestPeer && bestPeer.wasCandidate && !this.candidateUpstreamConns.has(best.conn)) {
+      this.candidateUpstreamConns.add(best.conn)
+      this.stats.candidateUpstream += 1
+    }
+    // 更严格的口径：**这条上游连接是我主动拨号**建起来的
+    //（「候选交换带来了多少上游」只能用这个口径说）
+    if (bestPeer && bestPeer.dialedByMe && !this.dialedUpstreamConns.has(best.conn)) {
+      this.dialedUpstreamConns.add(best.conn)
+      this.stats.dialedUpstream += 1
+    }
     // 告诉对端「我选你做上游」：把 parentId 设成对端的 id
     this._sendState(best.conn)
     this._broadcastState()
@@ -1345,9 +1432,14 @@ class P2PRoom extends EventEmitter {
 
     // 对端选了我做上游 -> 它是我的下游；否则我不再往它推（避免同一份数据走多条路径）
     if (peer.parentId && this.peerId.equals(peer.parentId)) {
+      // 只在「**首次**成为下游」时记账：这个判断每个 STATE / PING / PONG 帧都会走到，
+      // 按帧自增会把「连接数」放大成「帧数」。
       this.children.add(conn)
-      // 候选连上的连接成了我的下游（对端把我当上游）-> 我在给它转发（累计次数）
-      if (peer.fromCandidate) this.stats.candidateDownstream += 1
+      // 候选连上的连接成了我的下游（对端把我当上游）-> 我在给它转发
+      if (peer.wasCandidate && !this.candidateDownstreamConns.has(conn)) {
+        this.candidateDownstreamConns.add(conn)
+        this.stats.candidateDownstream += 1
+      }
       if (this.parent === conn) {
         // 互选成环兜底：对端已经把我当上游，我就不能再当它的上游。
         // （hop 规则下这几乎不会发生，但选举与状态到达之间存在竞态，必须收口。）
