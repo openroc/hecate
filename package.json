@@ -1,71 +1,63 @@
 {
   "name": "hecate-app",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
+  "description": "hecate 直播原型 —— Electron 45 + Vite 8 + Vue 3",
+  "main": "src/main/index.js",
   "scripts": {
-    "serve": "vue-cli-service serve",
-    "build": "vue-cli-service build",
-    "lint": "vue-cli-service lint",
-    "electron:build": "vue-cli-service electron:build",
-    "electron:serve": "vue-cli-service electron:serve",
-    "postinstall": "electron-builder install-app-deps",
-    "postuninstall": "electron-builder install-app-deps"
+    "postinstall": "node scripts/install-electron.js",
+    "dev": "concurrently -k -n web,electron -c cyan,magenta \"npm:dev:web\" \"npm:dev:electron\"",
+    "dev:web": "vite",
+    "dev:electron": "node scripts/dev-electron.js",
+    "build": "vite build",
+    "preview": "vite preview",
+    "start": "electron .",
+    "lint": "eslint .",
+    "dist": "npm run build && electron-builder --win",
+    "dist:dir": "npm run build && electron-builder --win --dir"
   },
-  "main": "background.js",
   "dependencies": {
-    "@popperjs/core": "^2.11.6",
-    "atob": "^2.1.2",
-    "babel-eslint": "^10.1.0",
-    "base64-arraybuffer": "^1.0.2",
-    "base64-blob": "^1.4.1",
-    "bootstrap": "^5.2.0",
-    "core-js": "^3.8.3",
-    "crypto-js": "^4.1.1",
-    "ebml": "^3.0.0",
-    "eslint-plugin-html": "^7.1.0",
-    "ffmpeg.js": "^4.2.9003",
-    "fix-webm-duration": "^1.0.5",
-    "fluent-ffmpeg": "^2.1.2",
-    "ipfs-core": "^0.15.4",
-    "log4js": "^6.6.1",
-    "matroska": "^2.2.4",
-    "node-fetch": "^3.2.10",
-    "node-media-server": "^2.4.7",
-    "node-video-lib": "^2.2.1",
-    "ts-ebml": "^2.0.2",
-    "vue": "^3.2.13"
+    "@popperjs/core": "^2.11.8",
+    "bootstrap": "^5.3.9",
+    "hyperdht": "^6.37.0",
+    "hyperswarm": "^4.17.2",
+    "log4js": "^6.9.1",
+    "vue": "^3.5.48",
+    "ws": "^8.23.4"
   },
   "devDependencies": {
-    "@babel/core": "^7.12.16",
-    "@babel/eslint-parser": "^7.12.16",
-    "@vue/cli-plugin-babel": "~5.0.0",
-    "@vue/cli-plugin-eslint": "~5.0.0",
-    "@vue/cli-service": "~5.0.0",
-    "electron": "^13.0.0",
-    "electron-devtools-installer": "^3.1.0",
-    "eslint": "^7.32.0",
-    "eslint-plugin-vue": "^9.3.0",
-    "javascript-obfuscator": "^4.0.0",
-    "vue-cli-plugin-electron-builder": "~2.1.1"
+    "@eslint/js": "^10.0.1",
+    "@vitejs/plugin-vue": "^6.1.2",
+    "concurrently": "^10.1.0",
+    "electron": "^45.8.2",
+    "electron-builder": "^26.18.0",
+    "eslint": "^10.17.0",
+    "eslint-plugin-vue": "^10.14.0",
+    "globals": "^17.15.1",
+    "vite": "^8.4.5",
+    "vue-eslint-parser": "^10.5.1"
   },
-  "eslintConfig": {
-    "root": true,
-    "env": {
-      "node": true
+  "build": {
+    "appId": "hecate.app",
+    "productName": "hecate-app",
+    "directories": {
+      "output": "dist_electron"
     },
-    "extends": [
-      "plugin:vue/vue3-essential",
-      "eslint:recommended"
+    "files": [
+      "dist/**/*",
+      "src/main/**/*",
+      "src/preload/**/*",
+      "package.json"
     ],
-    "parserOptions": {
-      "parser": "@babel/eslint-parser"
+    "win": {
+      "target": [
+        "nsis"
+      ]
     },
-    "rules": {}
-  },
-  "browserslist": [
-    "> 1%",
-    "last 2 versions",
-    "not dead",
-    "not ie 11"
-  ]
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "artifactName": "${productName}-Setup-${version}.${ext}"
+    }
+  }
 }

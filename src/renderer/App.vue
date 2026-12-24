@@ -33,39 +33,46 @@
 
 <script>
 
-import sha256 from 'crypto-js/sha256';
-
 import BroadcastVideo from './components/BroadcastVideo.vue';
 
-window.addEventListener('DOMContentLoaded', () => {
-    console.log('DOMContentLoaded @app.vue')
-});
+/**
+ * 生成一个随机房间号。
+ * 用 getRandomValues 而不是 crypto-js：省掉一个依赖，而且 getRandomValues 在非安全上下文也可用。
+ */
+function randomRoomId() {
+  const bytes = new Uint8Array(16)
+  if (window.crypto && window.crypto.getRandomValues) {
+    window.crypto.getRandomValues(bytes)
+  } else {
+    for (let i = 0; i < bytes.length; i++) {
+      bytes[i] = Math.floor(Math.random() * 256)
+    }
+  }
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('')
+}
 
 export default {
   name: 'App',
   components: {
     BroadcastVideo,
   },
-  sockets: {
-        connect: function () {
-            console.log('socket connected')
-        },
-        customEmit: function (data) {
-            console.log('this method was fired by the socket server. eg: io.emit("customEmit", data)')
-        }
-  },
   methods: {
-    openRoom() {
+    openRoom(presetRoomId) {
       console.log('open room.....')
-      const hashDigest = sha256(new Date().toLocaleTimeString());
-      this.roomId = hashDigest.toString()
-      this.$refs.bvServer.setRoomId(this.roomId)
+      this.roomId = presetRoomId || randomRoomId()
+      const bv = this.$refs.bvServer
+      bv.setRoomId(this.roomId)
+      // 走 P2P：主进程加入 hyperswarm 房间，同房间的 peer 才能找到我们
+      bv.startTransport()
       this.isRoomOpend = true;
     },
-    closeRoom() {
+    async closeRoom() {
       console.log('close room.....')
+      const bv = this.$refs.bvServer
+      // 先停直播（等最后一段数据发完），再断传输链路，否则最后一段会丢
+      await bv.closeBroadcast()
+      bv.stopTransport()
       this.roomId = "";
-      this.$refs.bvServer.setRoomId(this.roomId)
       this.isRoomOpend = false;
     },
     joinRoom() {
@@ -74,14 +81,16 @@ export default {
         alert(' please enter broadcast room id!')
         return
       }
-      this.$refs.bvClient.setRoomId(this.broadcastRoomId)
-
-      this.$refs.bvClient.joinBroadcast()
+      const bv = this.$refs.bvClient
+      bv.setRoomId(this.broadcastRoomId)
+      bv.startTransport()
+      bv.joinBroadcast()
 
       this.isRoomJoined = true;
     },
     leaveRoom() {
       console.log('leave room.....')
+      this.$refs.bvClient.leaveBroadcast()
       this.isRoomJoined = false;
     },
     broadcastData(data) {
@@ -90,6 +99,26 @@ export default {
     },
     test(){
       console.log('===test')
+    },
+    /**
+     * 自动化：脚本化跑端到端验证时，直接开房间/开播/加入房间，
+     * 免去人工点按钮（配合 --use-fake-device-for-media-stream 假摄像头）。
+     */
+    async runAutomation() {
+      const m = window.main || {}
+      if (m.autoRoomId) {
+        console.log('automation: open room', m.autoRoomId)
+        this.openRoom(m.autoRoomId)
+        if (m.autoBroadcast) {
+          console.log('automation: start broadcast')
+          await this.$refs.bvServer.openBroadcast()
+        }
+      }
+      if (m.autoJoinRoomId) {
+        console.log('automation: join room', m.autoJoinRoomId)
+        this.broadcastRoomId = m.autoJoinRoomId
+        this.joinRoom()
+      }
     },
   },
   //
@@ -110,6 +139,7 @@ export default {
     this.$refs.bvClient.setClientMode()
     //
     console.log('app mounted');
+    this.runAutomation()
   },
 }
 </script>

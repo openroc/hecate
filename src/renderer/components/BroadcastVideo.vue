@@ -9,14 +9,14 @@
                             :disabled="isBroadcast">开启直播</button>
                         <button type="button" class="btn btn-primary" @click="closeBroadcast()"
                             :disabled="!isBroadcast">关闭直播</button>
-                        <span>{{  roomId  }}</span> <span>{{  status  }}</span>
+                        <span>{{ roomId }}</span> <span>{{ status }}</span>
                     </div>
                 </div>
             </div>
             <div class="row">
 
                 <div class="col col-lg-6 dash">
-                    <video id="main" playsinline autoplay muted></video>
+                    <video ref="video" playsinline autoplay muted></video>
                 </div>
                 <div class="col col-lg-6 dash">
                     <div>
@@ -31,21 +31,12 @@
 
 <script>
 
-import { createPlayer } from "../assets/flv.js"
-
 import {
-    getMediaDevicesByType,
     getUserMediaStream,
+    pickBroadcastMimeType,
+    buildWsUri,
 } from "../lib/media.js"
 
-
-// //
-// const devices = await getMediaDevicesByType('all');
-// console.log(devices)
-
-window.addEventListener('DOMContentLoaded', () => {
-    console.log('DOMContentLoaded @brodacastvideo')
-})
 
 export default {
     //
@@ -54,23 +45,19 @@ export default {
     props: {
         uid: String,
     },
-    emits: {
-        'BROADCAST_DATA': (data) => { console.log(data) },
-    },
     //
     methods: {
         // =============================================================
-        // common 
+        // common
         // =============================================================
         //
         setRoomId(id) {
-            this.roomId = id;
-            this.startWSClient()
+            this.roomId = id
         },
         //
         setId(id) {
             console.log('set current bv id to', id)
-            this.bvid = id;
+            this.bvid = id
         },
         //
         setClientMode() {
@@ -83,206 +70,110 @@ export default {
             this.btcss = "visible"
             this.mode = "server"
         },
-        startWSClient() {
-            //
-            this.wssuri = `ws://localhost:7777/${this.uid}/${this.roomId}/`;
-
-            var self = this;
-            self.ws = new WebSocket(self.wssuri);
-            self.ws.binaryType = 'blob'
-
-            self.ws.onopen = () => {
-                console.log('ws client connected!')
-            };
-
-            self.ws.onmessage = (message) => {
-                const ab = message.data;
-                if (self.mode == "client") {
-                    const blob = new Blob([ab], { type: self.mimeType }) //'video/x-matroska;codecs=avc1,opus'
-                    console.log('ws recv:', blob)
-                    self.datalist.push(blob)
-                    self.handleDataPushed()
-                }
-            };
+        // =============================================================
+        // transport (P2P 优先，WebSocket 回退)
+        // =============================================================
+        //
+        p2pAvailable() {
+            return !!(window.main && window.main.p2pEnabled && window.main.p2pJoin)
         },
-        stopWSClient() {
-            this.ws.close()
-            this.ws = null
+        //
+        // 统一入口：优先走 P2P（hyperswarm 直连），不可用时回退到 WebSocket。
+        //
+        startTransport() {
+            this.stopTransport()
+            if (!this.roomId) {
+                console.warn('empty room id, skip transport')
+                return
+            }
+            if (this.p2pAvailable()) {
+                this.startP2PClient()
+            } else {
+                this.startWSClient()
+            }
         },
-        handleStuck() {
-
-            let lastDecodedFrames = 0;
-            let stuckTime = 0;
-
-            var self = this;
-
-            self.interval && clearInterval(self.interval);
-            self.interval = setInterval(() => {
-
-                const decodedFrames = self.flvPlayer.statisticsInfo.decodedFrames;
-
-                
-
-                if (!decodedFrames) return;
-
-
-                //let end = self.flvPlayer.buffered.end(0); //获取当前buffered值(缓冲区末尾)
-                //let delta = end - self.flvPlayer.currentTime; //获取buffered与当前播放位置的差值
-
-                let end = null;
-                let delta = null;
-                try {
-                    end = self.flvPlayer.buffered.end(0);
-                } catch (e) {
-                    console.log(`${self.mode}>>bad end3`)
-                }
-                if (end != null) {
-                    delta = end - self.flvPlayer.currentTime
-                }
-
-                console.log(`${self.mode}>>====handleStuck ${stuckTime}`, decodedFrames, end ,delta)
-
-
-                //if (delta < 0.8) return
-
-                if (lastDecodedFrames === decodedFrames && !self.mainVideo.paused) {
-                    // 可能卡住了，重载
-                    stuckTime++;
-                    if (stuckTime > 1) {
-                        console.log(`${self.mode}>> %c 卡住，重建视频`, "background:red;color:#fff");
-                        // 先destroy，再重建视频实例
-                        //if(self.sourceBuffer!=null) self.sourceBuffer.remove(0, 100)
-                        //self.flvPlayer.currentTime = self.flvPlayer.buffered.end(0);
-                        if(self.sourceBuffer!=null) {
-                            // var tr = self.sourceBuffer.buffered;
-                            // console.log(tr.start(0), tr.end(0), self.mediaSource.duration)
-
-                            // if(tr && tr.end(0)) {
-                            //     self.sourceBuffer.remove(tr.start(0), tr.end(0))   
-                            // }
-                            self.stucked = true
-                          
-                            // try {
-                            //     
-                            // } catch(e) {
-                            //     console.log(e)
-                            // }
-
-                            
-                        }
-                    }
-                } else {
-                    lastDecodedFrames = decodedFrames;
-                    stuckTime = 0;
-                    console.log('record last DecodedFrames')
-                }
-            }, 2000);
+        stopTransport() {
+            this.stopP2PClient()
+            this.stopWSClient()
         },
-        initPlayer() {
-            const self = this;
-            const currbve = document.querySelector('div#' + self.bvid);
-
-            self.mainVideo = currbve.querySelector('video#main');
-
-            self.stucked = false
-
-            self.flvPlayer = createPlayer({
-                type: self.mimeType,
-                lazyLoad: true,
-                lazyLoadRecoverDuration: 30,
-                lazyLoadMaxDuration: 3 * 60,
-                isLive: true,
-                enableWorker: true,
-                enableStashBuffer: true,
-                stashInitialSize: 128,
-            });
-            self.flvPlayer.attachMediaElement(self.mainVideo);
-
-            self.flvPlayer.on('error', (e) => {
-                console.log('flv err', e)
-                // destroy
-                self.flvPlayer.pause();
-                self.flvPlayer.unload();
-                self.flvPlayer.detachMediaElement();
-                self.flvPlayer.destroy();
-                self.flvPlayer = null;
-
-                // 进行重建的逻辑，这里不再展开
-                //this.init();
-            });
-
-            // 网页重新激活后，更新视频
-            window.onfocus = () => {
-                console.log(`${self.mode}>>====onfocus`)
-                // let end = flvPlayer.buffered.end(0) - 1;
-                // flvPlayer.currentTime = end;
-                let end = null;
-                try {
-                    end = self.flvPlayer.buffered.end(0) - 1;
-                } catch (e) {
-                    console.log(`${self.mode}>>bad end2`)
+        //
+        // P2P 客户端：加入 topic 房间，主进程把远端分片经 'P2P_MEDIA' 事件推回来。
+        //
+        startP2PClient() {
+            const self = this
+            self.transport = 'p2p'
+            window.main.p2pJoin(self.roomId).then((res) => {
+                if (res && res.ok === false) {
+                    console.warn('p2p join failed', res.error)
+                    self.status = 'idle'
+                    return
                 }
-                if (end != null) {
-                    self.flvPlayer.currentTime = end;
-                }
-
-            };
-
-            self.mainVideo.addEventListener('canplay', function () {
-                console.log(`${self.mode}>>====canplay`)
-                self.mainVideo.play();
-            });
-
-            self.mainVideo.addEventListener("play", () => {
-                let end = null;
-                try {
-                    end = self.flvPlayer.buffered.end(0) - 1;
-                } catch (e) {
-                    console.log(`${self.mode}>>bad end`)
-                }
-                if (end != null) {
-                    self.flvPlayer.currentTime = end;
-                }
-            });
-
-            self.mainVideo.addEventListener("progress", () => {
-
-                if (self.flvPlayer.buffered.length == 0) return
-
-                console.log(`${self.mode}>>====progress`)
-
-
-                let end = self.flvPlayer.buffered.end(0); //获取当前buffered值(缓冲区末尾)
-                let delta = end - self.flvPlayer.currentTime; //获取buffered与当前播放位置的差值
-
-             
-                console.log(`${self.mode}>>====delta`, delta, end)
-
-                // 延迟过大，通过跳帧的方式更新视频
-                if (delta > 10 || delta < 0) {
-                    self.flvPlayer.currentTime = self.flvPlayer.buffered.end(0) - 1;
-                    console.log(`${self.mode}>>====large latency=======`)
-                    return;
-                }
-
-                // // 追帧
-                // if (delta > 2) {
-                //     self.mainVideo.playbackRate = 5;
-                // } else if (delta <= 2 && delta > 1.5) {
-                //     self.mainVideo.playbackRate = 1.5;
-                // } else if (delta <= 1.5 && delta > 0.5) {
-                //     self.mainVideo.playbackRate = 1.15;
-                // } else {
-                //     self.mainVideo.playbackRate = 1;
-                // }
-                // console.log(`${self.mode}>>====`, 'set playback rate', self.mainVideo.playbackRate)
-
-            });
-
-            console.log('init player done', self.mode, self.roomId, self.flvPlayer)
+                console.log('p2p joined', self.roomId, JSON.stringify(res && res.diagnostics))
+                self.p2pJoined = true
+            }).catch((e) => {
+                console.warn('p2p join error', e)
+            })
+        },
+        stopP2PClient() {
+            const self = this
+            if (!self.p2pJoined) return
+            self.p2pJoined = false
+            try {
+                window.main.p2pLeave(self.roomId).catch(() => {})
+            } catch (e) {
+                console.warn('p2p leave failed', e)
+            }
         },
         // =============================================================
-        // server mode 
+        // websocket client
+        // =============================================================
+        //
+        startWSClient() {
+            this.stopWSClient()
+            this.transport = 'ws'
+
+            if (!this.roomId) {
+                console.warn('empty room id, skip ws connect')
+                return
+            }
+
+            this.wssuri = buildWsUri(this.uid, this.roomId)
+
+            const self = this
+            const ws = new WebSocket(self.wssuri)
+            ws.binaryType = 'blob'
+            self.ws = ws
+
+            ws.onopen = () => {
+                console.log('ws client connected!', self.wssuri)
+            }
+
+            ws.onmessage = (message) => {
+                if (self.mode !== "client") return
+                const blob = message.data instanceof Blob ? message.data : new Blob([message.data])
+                self.datalist.push(blob)
+                self.handleDataPushed()
+            }
+
+            ws.onerror = (e) => {
+                console.warn('ws client error', self.wssuri, e)
+            }
+
+            ws.onclose = () => {
+                console.log('ws client closed', self.wssuri)
+            }
+        },
+        stopWSClient() {
+            if (!this.ws) return
+            try {
+                this.ws.close()
+            } catch (e) {
+                console.warn('ws close failed', e)
+            }
+            this.ws = null
+        },
+        // =============================================================
+        // server mode
         // =============================================================
         //
         async openBroadcast() {
@@ -291,207 +182,420 @@ export default {
                 alert('empty room id, please open broadcast room firstly!')
                 return
             }
-            const self = this;
+            if (this.mode !== "server") {
+                console.warn('openBroadcast only works in server mode')
+                return
+            }
 
-            self.isBroadcast = true;
-
+            const self = this
             self.status = "opening"
 
-            self.initPlayer()
-
-            self.handleStuck()
-
-            self.stream = await getUserMediaStream({
+            const stream = await getUserMediaStream({
                 audio: { echoCancellation: { exact: false }, },
                 video: { width: 600, height: 300, }
             })
 
-            self.mainVideo.srcObject = self.stream
+            if (!stream) {
+                self.status = "idle"
+                alert('无法获取摄像头/麦克风设备')
+                return
+            }
 
-            console.log(self.stream)
+            self.stream = stream
 
-            console.log(MediaSource.isTypeSupported(self.mimeType))
+            // 记录真实采集轨道（设备 label / 分辨率 / 帧率），便于确认用的是真摄像头
+            try {
+                const vt = stream.getVideoTracks()[0]
+                const at = stream.getAudioTracks()[0]
+                const vs = vt ? vt.getSettings() : null
+                console.log(
+                    'HE:CAM video label=' + (vt ? vt.label : 'none') +
+                    ' deviceId=' + (vs ? vs.deviceId : 'none') +
+                    ' size=' + (vs ? vs.width + 'x' + vs.height : 'none') +
+                    ' fps=' + (vs ? vs.frameRate : 'none') +
+                    ' audio label=' + (at ? at.label : 'none')
+                )
+            } catch (e) {
+                console.warn('HE:CAM probe failed', e)
+            }
 
-            self.mediaRecorder = new MediaRecorder(self.stream, {
+            const video = self.$refs.video
+            if (video) {
+                video.srcObject = stream
+                const p = video.play()
+                if (p && p.catch) p.catch((e) => console.warn('preview play rejected', e))
+            }
+
+            const recorder = new MediaRecorder(stream, {
                 mimeType: self.mimeType,
                 videoBitsPerSecond: 256000, // 256kb/s
                 audioBitsPerSecond: 128000, // 128kb/s
             });
 
-            console.log(self.mediaRecorder)
+            self.mediaRecorder = recorder
+            self.recorderStopping = false
 
-            self.mediaRecorder.onstop = (event) => { console.log('mediaRecorder stopped: ', event) };
-            self.mediaRecorder.ondataavailable = self.handleDataAvailable;
-            self.mediaRecorder.start(300);
+            recorder.ondataavailable = (event) => self.handleDataAvailable(event)
+            recorder.onstop = (event) => self.handleRecorderStopped(event)
+            recorder.onerror = (event) => console.warn('mediaRecorder error', event)
 
-            //
+            recorder.start(300)
+
+            self.isBroadcast = true
             self.status = "broadcasting"
+
+            self.startStuckWatch()
         },
         closeBroadcast() {
             console.log('closeBroadcast ...')
-            this.status = "closing"
-            this.mediaRecorder.stop()
-            this.mediaRecorder = null;
-            this.count = 0;
-            this.isBroadcast = false;
-            this.mainVideo.srcObject = null
-            this.status = "idle"
-        },
-        handleDataAvailable(event) {
-
-            if (event.data && event.data.size > 0 && this.mediaRecorder != null) {
-                this.count += 1;
-
-                console.log('handleDataAvailable',
-                    this.count, event.data.size / 1000, this.mediaRecorder.videoBitsPerSecond, event.data)
-
-                const self = this;
-                event.data.arrayBuffer().then((ab) => {
-                    self.ws.send(ab)
-                });
-
-                // event.data.arrayBuffer().then((ab)=>{ //IPC
-                //     window.main.broadcastVideo({ 
-                //         id: self.roomId, 
-                //         seq: self.count,
-                //         type: event.data.type,
-                //         data: ab, 
-                //         hash: sha256(ab).toString(),
-                //         })
-                // })
+            if (!this.mediaRecorder && !this.isBroadcast) {
+                return Promise.resolve()
             }
 
+            this.status = "closing"
+            this.isBroadcast = false
+
+            const recorder = this.mediaRecorder
+            // 注意：不要在这里把 mediaRecorder 置空，否则 stop() 触发的最后一段数据会被丢掉
+            this.mediaRecorder = null
+            this.recorderStopping = true
+
+            const done = new Promise((resolve) => {
+                this.closeResolver = resolve
+            })
+
+            if (recorder && recorder.state !== 'inactive') {
+                recorder.stop()
+            } else {
+                this.recorderStopping = false
+                this.maybeFinishClose()
+            }
+
+            return done
+        },
+        handleRecorderStopped() {
+            this.recorderStopping = false
+
+            if (this.stream) {
+                this.stream.getTracks().forEach((t) => t.stop())
+                this.stream = null
+            }
+            const video = this.$refs.video
+            if (video) {
+                video.srcObject = null
+            }
+
+            this.stopStuckWatch()
+            this.status = "idle"
+
+            this.maybeFinishClose()
+        },
+        maybeFinishClose() {
+            if (this.closeResolver && !this.recorderStopping && this.pendingSends === 0) {
+                const resolve = this.closeResolver
+                this.closeResolver = null
+                resolve()
+            }
+        },
+        handleDataAvailable(event) {
+            if (!event.data || event.data.size === 0) return
+
+            const self = this
+            self.count += 1
+            self.pendingSends += 1
+
+            event.data.arrayBuffer().then((ab) => {
+                if (self.transport === 'p2p') {
+                    // P2P：交给主进程直接写到 hyperswarm 的 peer 连接上
+                    window.main.p2pPublish(self.roomId, ab).then((res) => {
+                        if (res && res.ok === false) {
+                            console.warn('p2p publish failed', res.error)
+                        }
+                    }).catch((e) => {
+                        console.warn('p2p publish error', e)
+                    }).finally(() => {
+                        self.pendingSends -= 1
+                        self.maybeFinishClose()
+                    })
+                    return
+                }
+                try {
+                    if (self.ws && self.ws.readyState === WebSocket.OPEN) {
+                        self.ws.send(ab)
+                    } else {
+                        console.warn('ws is not open, drop chunk', self.count)
+                    }
+                } catch (e) {
+                    console.warn('ws send failed', e)
+                } finally {
+                    self.pendingSends -= 1
+                    self.maybeFinishClose()
+                }
+            })
         },
         // =============================================================
-        // client mode 
+        // client mode
         // =============================================================
         joinBroadcast() {
+            console.log('joinBroadcast ...')
 
             if (this.roomId == "") {
                 alert('empty room id, please input it!')
                 this.isJoinRoom = false
                 return
             }
-
-            this.mediaSource = new MediaSource();
-            this.mediaSource.addEventListener('sourceopen', this.sourceOpen);
-
-            console.log(this.mediaSource)
-
-            this.initPlayer()
-
-            this.handleStuck()
-
-
-            this.mainVideo.src = null;
-            this.mainVideo.srcObject = null;
-
-            this.mainVideo.src = URL.createObjectURL(this.mediaSource);
-
-            this.flvPlayer.play()
+            if (this.mode !== "client") {
+                console.warn('joinBroadcast only works in client mode')
+                return
+            }
 
             this.isJoinRoom = true
+            this.status = "joining"
+
+            this.setupMediaSource()
+            this.startStuckWatch()
         },
         leaveBroadcast() {
-            this.stopWSClient()
-            this.flvPlayer.destroy()
-            this.flvPlayer = null
-            this.mediaSource = null
-            this.sourceBuffer = null
+            console.log('leaveBroadcast ...')
+            this.stopTransport()
+            this.cleanupMediaSource()
+            this.stopStuckWatch()
             this.isJoinRoom = false
+            this.status = "idle"
         },
-        async handleDataPushed() {
-            const self = this;
-            //
-            if (self.isJoinRoom && self.datalist.length>5 && self.sourceBuffer!=null && !self.sourceBuffer.updating) {
+        setupMediaSource() {
+            // 注意：这里必须保留已经收到的数据块。
+            // 初始化段（EBML header）通常在加入房间之前就到了，
+            // 一旦被清掉，SourceBuffer 只收到后续分片，解码必然失败。
+            this.cleanupMediaSource(true)
 
-                console.log('start to append buffer', self.mediaSource.readyState)
+            const self = this
+            const mediaSource = new MediaSource()
+            self.mediaSource = mediaSource
+            mediaSource.addEventListener('sourceopen', self.sourceOpen)
 
-                const superBuffer = new Blob(self.datalist, { type: self.mimeType });
-                self.datalist = []
+            const video = self.$refs.video
+            if (!video) return
 
+            video.srcObject = null
+            video.removeAttribute('src')
+
+            // 必须先挂 src 再等 sourceopen，顺序反了会死锁
+            self.objectUrl = URL.createObjectURL(mediaSource)
+            video.src = self.objectUrl
+        },
+        cleanupMediaSource(keepPendingData = false) {
+            const self = this
+
+            if (self.sourceBuffer) {
                 try {
-                    new Response(superBuffer).arrayBuffer().then(arraybuffer => {
-                        self.sourceBuffer.appendBuffer(arraybuffer);                        
-                    });
+                    self.sourceBuffer.removeEventListener('updateend', self.onUpdateEnd)
+                    if (self.sourceBuffer.updating) self.sourceBuffer.abort()
                 } catch (e) {
-                    console.log(e)
+                    console.warn('sourceBuffer teardown failed', e)
                 }
-            } else {
-                //self.datalist = []
+            }
+            self.sourceBuffer = null
+            self.pendingQueue = []
+            self.mediaErrorLogged = false
+            if (!keepPendingData) {
+                self.datalist = []
+            }
+
+            if (self.objectUrl) {
+                URL.revokeObjectURL(self.objectUrl)
+                self.objectUrl = ""
+            }
+
+            if (self.mediaSource) {
+                try {
+                    if (self.mediaSource.readyState === 'open') self.mediaSource.endOfStream()
+                } catch (e) {
+                    console.warn('endOfStream failed', e)
+                }
+                self.mediaSource = null
+            }
+
+            const video = self.$refs.video
+            if (video) {
+                video.removeAttribute('src')
+                try {
+                    video.load()
+                } catch (e) {
+                    console.warn('video load failed', e)
+                }
+            }
+        },
+        handleDataPushed() {
+            const self = this
+            if (!self.isJoinRoom) return
+            if (self.datalist.length === 0) return
+
+            const blobs = self.datalist
+            self.datalist = []
+
+            const superBuffer = new Blob(blobs, { type: 'video/webm' })
+            superBuffer.arrayBuffer().then((arraybuffer) => {
+                self.pendingQueue.push(arraybuffer)
+                self.drainPending()
+            })
+        },
+        drainPending() {
+            const self = this
+            const sb = self.sourceBuffer
+            if (!sb || sb.updating) return
+            if (self.pendingQueue.length === 0) return
+
+            const video = self.$refs.video
+            if (video && video.error) {
+                if (!self.mediaErrorLogged) {
+                    self.mediaErrorLogged = true
+                    console.error('video element is in error state, stop appending. code =', video.error.code)
+                }
+                self.pendingQueue = []
+                return
+            }
+
+            const next = self.pendingQueue.shift()
+            try {
+                sb.appendBuffer(next)
+            } catch (e) {
+                console.error('appendBuffer failed', e)
             }
         },
         sourceOpen() {
-            var self = this;
-            //
-            self.sourceBuffer = self.mediaSource.addSourceBuffer(self.mimeType);
-            self.sourceBuffer.mode = "sequence"
-            console.log(self.sourceBuffer)
-            //
+            const self = this
+            const mediaSource = self.mediaSource
+            if (!mediaSource) return
 
-            self.sourceBuffer.addEventListener('updatestart', function (e) {
-                console.log('updatestart: ',
-                    self.mediaSource.readyState, 
-                    self.sourceBuffer.appendWindowStart, 
-                    self.sourceBuffer.appendWindowEnd,
-                    );
-            });
+            if (!MediaSource.isTypeSupported(self.mimeType)) {
+                console.error('unsupported mime for MediaSource', self.mimeType)
+                return
+            }
 
-            self.sourceBuffer.addEventListener('update', function (e) {
-                console.log('update: ', self.mediaSource.readyState);
+            const sb = mediaSource.addSourceBuffer(self.mimeType)
+            sb.mode = "sequence"
+            self.sourceBuffer = sb
 
-                if(self.stucked) {
-                    //self.mediaSource.duration = 15
-                    //self.sourceBuffer.abort()
+            sb.addEventListener('updateend', self.onUpdateEnd)
+            sb.addEventListener('error', (e) => console.error('sourceBuffer error', e))
+            sb.addEventListener('abort', (e) => console.warn('sourceBuffer abort', e))
+
+            console.log('sourceOpen', self.mimeType, self.roomId)
+            self.status = "receiving"
+
+            // 把加入房间期间已经收到的数据（含初始化段）灌进去
+            self.handleDataPushed()
+            self.drainPending()
+        },
+        onUpdateEnd() {
+            const self = this
+            self.drainPending()
+            self.tryPlay()
+
+            const sb = self.sourceBuffer
+            if (!sb) return
+
+            // 直播场景只清掉播放点之前的旧区间，直播边缘必须留着
+            try {
+                const tr = sb.buffered
+                if (tr.length > 1) {
+                    const video = self.$refs.video
+                    const cutoff = (video ? video.currentTime : 0) - 10
+                    if (cutoff > tr.start(0)) {
+                        sb.remove(tr.start(0), cutoff)
+                    }
                 }
-            });
+            } catch (e) {
+                console.warn('remove old range failed', e)
+            }
+        },
+        tryPlay() {
+            const video = this.$refs.video
+            if (!video) return
+            if (!video.paused) return
+            if (video.readyState < 2) return
 
-            // self.sourceBuffer.addEventListener('update', function () { // NOTE: Have tried 'updateend'
-            //     console.log('available to append buffer ' + self.mediaSource.readyState)
-            // });
+            const p = video.play()
+            if (p && p.catch) p.catch((e) => console.warn('play rejected', e))
+        },
+        // =============================================================
+        // stuck watch (MSE 版，不再依赖 flvPlayer)
+        // =============================================================
+        //
+        startStuckWatch() {
+            this.stopStuckWatch()
 
-            self.sourceBuffer.addEventListener('updateend', function (e) {
-                console.log('updateend: ',
-                    self.mediaSource.readyState, 
-                    self.sourceBuffer.timestampOffset, 
-                    self.sourceBuffer.buffered,
-                    self.sourceBuffer.appendWindowStart, 
-                    self.sourceBuffer.appendWindowEnd,
-                    );
-                var tr = self.sourceBuffer.buffered;
+            const self = this
+            let lastTime = -1
+            let stuck = 0
 
-                for(var n=0; n<tr.length; n++) {
-                    console.log(n, '==>', tr.start(n), tr.end(n))
+            self.stuckTimer = setInterval(() => {
+                if (self.mode !== "client") return
+
+                const video = self.$refs.video
+                const sb = self.sourceBuffer
+                if (!video || !sb) return
+                if (video.error) return
+
+                let bufferedEnd = 0
+                try {
+                    if (sb.buffered.length) {
+                        bufferedEnd = sb.buffered.end(sb.buffered.length - 1)
+                    }
+                } catch (e) {
+                    console.warn('read buffered failed', e)
                 }
+                if (bufferedEnd <= 0) return
 
-                if(tr.length == 2) {
-                    console.log('================= remove first bad time range')
-                    self.sourceBuffer.remove(tr.start(0), tr.end(0))
+                // 播放进度日志（端到端验证时用来确认「真的在解码播放」）
+                console.log(
+                    `client>> playback t=${video.currentTime.toFixed(2)} buffered=${bufferedEnd.toFixed(2)} ` +
+                    `ready=${video.readyState} err=${video.error ? video.error.code : 0} ` +
+                    `size=${video.videoWidth}x${video.videoHeight} transport=${self.transport}`
+                )
+
+                if (video.currentTime === lastTime) {
+                    stuck += 1
+                    if (stuck > 3) {
+                        const target = Math.max(0, bufferedEnd - 0.5)
+                        console.log(`client>> 卡住，seek 到直播边缘 ${target}`)
+                        try {
+                            video.currentTime = target
+                        } catch (e) {
+                            console.warn('seek failed', e)
+                        }
+                        stuck = 0
+                    }
+                } else {
+                    lastTime = video.currentTime
+                    stuck = 0
                 }
-
-              
-
-               
-            });
-
-            self.sourceBuffer.addEventListener('error', function (e) {
-                console.log('error: ' + self.mediaSource.readyState);
-                // self.mediaSource = new MediaSource();
-                // self.mediaSource.addEventListener('sourceopen', this.sourceOpen)
-               
-            });
-
-            self.sourceBuffer.addEventListener('abort', function (e) {
-                console.log('abort: ' + self.mediaSource.readyState);
-            });
-
-        
+            }, 2000)
+        },
+        stopStuckWatch() {
+            if (this.stuckTimer) {
+                clearInterval(this.stuckTimer)
+                this.stuckTimer = null
+            }
+        },
+        onWindowFocus() {
+            const video = this.$refs.video
+            const sb = this.sourceBuffer
+            if (!video || !sb) return
+            try {
+                if (sb.buffered.length) {
+                    video.currentTime = Math.max(0, sb.buffered.end(sb.buffered.length - 1) - 0.5)
+                }
+            } catch (e) {
+                console.warn('focus seek failed', e)
+            }
         },
     },
     //
     data() {
         return {
-            mimeType: "video/webm;codecs=vp9,opus",
+            mimeType: pickBroadcastMimeType(),
             bvid: "",
             mode: "",
             btcss: "visible",
@@ -499,21 +603,59 @@ export default {
             isBroadcast: false,
             count: 0,
             roomId: "",
-            mainVideo: null,
-            flvPlayer: null,
             stream: null,
             mediaRecorder: null,
+            recorderStopping: false,
+            closeResolver: null,
+            pendingSends: 0,
             mediaSource: null,
             sourceBuffer: null,
+            objectUrl: "",
+            pendingQueue: [],
+            mediaErrorLogged: false,
             ws: null,
             wssuri: "",
+            transport: "none",
+            p2pJoined: false,
             datalist: [],
             isJoinRoom: false,
+            stuckTimer: null,
         }
     },
     mounted() {
-        console.log('on mounted', this.uid)
+        console.log('on mounted', this.uid, 'mimeType =', this.mimeType)
         this.setId(`bv_${this.uid}`)
+        window.addEventListener('focus', this.onWindowFocus)
+
+        // 订阅远端 P2P 媒体（同一页面里主控端与客户端共用这个渲染进程，
+        // 所以按 roomId 过滤）
+        if (window.main && window.main.p2pOnMedia) {
+            window.main.p2pOnMedia((payload) => {
+                const self = this
+                if (self.mode !== "client") return
+                if (!payload || payload.roomId !== self.roomId) return
+                const blob = new Blob([payload.data], { type: 'video/webm' })
+                self.datalist.push(blob)
+                self.handleDataPushed()
+            })
+        }
+    },
+    beforeUnmount() {
+        window.removeEventListener('focus', this.onWindowFocus)
+        this.stopStuckWatch()
+        this.stopTransport()
+        this.cleanupMediaSource()
+        if (this.stream) {
+            this.stream.getTracks().forEach((t) => t.stop())
+            this.stream = null
+        }
+        if (this.mediaRecorder && this.mediaRecorder.state !== 'inactive') {
+            try {
+                this.mediaRecorder.stop()
+            } catch (e) {
+                // ignore
+            }
+        }
     },
 }
 </script>

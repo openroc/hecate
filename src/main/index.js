@@ -1,216 +1,439 @@
 'use strict'
 
 //
-const { logger, setLoggerLevel } = require('./log') 
-setLoggerLevel('debug')
+// 主进程：Electron 45 + 内置 WebSocket 直播服务
+//
+// 迁移说明（2022 原型 → 当前）：
+//  - 统一为 CommonJS，不再混用 ESM import 与 require；
+//  - 去掉 vue-cli-plugin-electron-builder 的 createProtocol 与 webpack 注入的 __static；
+//  - 去掉 process.env.WEBPACK_DEV_SERVER_URL，改用 VITE_DEV_SERVER_URL；
+//  - ipcMain.handle 移到模块级，避免每开一个窗口就重复注册一次 handle；
+//  - 补上 globalShortcut 的 import；
+//  - DevTools 只在开发模式打开；
+//  - WebSocket 广播按 roomId 分组，不再把所有客户端一锅端。
+//
 
-
-import { resolve } from 'path'
-
-import { app, protocol, ipcMain, desktopCapturer, BrowserWindow } from 'electron'
-
-import { createProtocol } from 'vue-cli-plugin-electron-builder/lib'
-
-import sha256 from 'crypto-js/sha256';
-import {encode, decode} from "base64-arraybuffer"
-
-
+const path = require('path')
 const fs = require('fs')
+const crypto = require('crypto')
 
-const WebSocket = require('ws');
-const wss = new WebSocket.Server({ port: 7777 });
-const wsClients = new Map()
-const { addShortKeys } = require('./misc') 
+// ---------------------------------------------------------------------------
+// 可选的本地配置文件
+//
+// 环境变量在「用 open/launchctl 启动 GUI 应用」时传不进去（macOS 的 launchd
+// 会话拿不到 ssh 里 setenv 的值），所以额外支持一个同目录的 JSON 配置文件：
+//   <app 目录>/hecate.config.json  （或用 HECATE_CONFIG 指定别的路径）
+// 里面的键值会写进 process.env（已存在的环境变量优先，不覆盖）。
+// 必须在 require('./log') 之前执行，日志文件（HECATE_LOG_FILE）才读得到。
+// ---------------------------------------------------------------------------
+;(function loadLocalConfig() {
+    // 依次尝试：显式指定 → 应用根目录 → src 目录
+    const candidates = [
+        process.env.HECATE_CONFIG,
+        path.join(__dirname, '..', '..', 'hecate.config.json'),
+        path.join(__dirname, '..', 'hecate.config.json')
+    ].filter(Boolean)
+    for (const file of candidates) {
+        try {
+            const raw = fs.readFileSync(file, 'utf8')
+            const cfg = JSON.parse(raw)
+            for (const [k, v] of Object.entries(cfg)) {
+                if (process.env[k] === undefined) process.env[k] = String(v)
+            }
+            return
+        } catch (err) {
+            // 找不到或解析失败就试下一个
+        }
+    }
+})()
 
-const {Decoder, Encoder} = require('ts-ebml')
+const { app, ipcMain, globalShortcut, BrowserWindow } = require('electron')
 
-let decoder = null;
+const { logger, setLoggerLevel } = require('./log')
+const { addShortKeys } = require('./misc')
+const { WebMFramer } = require('./webm')
+const { P2PHub } = require('./p2p-hub')
+const { parseBootstrap } = require('./p2p')
 
-const encoder = new Encoder();
+const WebSocket = require('ws')
 
+setLoggerLevel(process.env.LOG_LEVEL || 'debug')
 
+// ---------------------------------------------------------------------------
+// WebM 分帧
+//
+// MediaRecorder 的分片边界不落在 Cluster 边界上（实测第 2 片以 `43 c3 82`
+// 开头，第 4 片甚至把 Cluster ID `1f 43 b6 75` 劈成两半）。
+// 迟到加入的观众如果先收到初始化段、再收到「从 Cluster 中间开始」的分片，
+// Chromium 的 WebM 解析器还停在「等待 Cluster」状态，会直接报解码错误。
+//
+// 所以这里用 WebMFramer 按 Cluster 边界重新分帧：
+//  - room.framer 持续吃进分片，定位每个 Cluster 的起止并标记关键帧；
+//  - 新客户端接入时补发「初始化段 + 从最近关键帧 Cluster 开始的连续字节」，
+//    它的开头一定是一个完整的 Cluster ID，解析器可以正常进入 Cluster 状态。
+// ---------------------------------------------------------------------------
 
+/** 诊断用：设置 HECATE_DUMP_DIR=<目录> 后把每个分片落盘，便于离线分析 */
+const DUMP_DIR = process.env.HECATE_DUMP_DIR || ''
 
+// ---------------------------------------------------------------------------
+// WebSocket 直播服务
+// ---------------------------------------------------------------------------
 
+const WS_PORT = Number.parseInt(process.env.HECATE_WS_PORT || '7777', 10)
+const WS_HOST = process.env.HECATE_WS_HOST || '0.0.0.0'
+/** 渲染层连接用的地址；跨机收流时把它设成对方能访问到的地址 */
+const WS_ADVERTISE_HOST = process.env.HECATE_WS_ADVERTISE_HOST || '127.0.0.1'
 
+const wss = new WebSocket.Server({ host: WS_HOST, port: WS_PORT })
 
-// NOTE: Scheme must be registered before the app is ready
-protocol.registerSchemesAsPrivileged([
-  { scheme: 'app', privileges: { secure: true, standard: true } }
-])
+/** roomId -> { clients:Set<ws>, framer:WebMFramer, dumpIndex:number } */
+const rooms = new Map()
 
-let header = null;
-let cluster = null;
-let databuf = [];
-let count = 0;
-let path = './ttt.webm'
+function getRoom(roomId) {
+  let room = rooms.get(roomId)
+  if (!room) {
+    room = { clients: new Set(), framer: new WebMFramer(), dumpIndex: 0 }
+    rooms.set(roomId, room)
+  }
+  return room
+}
 
-
-function heartbeat() {
-  this.isAlive = true;
+/** ws://host:port/<uid>/<roomId>/ -> { uid, roomId } */
+function parseTarget(url) {
+  const parts = String(url || '')
+    .split('/')
+    .filter(Boolean)
+  return {
+    uid: parts[0] || 'unknown',
+    roomId: parts[1] || 'default',
+  }
 }
 
 wss.on('connection', (ws, req) => {
+  const { uid, roomId } = parseTarget(req.url)
+  const room = getRoom(roomId)
 
-  console.log('on connected', req.url, req.socket.remotePort)
+  room.clients.add(ws)
+  ws.roomId = roomId
+  ws.uid = uid
+  ws.isAlive = true
 
-  wsClients.set(req.url, ws)
+  logger.info(`ws connected uid=${uid} room=${roomId} from=${req.socket.remoteAddress} clients=${room.clients.size}`)
 
+  // 迟到加入的观众：补发「初始化段 + 从最近关键帧 Cluster 开始的连续字节」。
+  // tail 的开头一定是完整的 Cluster ID（1f 43 b6 75），客户端的 WebM 解析器
+  // 才能从「等待 Cluster」状态正常进入 Cluster 状态。
+  const init = room.framer.initSegment
+  if (init) {
+    ws.send(init)
+    logger.info(`sent init segment to uid=${uid} room=${roomId} (${init.byteLength} B)`)
+  }
+  const tail = room.framer.lateJoinTail()
+  if (tail && tail.byteLength > 0) {
+    ws.send(tail)
+    logger.info(`sent live tail to uid=${uid} room=${roomId} (${tail.byteLength} B)`)
+  }
 
-  ws.isAlive = true;
-  ws.on('pong', heartbeat);
+  ws.on('pong', () => {
+    ws.isAlive = true
+  })
 
-  // new client
-  if(header!=null) ws.send(header)
-  // if(cluster!=null) ws.send(cluster)
-  // for(var buf of databuf) ws.send(buf)
+  ws.on('message', (message, isBinary) => {
+    if (!isBinary) return
 
+    const buf = Buffer.isBuffer(message) ? message : Buffer.from(message)
 
-  console.log(wsClients.keys())
+    // 按 Cluster 边界分帧：定位初始化段、Cluster 起止与关键帧
+    room.framer.push(buf)
 
-  ws.on('message', (message) => {
-
-    count += 1
-    // if(count<3 || count>=30) {
-    //   fs.writeFileSync(path, message,{flag:'a+'});
-    // }
-
-    if(decoder == null)  decoder = new Decoder();
-
-    const data = decoder.decode(message);
-
-    console.log('============== recv from', req.url, message.byteLength, data.length)
-
-    if(message.byteLength>0 && data.length== 0) {
-      console.log('decoder error, and reset it')
-      decoder = null
+    if (DUMP_DIR) {
+      try {
+        const name = `chunk-${String(room.dumpIndex++).padStart(3, '0')}.bin`
+        fs.writeFileSync(path.join(DUMP_DIR, name), buf)
+      } catch (err) {
+        logger.warn(`dump failed: ${err.message}`)
+      }
     }
 
-    for(var n in data) {
-      var d = data[n]
-      if(d.name == "EBML" && header == null) {
-        header = message
+    // 只在同一个 room 内广播，且不回发给发送者
+    let sent = 0
+    for (const client of room.clients) {
+      if (client === ws) continue
+      if (client.readyState !== WebSocket.OPEN) continue
+      try {
+        client.send(buf)
+        sent += 1
+      } catch (err) {
+        logger.warn(`broadcast failed: ${err.message}`)
       }
-      if(d.name == 'SimpleBlock') {
-      }
-      if(d.name == "Timestamp") {
-        console.log('>>>Timestamp', n, d.data.readUIntBE(0, d.data.length)/1000)
-      }
-      console.log(d.name)
     }
+    logger.debug(`broadcast room=${roomId} ${buf.byteLength} B -> ${sent} client(s)`)
+  })
 
-    wsClients.forEach(client => {
-      client.send(message)
-    });
-  });
-  
-  ws.on("close", () => {
-    console.log('ws close', req.url)
-  });
+  ws.on('close', () => {
+    room.clients.delete(ws)
+    logger.info(`ws closed uid=${uid} room=${roomId} clients=${room.clients.size}`)
+    if (room.clients.size === 0) {
+      rooms.delete(roomId)
+    }
+  })
 
-});
+  ws.on('error', (err) => {
+    logger.warn(`ws error: ${err.message}`)
+  })
+})
 
-const interval = setInterval(function ping() {
-  wss.clients.forEach(function each(ws) {
-    if (ws.isAlive === false) return ws.terminate();
+const heartbeatTimer = setInterval(() => {
+  wss.clients.forEach((ws) => {
+    if (ws.isAlive === false) {
+      ws.terminate()
+      return
+    }
+    ws.isAlive = false
+    try {
+      ws.ping()
+    } catch (err) {
+      logger.warn(`ping failed: ${err.message}`)
+    }
+  })
+}, 30000)
 
-    ws.isAlive = false;
-    ws.ping();
-    console.log('ping client', ws.req)
-  });
-}, 30000);
+wss.on('error', (err) => {
+  logger.error(`wss error: ${err.message}`)
+})
 
+wss.on('close', () => {
+  clearInterval(heartbeatTimer)
+})
 
-wss.on('error', function close() {
-  console.log('wss error')
-});
+logger.info(`wss up on ${WS_HOST}:${WS_PORT} (advertise ${WS_ADVERTISE_HOST})`)
 
-wss.on('close', function close() {
-  clearInterval(interval);
-});
+// ---------------------------------------------------------------------------
+// P2P 直播（hyperswarm + hyperdht）
+//
+// 这是直播的主链路：媒体分片不经过任何 http/flv 服务，
+// 而是主进程直接写到同 topic 的 hyperswarm peer 连接上。
+// 下面的 WebSocket 服务保留为回退/对照链路（渲染层可用 HECATE_P2P=0 切回）。
+//
+// 环境变量：
+//   HECATE_P2P=0            关闭 P2P（只留 WS 链路）
+//   HECATE_DHT_BOOTSTRAP    引导节点，形如 192.168.3.52:49737（逗号分隔多个）。
+//                          不设置时用 hyperdht 内置的**公网**引导节点
+//                          （node1/2/3.hyperdht.org:49737，即 88.99.3.86 /
+//                          142.93.90.113 / 138.68.147.8）。
+//                          局域网内想自建引导节点时才设置成自建节点的地址。
+//   HECATE_DHT_PORT         本机 DHT 的 UDP 端口（局域网内各节点必须互不相同）
+//   HECATE_DHT_FIREWALLED=1 声明本机被防火墙挡住（默认 0，即声明可直连；
+//                          真跨公网 NAT 时才置 1，让 hyperdht 走 hole punch/relay）
+//   HECATE_DHT_HOST         DHT 绑定的网卡地址
+// ---------------------------------------------------------------------------
 
-console.log("wss up");
+const P2P_ENABLED = process.env.HECATE_P2P !== '0'
+const P2P_BOOTSTRAP = parseBootstrap(process.env.HECATE_DHT_BOOTSTRAP || '')
+const P2P_PORT = Number.parseInt(process.env.HECATE_DHT_PORT || '0', 10) || 0
+const P2P_FIREWALLED = process.env.HECATE_DHT_FIREWALLED === '1'
+const P2P_HOST = process.env.HECATE_DHT_HOST || ''
 
+/**
+ * 旧 WS 链路作为回退：P2P 链路收到媒体时同时也往 WS 房间推一份。
+ * 只在显式设置 HECATE_P2P_FORWARD_WS=1 时才开启，避免默认双发。
+ */
+const hub = new P2PHub({
+  bootstrap: P2P_BOOTSTRAP,
+  dhtPort: P2P_PORT,
+  firewalled: P2P_FIREWALLED,
+  ephemeral: false,
+  host: P2P_HOST,
+  logger,
+  forward:
+    process.env.HECATE_P2P_FORWARD_WS === '1'
+      ? (roomId, buf) => {
+          const room = rooms.get(roomId)
+          if (!room) return
+          for (const client of room.clients) {
+            if (client.readyState !== WebSocket.OPEN) continue
+            try {
+              client.send(buf)
+            } catch (err) {
+              logger.warn(`ws forward failed: ${err.message}`)
+            }
+          }
+        }
+      : undefined
+})
+
+logger.info(
+  `p2p hub enabled=${P2P_ENABLED} bootstrap=${P2P_BOOTSTRAP.map((b) => `${b.host}:${b.port}`).join(',') || '(none)'} dhtPort=${P2P_PORT || 'auto'} firewalled=${P2P_FIREWALLED}`
+)
+
+// ---------------------------------------------------------------------------
+// IPC：主进程 -> 渲染层
+// ---------------------------------------------------------------------------
+
+ipcMain.handle('broadcastVideo', (event, data) => {
+  try {
+    if (!data || !data.data) {
+      logger.warn('broadcastVideo: empty payload')
+      return
+    }
+    const buf = Buffer.from(data.data)
+    const hash = crypto.createHash('sha256').update(buf).digest('hex')
+    if (data.hash && data.hash !== hash) {
+      logger.warn('broadcastVideo: hash mismatch', data.id, data.seq)
+      return
+    }
+    event.sender.send('BROADCAST_DATA', data)
+  } catch (err) {
+    logger.error(`broadcastVideo failed: ${err.message}`)
+  }
+})
+
+// ---------------------------------------------------------------------------
+// IPC：渲染层 <-> P2P
+// ---------------------------------------------------------------------------
+
+ipcMain.handle('p2p:join', async (event, payload) => {
+  const roomId = String((payload && payload.roomId) || '').trim()
+  if (!roomId) return { ok: false, error: 'empty room id' }
+  try {
+    const res = await hub.join(roomId, event.sender)
+    logger.info(`p2p join room=${roomId} subs=${hub.diagnostics(roomId).subscribers}`)
+    return res
+  } catch (err) {
+    logger.error(`p2p join failed room=${roomId}: ${err.message}`)
+    return { ok: false, error: err.message }
+  }
+})
+
+ipcMain.handle('p2p:leave', (event, payload) => {
+  const roomId = String((payload && payload.roomId) || '').trim()
+  if (!roomId) return { ok: false, error: 'empty room id' }
+  return hub.leave(roomId, event.sender)
+})
+
+ipcMain.handle('p2p:publish', async (event, payload) => {
+  const roomId = String((payload && payload.roomId) || '').trim()
+  if (!roomId) return { ok: false, error: 'empty room id' }
+  try {
+    const buf = Buffer.from(payload.data)
+    const peers = await hub.publish(roomId, buf)
+    return { ok: true, peers, bytes: buf.byteLength }
+  } catch (err) {
+    logger.error(`p2p publish failed room=${roomId}: ${err.message}`)
+    return { ok: false, error: err.message }
+  }
+})
+
+ipcMain.handle('p2p:diagnostics', (event, payload) => {
+  const roomId = String((payload && payload.roomId) || '').trim()
+  return { ok: true, diagnostics: hub.diagnostics(roomId) }
+})
+
+// ---------------------------------------------------------------------------
+// 窗口
+// ---------------------------------------------------------------------------
+
+function resolveRendererEntry() {
+  const devServerUrl = process.env.VITE_DEV_SERVER_URL
+  if (devServerUrl) {
+    return { type: 'url', value: devServerUrl }
+  }
+  return { type: 'file', value: path.join(__dirname, '..', '..', 'dist', 'index.html') }
+}
+
+function resolvePreloadPath() {
+  // __dirname = <app>/src/main
+  return path.join(__dirname, '..', 'preload', 'preload.js')
+}
 
 async function createWindow() {
+  const isDev = !app.isPackaged
 
-  // Create the browser window.
   const win = new BrowserWindow({
     width: 1200,
     height: 900,
     webPreferences: {
-      //
-      nodeIntegration: false, //process.env.ELECTRON_NODE_INTEGRATION,
-      contextIsolation: true, //!process.env.ELECTRON_NODE_INTEGRATION,
-      //
-      preload: resolve(__static, 'preload.js'),
-    }
+      nodeIntegration: false,
+      contextIsolation: true,
+      // 保持与 Electron 13 原型一致的非沙箱 preload，才能读到 process.argv
+      sandbox: false,
+      preload: resolvePreloadPath(),
+      additionalArguments: [
+        `--hecate-ws-host=${WS_ADVERTISE_HOST}`,
+        `--hecate-ws-port=${WS_PORT}`,
+        `--hecate-p2p=${P2P_ENABLED ? '1' : '0'}`,
+        // 自动化钩子：脚本化跑端到端验证时用（见 README「自动化验证」）
+        `--hecate-room-id=${process.env.HECATE_ROOM_ID || ''}`,
+        `--hecate-join-room-id=${process.env.HECATE_JOIN_ROOM_ID || ''}`,
+        `--hecate-auto-broadcast=${process.env.HECATE_AUTO_BROADCAST === '1' ? '1' : '0'}`,
+      ],
+    },
   })
 
-  //
-  ipcMain.handle('broadcastVideo', (obj, data) => {
-    
-    if(data.hash!=sha256(data.data).toString()) {
-      logger.warn('bad data', data.id, data.seq)
-      return
-    }
-
-    win.webContents.send('BROADCAST_DATA', data)
-
+  // 渲染层 console 转发到主进程日志，便于无 DevTools 时排查
+  win.webContents.on('console-message', (...args) => {
+    const first = args[0]
+    const info =
+      first && typeof first === 'object' && 'message' in first
+        ? first
+        : { message: args[2], lineNumber: args[3], sourceId: args[4] }
+    logger.info(`[renderer] ${info.message} (${info.sourceId || '?'}:${info.lineNumber || 0})`)
   })
 
-  //
-  addShortKeys('Control+F1', (key) => {
-    win.webContents.openDevTools() // HACK: open dev tools for dev only
-  });
+  win.webContents.on('render-process-gone', (_event, details) => {
+    logger.error(`render process gone: ${details.reason}`)
+  })
 
-  //
-  win.removeMenu();
-  //
-  win.webContents.openDevTools()
-  //
-  if (process.env.WEBPACK_DEV_SERVER_URL) {
-    await win.loadURL(process.env.WEBPACK_DEV_SERVER_URL) // dev mode
+  // 窗口关闭时，把它从所有 P2P 房间的订阅者里摘掉
+  win.webContents.on('destroyed', () => {
+    hub.removeSubscriber(win.webContents)
+  })
+
+  addShortKeys('Control+F1', () => {
+    if (isDev) win.webContents.openDevTools()
+  })
+
+  win.removeMenu()
+
+  const entry = resolveRendererEntry()
+  if (entry.type === 'url') {
+    await win.loadURL(entry.value)
   } else {
-    createProtocol('app')
-    await win.loadURL('app://./index.html') //product mode
+    await win.loadFile(entry.value)
   }
+
+  if (isDev) {
+    win.webContents.openDevTools()
+  }
+
+  return win
 }
 
+app.whenReady().then(async () => {
+  await createWindow()
 
-app.on('ready', async () => {
-  createWindow()
-
-
-})
-
-app.on('activate', () => {
-  if (BrowserWindow.getAllWindows().length === 0) createWindow()
+  app.on('activate', () => {
+    if (BrowserWindow.getAllWindows().length === 0) createWindow()
+  })
 })
 
 app.on('will-quit', () => {
   globalShortcut.unregisterAll()
+  hub.destroy().catch(() => {})
 })
 
 app.on('window-all-closed', () => {
   app.quit()
 })
 
-
-
-
-// Exit cleanly on request from parent process in development mode.
-// const isDevelopment = process.env.NODE_ENV !== 'production'
-// if (isDevelopment) {
-//   if (process.platform === 'win32') {
-//     process.on('message', (data) => {
-//       if (data === 'graceful-exit') {
-//         app.quit()
-//       }
-//     })
-//   } else {
-//     process.on('SIGTERM', () => {
-//       app.quit()
-//     })
-//   }
-// }
+// 诊断用：设置 HECATE_AUTO_QUIT_MS=<毫秒> 后自动退出，便于脚本化冒烟
+if (process.env.HECATE_AUTO_QUIT_MS) {
+  const delay = Number.parseInt(process.env.HECATE_AUTO_QUIT_MS, 10)
+  if (delay > 0) {
+    setTimeout(() => {
+      logger.info(`auto quit after ${delay} ms`)
+      app.quit()
+    }, delay)
+  }
+}

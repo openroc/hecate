@@ -1,45 +1,41 @@
+'use strict'
 
-import { globalShortcut } from 'electron';
+const { globalShortcut } = require('electron')
 
-import { logger } from './log'; 
+const { logger } = require('./log')
 
 /**
- * register global hotkey
- * 
- * @param  {string} key
- * @param  {function} cb
+ * 注册全局快捷键
+ *
+ * @param {string} key
+ * @param {function} cb
  */
 function _addShortKeys(key, cb) {
-    const ret = globalShortcut.register(key, () => { cb(key); })
-    if (!ret) {
-        logger.warn(`key: ${key} -> failed`)
-    } else {
-        logger.debug(`key: ${key} ->`, globalShortcut.isRegistered(key))
-    }
+  const ret = globalShortcut.register(key, () => {
+    cb(key)
+  })
+  if (!ret) {
+    logger.warn(`key: ${key} -> failed`)
+  } else {
+    logger.debug(`key: ${key} ->`, globalShortcut.isRegistered(key))
+  }
 }
-
 
 class _Test {
+  constructor() {
+    this.datalist = []
+  }
 
-    constructor() {
-        this.datalist = []
-    }
+  push(data) {
+    this.datalist.push(data)
+  }
 
-    push(data) {
-        this.datalist.push(data)
-    }
-
-    get() {
-        return this.datalist.pop()
-    }
-
+  get() {
+    return this.datalist.pop()
+  }
 }
 
-
-
-export { 
-    _addShortKeys as addShortKeys,
-    _Test as Test,
- };
-
-
+module.exports = {
+  addShortKeys: _addShortKeys,
+  Test: _Test,
+}
