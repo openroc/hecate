@@ -17,7 +17,7 @@
 //
 
 const { EventEmitter } = require('events')
-const { P2PRoom } = require('../src/main/p2p')
+const { P2PRoom, FRAME_STATE } = require('../src/main/p2p')
 
 /** 一条假的连接：write 会把字节投递给对端 */
 class FakeConn extends EventEmitter {
@@ -27,6 +27,8 @@ class FakeConn extends EventEmitter {
     this.peer = null
     this.destroyed = false
     this.written = 0
+    /** 要丢掉的帧类型（用来模拟「旧版本 peer 不支持某个帧」） */
+    this.dropTypes = new Set()
   }
 
   link(other) {
@@ -40,6 +42,7 @@ class FakeConn extends EventEmitter {
     // 异步投递，模拟真实网络
     setImmediate(() => {
       if (this.destroyed || !this.peer || this.peer.destroyed) return
+      if (this.dropTypes.has(buf[0])) return // 模拟「这类帧被丢弃」
       this.peer.emit('data', Buffer.from(buf))
     })
     return true
@@ -67,13 +70,13 @@ function check(name, ok, detail) {
 }
 
 /** 建一个不连 DHT 的房间（只测协议与转发逻辑） */
-function makeRoom(roomId, label, role) {
-  const room = new P2PRoom(roomId, {
+function makeRoom(roomId, label, role, extra) {
+  const room = new P2PRoom(roomId, Object.assign({
     bootstrap: [],
     dhtPort: 0,
     firewalled: false,
     role,
-  })
+  }, extra || {}))
   room.label = label
   return room
 }
@@ -202,6 +205,93 @@ async function main() {
   check('连接数被限制在 7', hub.conns.size === 7, `conns=${hub.conns.size}`)
   check('多余的连接被主动断开', peers.filter((c) => c.destroyed).length >= 3,
     `destroyed=${peers.filter((c) => c.destroyed).length}`)
+
+  console.log('\n-- 9. keep alive：保活应答 + 包序号同步 --')
+  // 9.1 双方互发 PING / PONG
+  const ka = makeRoom('ka#k1', 'ka', 'peer', { keepaliveIntervalMs: 60, peerTimeoutMs: 600 })
+  const kb = makeRoom('ka#k1', 'kb', 'peer', { keepaliveIntervalMs: 60, peerTimeoutMs: 600 })
+  const [kaConn] = connect(ka, kb, 'ka', 'kb')
+  await sleep(400)
+  check('ka 发出了保活请求', ka.stats.pingOut >= 1, `pingOut=${ka.stats.pingOut}`)
+  check('kb 收到了保活请求', kb.stats.pingIn >= 1, `pingIn=${kb.stats.pingIn}`)
+  check('kb 回了保活应答', kb.stats.pongOut >= 1, `pongOut=${kb.stats.pongOut}`)
+  check('ka 收到了保活应答', ka.stats.pongIn >= 1, `pongIn=${ka.stats.pongIn}`)
+  check('ka 记录了对端支持保活', ka.peers.get(kaConn).pongSeen === true)
+  check('kb 也把 ka 记成支持保活的对端', kb.peers.get(kb.conns.values().next().value).pongSeen === true)
+
+  // 9.2 STATE 被整段丢弃时，包序号/角色/hop 仍然通过保活同步过来
+  const kc = makeRoom('kc#k1', 'kc', 'pub', { keepaliveIntervalMs: 60, peerTimeoutMs: 600 })
+  const kd = makeRoom('kc#k1', 'kd', 'peer', { keepaliveIntervalMs: 60, peerTimeoutMs: 600 })
+  kc.selfSeq = 42 // 假装主播已经发到 42 号包
+  const cc = new FakeConn('kc')
+  const cd = new FakeConn('kd')
+  cc.link(cd)
+  cc.dropTypes.add(FRAME_STATE) // 双向丢弃 STATE：模拟「只有保活能带状态」
+  cd.dropTypes.add(FRAME_STATE)
+  kc._attach(cc, { id: Buffer.from('11'.repeat(8), 'hex') })
+  kd._attach(cd, { id: Buffer.from('22'.repeat(8), 'hex') })
+  await sleep(400)
+  const kdPeer = kd.peers.get(cd)
+  check('STATE 全被丢弃时，保活仍把包序号同步过来', !!kdPeer && kdPeer.seq === 42,
+    `seq=${kdPeer ? kdPeer.seq : 'none'}`)
+  check('保活同时同步了角色（pub）', !!kdPeer && kdPeer.role === 'pub',
+    `role=${kdPeer ? kdPeer.role : 'none'}`)
+  check('保活同时同步了 hop（主播=0）', !!kdPeer && kdPeer.hop === 0,
+    `hop=${kdPeer ? kdPeer.hop : 'none'}`)
+  check('靠保活同步来的状态完成了上游选举', kd.parent === cd,
+    `parent=${kd.parent ? kd.parent.name : 'null'}`)
+  check('选举出的 hop 是上游 hop + 1', kd.hop === 1, `hop=${kd.hop}`)
+
+  // 9.3 不回保活的（旧版本）peer 不会被超时回收
+  const ke = makeRoom('ke#k1', 'ke', 'peer', { keepaliveIntervalMs: 50, peerTimeoutMs: 200 })
+  const silent = new FakeConn('silent')
+  ke._attach(silent, { id: Buffer.from('33'.repeat(8), 'hex') })
+  await sleep(700)
+  check('不回保活的（旧版本）peer 不会被超时回收', !silent.destroyed, `destroyed=${silent.destroyed}`)
+  check('没有误记超时回收', ke.stats.peerTimeouts === 0, `peerTimeouts=${ke.stats.peerTimeouts}`)
+
+  // 9.4 回应过保活、随后失联的连接会被超时回收
+  const kf = makeRoom('kf#k1', 'kf', 'peer', { keepaliveIntervalMs: 50, peerTimeoutMs: 200 })
+  const dead = new FakeConn('dead')
+  kf._attach(dead, { id: Buffer.from('44'.repeat(8), 'hex') })
+  const deadPeer = kf.peers.get(dead)
+  deadPeer.pongSeen = true // 模拟「之前回应过保活」
+  deadPeer.pingAt = Date.now() - 5000
+  deadPeer.at = Date.now() - 5000
+  await sleep(400)
+  check('回应过保活但随后失联的连接被回收', dead.destroyed === true, `destroyed=${dead.destroyed}`)
+  check('超时回收被记账', kf.stats.peerTimeouts === 1, `peerTimeouts=${kf.stats.peerTimeouts}`)
+
+  // 9.5 包序号同步的用途：下游卡住不动时，上游按它报上来的序号主动补齐
+  const km = makeRoom('km#k1', 'km', 'pub', { keepaliveIntervalMs: 60, peerTimeoutMs: 600 })
+  const kn = makeRoom('km#k1', 'kn', 'peer', { keepaliveIntervalMs: 60, peerTimeoutMs: 600 })
+  km.publishMedia(Buffer.from('m1'))
+  km.publishMedia(Buffer.from('m2'))
+  km.publishMedia(Buffer.from('m3'))
+  connect(km, kn, 'km', 'kn')
+  kn.selfSeq = 1 // 假装只收到 1 号包（2、3 没收到）
+  kn.cache.clear()
+  await sleep(700)
+  check('上游按对端同步来的包序号主动补齐', km.stats.proactiveFill >= 2, `proactiveFill=${km.stats.proactiveFill}`)
+  check('补的正是缺的那两片（2、3）', kn.fillSeqs.has(2) && kn.fillSeqs.has(3),
+    `fillSeqs=${[...kn.fillSeqs].join(',')}`)
+  check('下游靠主动补齐追上了连续序号', kn.selfSeq === 3, `selfSeq=${kn.selfSeq}`)
+  check('下游确实收到了补发帧', kn.stats.fillRecv >= 2, `fillRecv=${kn.stats.fillRecv}`)
+
+  // 9.6 下游报的是 bootstrap 水位线（seqKind=1）时，不拿它算补发区间
+  const km2 = makeRoom('km2#k1', 'km2', 'pub', { keepaliveIntervalMs: 60, peerTimeoutMs: 600 })
+  const kn2 = makeRoom('km2#k1', 'kn2', 'peer', { keepaliveIntervalMs: 60, peerTimeoutMs: 600 })
+  km2.publishMedia(Buffer.from('m1'))
+  km2.publishMedia(Buffer.from('m2'))
+  km2.publishMedia(Buffer.from('m3'))
+  connect(km2, kn2, 'km2', 'kn2')
+  kn2.selfSeq = 1 // 序号停在 1
+  kn2.seqHasHoles = true // 但这个序号来自 bootstrap 水位线，其下有洞
+  await sleep(700)
+  check('bootstrap 水位线不会被当成「卡住的连续序号」', km2.stats.proactiveFill === 0,
+    `proactiveFill=${km2.stats.proactiveFill}`)
+  check('bootstrap 水位线的下游不会收到补发帧', kn2.fillSeqs.size === 0,
+    `fillSeqs=${[...kn2.fillSeqs].join(',')}`)
 
   console.log('\n== 结果 ==')
   if (failures === 0) {

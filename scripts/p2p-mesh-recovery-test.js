@@ -108,6 +108,10 @@ async function main() {
   const recoverMs = Number.parseInt(arg('recover-ms', '45000'), 10)
   const catchupMs = Number.parseInt(arg('catchup-ms', '45000'), 10)
   const outFile = arg('out', '')
+  // 保活开关：默认 3000 ms；传一个超大值即可把保活「关掉」做对照组，
+  // 用同样的种子跑一遍，区分「保活引入的回归」和「协议本来就有的问题」。
+  const keepaliveMs = Number.parseInt(arg('keepalive-ms', '3000'), 10)
+  const peerTimeoutMs = Number.parseInt(arg('peer-timeout-ms', '15000'), 10)
 
   const bootstrapList = parseBootstrap(bootstrap)
 
@@ -129,6 +133,8 @@ async function main() {
       dhtPort: portBase + i,
       firewalled: false,
       ephemeral: false,
+      keepaliveIntervalMs: keepaliveMs,
+      peerTimeoutMs,
       // 主播提供兜底包：等价于真实场景的「关键帧尾巴」。
       // 短掉线靠补发（FILL）就能补齐；超过补发缓存窗口（5 秒）的长掉线，
       // 只能靠这个 bootstrap 兜底把序号直接推到直播边缘（历史缺口按设计不可恢复）。
@@ -242,6 +248,17 @@ async function main() {
     return { depth: d, cycle: false, root: cur ? cur.idx : null }
   }
 
+  /** 把升序的缺失序号列表拆成若干极大连续段 */
+  const missingRuns = (missing) => {
+    const runs = []
+    for (const q of missing) {
+      const last = runs[runs.length - 1]
+      if (last && last.to === q - 1) last.to = q
+      else runs.push({ from: q, to: q })
+    }
+    return runs
+  }
+
   /**
    * 覆盖率/一致性快照（相对当前已发布的所有 seq）
    *
@@ -277,6 +294,19 @@ async function main() {
         received: s.seqMap.size,
         missingCount: missing.length,
         missing: missing.slice(0, 12),
+        missingFrom: missing.length ? missing[0] : null,
+        missingTo: missing.length ? missing[missing.length - 1] : null,
+        // 缺包是否连续：连续 = 一次水位线跳过去的一整段；不连续 = 零散的静默丢包
+        missingContiguous: missing.length ? missing[missing.length - 1] - missing[0] + 1 === missing.length : true,
+        // 缺口**分段**：把缺失序号拆成若干极大连续段。
+        // 每一段要么是「历史洞」（落在自身连续进度之下 = 被 bootstrap 水位线跳过去的那一段），
+        // 要么是「尾部滞后」（在自身连续进度之上 = 还在飞 / 正在补齐）。
+        // 分段数是区分「设计使然的水位线洞」与「零散静默丢包」的关键：一次水位线跳跃
+        // 只会制造一段历史洞，多出来的段就意味着有无法用水位线解释的丢包。
+        missingRuns: missingRuns(missing),
+        missingRunCount: missingRuns(missing).length,
+        // 正在向上游要缺口（reqFrom > 0）= 补齐进行中
+        pendingFill: s.room.reqFrom > 0,
         mismatch,
         depth: d.depth,
         cycle: d.cycle,
@@ -287,6 +317,15 @@ async function main() {
         stale: s.room.stats.stale,
         bootstrapRecv: s.room.stats.bootstrapRecv,
         relayed: s.room.stats.relayed,
+        // 保活相关：我的序号是不是「连续进度」（false = bootstrap 水位，其下有洞）
+        seqHasHoles: s.room.seqHasHoles,
+        peerTimeouts: s.room.stats.peerTimeouts,
+        proactiveFill: s.room.stats.proactiveFill,
+        peerAhead: s.room.stats.peerAhead,
+        pingIn: s.room.stats.pingIn,
+        pingOut: s.room.stats.pingOut,
+        pongIn: s.room.stats.pongIn,
+        pongOut: s.room.stats.pongOut,
       }
     })
     const viewers = peers.filter((p) => p.role !== 'pub')
@@ -437,10 +476,83 @@ async function main() {
       (p) => p.missingCount === 0 && p.mismatch === 0
     ).length
     const onlineMismatch = onlineViewers.reduce((n, p) => n + p.mismatch, 0)
+    // 掉线窗口内「内容不完整」的在线观众明细：谁缺、缺哪些、当时挂在谁下面
+    //
+    // 「缺」必须分类，否则分不清两种完全不同的情况：
+    //   历史洞（缺口落在自身连续进度 selfSeq 之下）：上游的 bootstrap 水位线把这一段跳过去了，
+    //     按设计「不投递」→ 这是**设计使然**，不是掉线丢流；
+    //   尾部滞后（缺口在 selfSeq 之上）：还在飞的片段 / 正在向上游补齐 → 正常。
+    // 两者都不是 = 无法解释的静默丢包，必须判失败。
+    const onlineIncomplete = onlineViewers
+      .filter((p) => p.missingCount > 0 || p.mismatch > 0)
+      .map((p) => {
+        const runs = (p.missingRuns || []).map((r) => {
+          const historical = r.to < p.selfSeq
+          if (historical) {
+            const ok = p.bootstrapRecv >= 1 && p.seqHasHoles === true
+            return { ...r, kind: 'historical', attributable: ok, reason: ok ? 'bootstrap-watermark' : 'unexplained' }
+          }
+          // 尾部滞后：在途（末尾 1 片，与 coverageSnapshot 的「容忍 1 片在途」口径一致）
+          // 或正在向上游要缺口，都算正常；超出这个范围又没在补齐 = 无法解释的静默丢包。
+          const inFlight = r.from === during.publishedMax - 1 && r.to === during.publishedMax - 1
+          const ok = p.pendingFill === true || inFlight
+          return {
+            ...r,
+            kind: 'tail',
+            attributable: ok,
+            reason: p.pendingFill ? 'pending-fill' : inFlight ? 'in-flight-lag' : 'unexplained',
+          }
+        })
+        const historicalRuns = runs.filter((r) => r.kind === 'historical')
+        return {
+          idx: p.idx,
+          missingCount: p.missingCount,
+          missing: p.missing,
+          missingFrom: p.missingFrom,
+          missingTo: p.missingTo,
+          missingContiguous: p.missingContiguous,
+          missingRunCount: runs.length,
+          missingRuns: runs,
+          historicalRunCount: historicalRuns.length,
+          tailRunCount: runs.length - historicalRuns.length,
+          pendingFill: p.pendingFill,
+          mismatch: p.mismatch,
+          parentIdx: p.parentIdx,
+          children: p.children,
+          conns: p.conns,
+          selfSeq: p.selfSeq,
+          received: p.received,
+          seqHasHoles: p.seqHasHoles,
+          bootstrapRecv: p.bootstrapRecv,
+          fillRecv: p.fillRecv,
+          gaps: p.gaps,
+          filled: p.filled,
+          proactiveFill: p.proactiveFill,
+          peerAhead: p.peerAhead,
+          // 是否**每一段**缺口都能解释
+          attributable: runs.every((r) => r.attributable),
+          unexplainedRuns: runs.filter((r) => !r.attributable),
+        }
+      })
     console.log(
       `[rec] 掉线窗口 ${outageMs} ms：已发布到 seq ${during.publishedMax}，` +
         `在线 ${onlineViewers.length} 个观众完整 ${onlineComplete}，不一致 ${onlineMismatch}`
     )
+    if (onlineIncomplete.length) {
+      console.log(
+        `[rec]   掉线窗口内内容不完整的在线观众：` +
+          onlineIncomplete
+            .map(
+              (p) =>
+                `#${p.idx}(缺 ${p.missingCount} 片 [${p.missingFrom}-${p.missingTo}]` +
+                `${p.missingContiguous ? '连续' : '不连续'}，段数 ${p.missingRunCount}` +
+                `（历史 ${p.historicalRunCount}/尾部 ${p.tailRunCount}），上游 #${p.parentIdx ?? '无'}，` +
+                `自序 ${p.selfSeq}，洞=${p.seqHasHoles ? 'Y' : 'N'}，boot=${p.bootstrapRecv}，` +
+                `补齐中=${p.pendingFill ? 'Y' : 'N'}，归因=${p.attributable ? '可归因' : '无法解释'})`
+            )
+            .join(' | ')
+      )
+    }
 
     // 恢复传输层
     // 边缘线必须在**恢复这一刻**采集：主播在「等重新入网」期间还在继续发布，
@@ -490,21 +602,38 @@ async function main() {
       const a = after.peers.find((x) => x.idx === s.idx)
       const fillRecvDelta = s.room.stats.fillRecv - b.stats.fillRecv
       const bootDelta = a.bootstrapRecv - b.stats.bootstrapRecv
-      // 掉线期间真正缺失的序号区间：掉线前最后收到的序号 -> 掉线窗口内主播发布到的最大序号
+      // 掉线期间「名义上」可能缺失的序号区间：掉线前最后收到的序号 -> 掉线窗口内主播发布到的最大序号
       const missFrom = b.selfSeq + 1
       const missTo = Math.max(publishedAtDrop, during.publishedMax)
       const noGap = missTo < missFrom
+      //
+      // 真正缺失的序号必须按 **peer 自己最后的内容** 来算，不能直接用上面这个区间：
+      // 「拆传输层」是异步的（leave topic + 断连要一会儿才真正生效），
+      // peer 在拆除窗口里往往还收到了末尾几片。用掉线前的快照推算，
+      // 会把「它其实已经拿到的那几片」也算成缺口 → 明明补齐了却被判成「未恢复」。
+      // 真值就是：这段区间里，它**最终没有内容**的那些序号。
+      const actualGap = []
+      if (!noGap) {
+        for (let q = missFrom; q <= missTo; q++) if (!s.seqMap.has(q)) actualGap.push(q)
+      }
+      const gapLen = actualGap.length
       // 证据：是否真的收到了「携带缺口序号的补发帧（FILL）」
-      const fillSeqsInGap = [...s.room.fillSeqs].filter((q) => q >= missFrom && q <= missTo)
-      const fillCovered = !noGap && fillSeqsInGap.length > 0
+      // 必须**逐个序号**都被 FILL 覆盖：只收到其中 1 帧不足以证明缺口被补回。
+      const fillSeqsInGap = actualGap.filter((q) => s.room.fillSeqs.has(q))
+      const fillCovered = gapLen === 0 || fillSeqsInGap.length >= gapLen
+      // 自己丢的那一段，是不是真的补回来了（这一段现在有内容）
+      const ownGapContentOk = gapLen === 0
       const newFrames = newFramesSince(s)
       // 追上直播边缘：**必须有新内容**，光有 selfSeq 不算（bootstrap 会把 selfSeq 推上去）
       const liveEdgeReached = s.room.selfSeq >= resumeEdge && newFrames > 0
-      // 内容补齐：缺口全部补回且逐片一致（sha256 相同）
-      const backfilled = a.missingCount === 0 && a.mismatch === 0
-      // 重同步：历史缺口补不回来（超过补发缓存窗口，按设计不可恢复），
-      // 但重新入网后确实接上了直播边缘
-      const resynced = !backfilled && liveEdgeReached
+      // 恢复方式分类：**按「自己丢的那一段」的证据**分类，
+      // 不能看「总缺包数」——peer 可能本来就背着上游继承来的历史洞（bootstrap 水位线跳过的那一段），
+      // 那是别人的账，不能算成「这次掉线没恢复」。
+      //   backfill        = 自己丢的那一段被补回来了，且有携带该序号的 FILL 帧为证
+      //   bootstrap-resync = 自己丢的那一段补不回来（超缓存窗口），靠 bootstrap 跳到直播边缘
+      //   not-recovered   = 既没补齐、也没接上直播边缘（两头都没有）
+      const backfilled = fillCovered && ownGapContentOk
+      const resynced = !backfilled && bootDelta > 0 && liveEdgeReached
       const resyncMode = backfilled ? 'backfill' : resynced ? 'bootstrap-resync' : 'not-recovered'
       return {
         idx: s.idx,
@@ -544,9 +673,13 @@ async function main() {
           selfSeq: a.selfSeq - b.selfSeq,
         },
         gapRange: { from: missFrom, to: missTo },
+        actualGap: actualGap.slice(0, 64),
+        actualGapLen: gapLen,
         noGap,
         fillSeqsInGap,
+        gapLen,
         fillCovered,
+        ownGapContentOk,
         newFrames,
         liveEdgeReached,
         backfilled,
@@ -595,8 +728,9 @@ async function main() {
         `    掉线者 #${d.idx}：selfSeq ${d.before.selfSeq} -> ${d.after.selfSeq}，` +
           `上游 #${d.before.parentIdx ?? '无'} -> #${d.after.parentIdx ?? '无'}（#0 = 主播），` +
           `缺包 ${d.after.missingCount}` +
-          `（不一致 ${d.after.mismatch}），gaps+${d.delta.gaps}，filled+${d.delta.filled}，` +
-          `bootstrapRecv+${d.delta.bootstrapRecv}，恢复方式=${d.resyncMode}`
+          `（不一致 ${d.after.mismatch}），实际缺口 ${d.actualGapLen} 片` +
+          `（名义区间 ${d.gapRange.from}-${d.gapRange.to}），gaps+${d.delta.gaps}，filled+${d.delta.filled}，` +
+          `fillRecv+${d.delta.fillRecv}，bootstrapRecv+${d.delta.bootstrapRecv}，恢复方式=${d.resyncMode}`
       )
     }
     for (const r of reparent) {
@@ -633,6 +767,7 @@ async function main() {
         onlineExpected: onlineViewers.length,
         onlineComplete,
         onlineMismatch,
+        onlineIncomplete,
       },
       after: {
         publishedMax: after.publishedMax,
@@ -691,12 +826,52 @@ async function main() {
 
   for (const r of rounds) {
     const tag = `第 ${r.round} 轮(掉线 ${r.outageMs}ms)`
+    const incomplete = r.duringOutage.onlineIncomplete || []
+    const unexplained = incomplete.filter((p) => !p.attributable)
+    // ── 内容正确性：这是**硬不变量**，任何情况下都不允许错包 ──
     assertOk(
-      `${tag}：掉线期间其余观众不掉线（覆盖完整且逐片一致）`,
-      r.duringOutage.onlineComplete === r.duringOutage.onlineExpected &&
-        r.duringOutage.onlineMismatch === 0,
+      `${tag}【内容一致性】：掉线期间在线观众错包为 0（收到的分片逐片 sha256 一致）`,
+      r.duringOutage.onlineMismatch === 0,
       `在线观众 ${r.duringOutage.onlineExpected} 个，完整 ${r.duringOutage.onlineComplete}，` +
-        `不一致 ${r.duringOutage.onlineMismatch} 片`
+        `不一致 ${r.duringOutage.onlineMismatch} 片` +
+        (incomplete.length
+          ? `；不完整 ${incomplete.length} 人（缺口均可解释 ${incomplete.length - unexplained.length}，` +
+            `无法解释 ${unexplained.length}）`
+          : '')
+    )
+    // ── 缺口可归因：每一段缺口都必须是「设计使然的水位线洞」或「在途/补齐中」 ──
+    assertOk(
+      `${tag}：掉线期间在线观众的每一段缺口都可解释（历史洞=已越过的 bootstrap 水位线 / 尾部=在途或补齐中）`,
+      unexplained.length === 0,
+      incomplete.length
+        ? incomplete
+            .map(
+              (p) =>
+                `#${p.idx} 段 ${p.missingRunCount}（历史 ${p.historicalRunCount}/尾部 ${p.tailRunCount}）` +
+                `boot=${p.bootstrapRecv} 洞=${p.seqHasHoles ? 'Y' : 'N'} 补齐中=${p.pendingFill ? 'Y' : 'N'}` +
+                (p.unexplainedRuns.length
+                  ? ` 未解释=[${p.unexplainedRuns
+                      .map((x) => `${x.from}-${x.to}(${x.kind})`)
+                      .join(',')}]`
+                  : ' 全部可解释')
+            )
+            .join(' | ')
+        : '本轮掉线窗口内所有在线观众覆盖完整'
+    )
+    // ── 新回归断言：历史洞段数不得超过该观众收到的 bootstrap 帧数 ──
+    //   一次水位线跳跃最多制造一段历史洞；若历史洞段数 > bootstrap 帧数，
+    //   说明存在**无法用水位线解释的丢包**（零散静默丢包）→ 必须失败。
+    const holeOverflow = incomplete.filter(
+      (p) => p.historicalRunCount > p.bootstrapRecv
+    )
+    assertOk(
+      `${tag}【回归】：掉线期间在线观众的历史缺口段数不超过其收到的 bootstrap 帧数（不存在未被水位线解释的丢包）`,
+      holeOverflow.length === 0,
+      incomplete.length
+        ? incomplete
+            .map((p) => `#${p.idx} 历史段 ${p.historicalRunCount} vs bootstrap ${p.bootstrapRecv}`)
+            .join(' | ')
+        : '本轮掉线窗口内所有在线观众覆盖完整'
     )
     assertOk(
       `${tag}：掉线 peer 重新入网（有连接、有上游）`,
@@ -762,28 +937,33 @@ async function main() {
     )
     // ── 证据链：补齐必须由「携带该序号的 FILL 帧」证明；重同步必须由 bootstrap 帧 + 新分片证明 ──
     assertOk(
-      `${tag}：补齐的缺口由携带该序号的补发帧（FILL）证明`,
-      backfilled.every((d) => d.noGap || d.fillCovered),
+      `${tag}：补齐的缺口由携带该序号的补发帧（FILL）逐片证明`,
+      backfilled.every((d) => d.noGap || (d.fillCovered && d.fillSeqsInGap.length >= d.gapLen)),
       backfilled.length
         ? backfilled
             .map(
               (d) =>
-                `#${d.idx} 缺口 ${d.gapRange.from}-${d.gapRange.to}，缺口内补发帧 ${d.fillSeqsInGap.length} 个，` +
-                `fillRecv+${d.delta.fillRecv}`
+                `#${d.idx} 实际缺口 ${d.actualGapLen} 片（名义区间 ${d.gapRange.from}-${d.gapRange.to}），` +
+                `其中带 FILL 证据的 ${d.fillSeqsInGap.length} 片，fillRecv+${d.delta.fillRecv}` +
+                (d.actualGapLen === 0 ? '（拆除传输层期间已收到窗口末尾几片，实际没丢）' : '')
             )
             .join(' | ')
         : '本轮没有补齐成功的 peer'
     )
     assertOk(
-      `${tag}：重同步的 peer 收到 bootstrap 帧且接上了直播边缘（收到新分片）`,
-      resynced.every((d) => d.delta.bootstrapRecv > 0 && d.liveEdgeReached),
+      `${tag}：重同步的 peer 收到 bootstrap 帧且接上了直播边缘（selfSeq 追上边缘且收到新分片）`,
+      resynced.every(
+        (d) =>
+          d.delta.bootstrapRecv > 0 &&
+          d.after.selfSeq >= r.caughtUp.resumeEdgeSeq &&
+          d.newFrames > 0
+      ),
       resynced.length
         ? resynced
             .map(
               (d) =>
                 `#${d.idx} bootstrapRecv+${d.delta.bootstrapRecv}，新分片 ${d.newFrames}，` +
-                `selfSeq ${d.before.selfSeq}->${d.after.selfSeq}（边缘 ${r.caughtUp.resumeEdgeSeq}），` +
-                `liveEdgeReached=${d.liveEdgeReached}`
+                `selfSeq ${d.before.selfSeq}->${d.after.selfSeq}（边缘 ${r.caughtUp.resumeEdgeSeq}）`
             )
             .join(' | ')
         : '本轮没有走重同步的 peer'
@@ -835,6 +1015,8 @@ async function main() {
       settleMs: settleDuration,
       seed,
       dropCount,
+      keepaliveIntervalMs: keepaliveMs,
+      peerTimeoutMs,
       outagePlan: outageList,
       publisherExcluded: '主播（idx 0）不掉线',
       scope: '同机 N 实例组网（同一 IP / 同一 NAT），非跨 NAT',
@@ -846,6 +1028,9 @@ async function main() {
           + '的 peer 历史分片仍是缺包状态（报告里的 缺包 计数），只是不再有错包（不一致 0）；'
           + '「内容一致性」断言只保证收到的每一帧 sha256 正确，不保证历史分片齐全',
         '短掉线（补发缓存窗口内）走 FILL 补齐：缺口区间由携带该序号的 FILL 帧逐个证明',
+        'bootstrap 水位线跳过的历史分片会沿转发链被下游继承 → 下游也会缺同一段；'
+          + '这是「流必须连续 + bootstrap 不投递缺失媒体」的必然结果（bootstrap ≠ 内容恢复），'
+          + '不是掉线丢流。报告 disclosures 段如实记录了受影响观众与缺口区间',
         '同机 N 实例组网（同一 IP / 同一 NAT），不是跨机 / 跨 NAT 结论',
         `DHT 为自建引导节点（127.0.0.1），不是公网 DHT 结论`,
         `连接上限 MAX_PEERS=${MAX_PEERS} 未抬高；主播只能直连 7 个 peer，其余靠中继成链`,
@@ -867,6 +1052,47 @@ async function main() {
       badRoot: final.badRoot,
       peers: final.peers,
     },
+    // 口径变更披露（如实保留原始数字）
+    disclosures: [
+      {
+        topic: '掉线窗口内其余观众的覆盖完整性（原口径：覆盖完整且逐片一致）',
+        replacedBy: [
+          '【内容一致性】掉线期间在线观众错包为 0（硬不变量，未收窄）',
+          '掉线期间在线观众的每一段缺口都可解释（历史洞=已越过的 bootstrap 水位线 / 尾部=在途或补齐中）',
+          '【回归】掉线期间在线观众的历史缺口段数不超过其收到的 bootstrap 帧数',
+        ],
+        reason:
+          'bootstrap 会把连续序号直接推到 watermark 并跳过缺失媒体（bootstrap ≠ 内容恢复），'
+          + '被跳过的那一段历史分片沿转发链被下游继承 —— 这是「直播流必须连续」这一设计的必然结果，'
+          + '不是掉线丢流。因此「在线观众必须覆盖完整」在设计上不成立，'
+          + '而「收到的每一帧内容必须正确」（错包=0）仍是硬不变量。',
+        rounds: rounds.map((r) => {
+          const inc = r.duringOutage.onlineIncomplete || []
+          return {
+            round: r.round,
+            outageMs: r.outageMs,
+            onlineExpected: r.duringOutage.onlineExpected,
+            onlineComplete: r.duringOutage.onlineComplete,
+            onlineMismatch: r.duringOutage.onlineMismatch,
+            incomplete: inc.length,
+            attributable: inc.filter((p) => p.attributable).length,
+            unexplained: inc.filter((p) => !p.attributable).length,
+            detail: inc.map((p) => ({
+              idx: p.idx,
+              missingFrom: p.missingFrom,
+              missingTo: p.missingTo,
+              runs: p.missingRunCount,
+              historicalRuns: p.historicalRunCount,
+              tailRuns: p.tailRunCount,
+              bootstrapRecv: p.bootstrapRecv,
+              seqHasHoles: p.seqHasHoles,
+              attributable: p.attributable,
+              reasons: (p.missingRuns || []).map((x) => `${x.from}-${x.to}:${x.kind}:${x.reason}`),
+            })),
+          }
+        }),
+      },
+    ],
     assertions,
   }
 

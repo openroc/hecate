@@ -15,6 +15,20 @@
 //   0x02 FRAME_REQ    seq = 想要的起始序号，payload = count(u32BE) | wantInit(u8)
 //   0x03 FRAME_STATE  seq = 我已连续收到的最大序号，
 //                     payload = peerId(8) | parentId(8) | role(1) | hop(2, u16BE)
+//   0x04 FRAME_PING   seq = 我已连续收到的最大序号（**包序号在这里同步**），
+//                     payload = nonce(8) | peerId(8) | parentId(8) | hop(2) | role(1) | seqKind(1)
+//   0x05 FRAME_PONG   同 PING 的载荷（nonce 原样回带），是对 PING 的应答
+//
+// ── keep alive（保活 + 应答 + 状态同步）─────────────────────
+// 每条连接周期性互发 PING，对端立刻回 PONG；一次往返同时完成三件事：
+//   1. **保活**：确认连接还活着（顺便量 RTT）；
+//   2. **同步包序号**：帧头 seq 就是「我已连续收到的最大包序号」，
+//      所以即使直播处于空闲期（没有新分片、STATE 不会广播），
+//      对端的包序号也保持新鲜（用于判断「谁比我新 / 谁还缺这个包」）；
+//   3. **同步拓扑状态**：hop / role / parentId 随保活一起刷新，
+//      上游选举不必等下一次 STATE。
+// 「旧版本 peer 不回 PING」是允许的：只有**回应过 PING**（说明它支持这套协议）
+// 的连接才会被超时回收，旧 peer 交给传输层处理，不会被误杀。
 //
 // 包序号是**房间级全局有序**的：只有主播分配序号，转发链上原样传递，
 // 所以任意两个 peer 都能比较序号、判断连续性、判断是否过期。
@@ -41,6 +55,10 @@ const HyperDHT = require('hyperdht')
 const FRAME_MEDIA = 0x01
 const FRAME_REQ = 0x02
 const FRAME_STATE = 0x03
+/** 保活请求：我还活着，并顺带把我的包序号 / 拓扑状态同步给对方 */
+const FRAME_PING = 0x04
+/** 保活应答：对 PING 的即时回应（nonce 原样回带） */
+const FRAME_PONG = 0x05
 
 /** 帧头长度：type(1) + flags(1) + seq(8) + len(4) */
 const FRAME_HEADER = 14
@@ -61,6 +79,12 @@ const CACHE_MAX_AGE_MS = 5000
 const REQ_DEBOUNCE_MS = 300
 /** 缺口多久补不上就放弃并向主播要 bootstrap */
 const GAP_TIMEOUT_MS = 4000
+/** 保活间隔：每条连接多久互发一次 PING */
+const KEEPALIVE_INTERVAL_MS = 3000
+/** 保活超时：回应过保活的对端，超过这么久没动静就断开回收 */
+const PEER_TIMEOUT_MS = 15000
+/** 保活载荷长度：nonce(8) | peerId(8) | parentId(8) | hop(2) | role(1) | seqKind(1) */
+const KEEPALIVE_PAYLOAD_LEN = 28
 
 /**
  * 「到主播的跳数」未知。
@@ -158,6 +182,8 @@ class P2PRoom extends EventEmitter {
    * @param {import('hyperdht')} [opts.dht] 复用外部已建好的 DHT 实例
    * @param {() => {bytes:Buffer|null, watermark:number}} [opts.getBootstrap]
    *        主播侧提供「init 段 + 关键帧尾巴」的回调（中继没有这个能力，会把请求往上游转）
+   * @param {number} [opts.keepaliveIntervalMs] 保活间隔（默认 3000）
+   * @param {number} [opts.peerTimeoutMs] 保活超时（默认 15000）
    */
   constructor(roomId, opts = {}) {
     super()
@@ -174,6 +200,8 @@ class P2PRoom extends EventEmitter {
     this.ephemeral = opts.ephemeral === undefined ? false : !!opts.ephemeral
     this.host = opts.host || ''
     this.getBootstrap = opts.getBootstrap || null
+    this.keepaliveIntervalMs = opts.keepaliveIntervalMs || KEEPALIVE_INTERVAL_MS
+    this.peerTimeoutMs = opts.peerTimeoutMs || PEER_TIMEOUT_MS
     this.swarm = null
     this.dht = opts.dht || null
     this.ownsDht = !opts.dht
@@ -189,6 +217,12 @@ class P2PRoom extends EventEmitter {
     this.children = new Set() // 下游连接
     /** 已连续收到的最大序号（0 = 只有 init 或什么都没有） */
     this.selfSeq = 0
+    /**
+     * selfSeq 是不是「连续收到的最大序号」。
+     * false = 这个序号来自 bootstrap 的水位线，**它以下可能有洞**（内容没补回来）；
+     * 保活里会把这个性质一起同步过去，免得对方把水位线误当成「对方啥都齐了」。
+     */
+    this.seqHasHoles = false
     /** 见过的最大序号 */
     this.recvHigh = 0
     /** 主播侧的下一个序号 */
@@ -211,6 +245,8 @@ class P2PRoom extends EventEmitter {
     this.pendingBootstrap = new Set()
     /** 定期在 DHT 里补 peer 的定时器 */
     this.discoveryTimer = null
+    /** 保活定时器（定时互发 PING） */
+    this.keepaliveTimer = null
     this.stats = {
       bytesIn: 0,
       bytesOut: 0,
@@ -226,10 +262,28 @@ class P2PRoom extends EventEmitter {
       fillRecv: 0,
       bootstrapSent: 0,
       bootstrapRecv: 0,
+      /** 发出 / 收到的保活请求数 */
+      pingOut: 0,
+      pingIn: 0,
+      /** 发出 / 收到的保活应答数 */
+      pongOut: 0,
+      pongIn: 0,
+      /** 保活超时被回收的连接数 */
+      peerTimeouts: 0,
+      /** 最近一次保活往返时延（ms） */
+      rttMs: 0,
+      /** 主动补齐（按对端同步来的包序号）推出去的片数 */
+      proactiveFill: 0,
+      /** 保活里发现「对端的包序号比我新」的次数（记账用） */
+      peerAhead: 0,
     }
     this._closed = false
     /** 传输层是否处于「掉线」状态（房间状态保留，只是网络断开） */
     this._suspended = false
+    // 保活定时器在构造时就起（unref，不挡进程退出）：
+    // 转发链测试是直接 _attach 建连的、不会走 start()，
+    // 放在构造函数里才能让保活路径在这种场景下也可测。
+    this._startKeepalive()
   }
 
   /** 加入 topic，开始发现 peer */
@@ -356,6 +410,184 @@ class P2PRoom extends EventEmitter {
     if (this.discoveryTimer.unref) this.discoveryTimer.unref()
   }
 
+  /**
+   * 保活：每条连接周期性互发 PING，对端回 PONG。
+   *
+   * 一轮保活同时完成：保活确认、包序号同步、拓扑状态（hop/role/parentId）同步。
+   */
+  _startKeepalive() {
+    if (this.keepaliveTimer) return
+    this.keepaliveTimer = setInterval(() => this._keepaliveTick(), this.keepaliveIntervalMs)
+    if (this.keepaliveTimer.unref) this.keepaliveTimer.unref()
+  }
+
+  _keepaliveTick() {
+    if (this._closed || this._suspended) return
+    const now = Date.now()
+    for (const conn of [...this.conns]) {
+      const peer = this.peers.get(conn)
+      if (!peer) continue
+      // 死连接回收：**只回收「回应过保活、说明它支持这套协议」的对端**。
+      // 条件是「ping 一直没回音」且「完全没有入站流量」，
+      // 旧版本 peer 不回 PING 时永远不会被误杀（交给传输层处理）。
+      if (
+        peer.pongSeen &&
+        peer.pingAt &&
+        now - peer.pingAt > this.peerTimeoutMs &&
+        now - peer.at > this.peerTimeoutMs
+      ) {
+        this.stats.peerTimeouts += 1
+        this.emit('peer-timeout', { conn, peer })
+        try {
+          conn.destroy()
+        } catch {
+          /* ignore */
+        }
+        continue
+      }
+      this._sendPing(conn)
+    }
+    // 包序号同步之后：给「卡住不动的下游」主动补它缺的那几片。
+    this._pushMissingToChildren()
+  }
+
+  /**
+   * 主动补齐：下游报上来的包序号比我小，说明它落后了。
+   *
+   * 为什么要主动补：缺口的**正常**发现路径是「下一个直播包到达时序号跳变」，
+   * 直播空闲时（没有新分片）这条路不触发，下游就一直缺着。
+   * 保活把对方的包序号同步过来，等于给了我们一个「对方落后多少」的持续信号。
+   *
+   * 保守条件（避免和正常补发路径抢跑、避免把同一段反复推一遍）：
+   *  - 只推给**下游**（选了我是上游的人）；
+   *  - 对方序号必须 > 0（刚连上的 peer 还在等 bootstrap，用 FILL 抢跑会把
+   *    「没有 init 段的裸分片」喂给渲染层）；
+   *  - 对方的序号必须来自**连续进度**（seqKind = 0）。对方如果是用 bootstrap
+   *    水位线报上来的序号（seqKind = 1），它下面的洞是没补回来的历史内容，
+   *    拿这个水位线算补发区间没有意义（新分片会随直播正常流过去，不需要补）；
+   *  - 对方序号连续两轮保活**没动过**才动手（正在跑正常补发路径的缺口，
+   *    400 ms 内就会被媒体帧的序号跳变发现并走 REQ，不该抢）；
+   *  - 一次最多 16 片，且只推我缓存里还留着的（缓存窗口外推不了）；
+   *  - 已经推过的区间不重复推。
+   */
+  _pushMissingToChildren() {
+    for (const conn of [...this.children]) {
+      const peer = this.peers.get(conn)
+      if (!peer) continue
+      if (peer.seq <= 0) continue // 等 bootstrap，别用 FILL 抢跑
+      if (peer.seqKind === 1) {
+        // 对方报的是 bootstrap 水位线，不是连续进度：不算「卡住」，也不据此推补发
+        peer.seqStuckRounds = 0
+        peer.lastSeqSeen = peer.seq
+        continue
+      }
+      if (peer.seq >= this.selfSeq) {
+        // 已经追上（或反超）我：把「卡住轮数」和「已推区间」都清掉
+        peer.seqStuckRounds = 0
+        peer.fillPushedThrough = 0
+        peer.lastSeqSeen = peer.seq
+        continue
+      }
+      // 序号还在动 = 它自己在补（走的是既有缺口路径），我别插手
+      if (peer.lastSeqSeen !== peer.seq) {
+        peer.lastSeqSeen = peer.seq
+        peer.seqStuckRounds = 0
+      } else {
+        peer.seqStuckRounds = (peer.seqStuckRounds || 0) + 1
+      }
+      if (peer.seqStuckRounds < 2) continue
+      const start = Math.max(peer.seq + 1, (peer.fillPushedThrough || 0) + 1)
+      let sent = 0
+      for (let s = start; s <= this.selfSeq && sent < 16; s++) {
+        const buf = this.cache.get(s)
+        if (!buf) break
+        this._writeFrame(conn, FRAME_MEDIA, FLAG_FILL, s, buf)
+        this.stats.filled += 1
+        this.stats.proactiveFill += 1
+        peer.fillPushedThrough = s
+        sent += 1
+      }
+    }
+  }
+
+  /** 组装保活载荷：nonce(8) | peerId(8) | parentId(8) | hop(2) | role(1) | seqKind(1) */
+  _keepalivePayload(nonce) {
+    const payload = Buffer.alloc(KEEPALIVE_PAYLOAD_LEN)
+    nonce.copy(payload, 0)
+    this.peerId.copy(payload, 8)
+    if (this.parentPeerId) this.parentPeerId.copy(payload, 16)
+    payload.writeUInt16BE(this.hop === HOP_UNKNOWN ? HOP_UNKNOWN : this.hop, 24)
+    payload[26] = this.role === 'pub' ? 1 : 0
+    payload[27] = this.seqHasHoles ? 1 : 0
+    return payload
+  }
+
+  /** 发出保活请求：帧头 seq = 我的连续包序号（这就是「同步 package number」） */
+  _sendPing(conn) {
+    if (!conn || !this.conns.has(conn)) return false
+    const peer = this.peers.get(conn)
+    const nonce = crypto.randomBytes(8)
+    const ok = this._writeFrame(conn, FRAME_PING, 0, this.selfSeq, this._keepalivePayload(nonce))
+    if (ok) {
+      this.stats.pingOut += 1
+      if (peer) {
+        peer.pingAt = Date.now()
+        peer.pingNonce = nonce
+      }
+    }
+    return ok
+  }
+
+  /** 回应保活：nonce 原样回带，帧头 seq = 我的连续包序号 */
+  _sendPong(conn, nonce) {
+    if (!conn || !this.conns.has(conn)) return false
+    if (!nonce || nonce.length !== 8) return false
+    const ok = this._writeFrame(conn, FRAME_PONG, 0, this.selfSeq, this._keepalivePayload(nonce))
+    if (ok) this.stats.pongOut += 1
+    return ok
+  }
+
+  /** 收到保活请求：更新对端状态（包序号 / hop / role）并立即回应 */
+  _handlePing(conn, theirSeq, payload) {
+    const peer = this.peers.get(conn)
+    if (!peer) return
+    this.stats.pingIn += 1
+    const state = this._parseKeepalivePayload(payload)
+    this._applyPeerState(conn, theirSeq, state)
+    this._sendPong(conn, state.nonce)
+  }
+
+  /** 收到保活应答：更新对端状态 + 记录往返时延 */
+  _handlePong(conn, theirSeq, payload) {
+    const peer = this.peers.get(conn)
+    if (!peer) return
+    this.stats.pongIn += 1
+    const state = this._parseKeepalivePayload(payload)
+    this._applyPeerState(conn, theirSeq, state)
+    peer.pongSeen = true
+    if (peer.pingNonce && state.nonce && peer.pingNonce.equals(state.nonce)) {
+      this.stats.rttMs = Math.max(0, Date.now() - peer.pingAt)
+      peer.rtt = this.stats.rttMs
+      peer.pingAt = 0
+      peer.pingNonce = null
+    }
+  }
+
+  /** 解析保活载荷 */
+  _parseKeepalivePayload(payload) {
+    const buf = Buffer.isBuffer(payload) ? payload : Buffer.alloc(0)
+    const nonce = buf.length >= 8 ? Buffer.from(buf.subarray(0, 8)) : null
+    const peerId = buf.length >= 16 ? Buffer.from(buf.subarray(8, 16)) : null
+    const parentId =
+      buf.length >= 24 && buf.subarray(16, 24).some((b) => b !== 0)
+        ? Buffer.from(buf.subarray(16, 24))
+        : null
+    const hop = buf.length >= 26 ? buf.readUInt16BE(24) : HOP_UNKNOWN
+    const role = buf.length >= 27 && buf[26] === 1 ? 'pub' : 'peer'
+    const seqKind = buf.length >= 28 ? buf[27] : 0
+    return { nonce, peerId, parentId, hop, role, seqKind }
+  }
+
   /** 媒体关系数：上游(0/1) + 下游（我正在喂的那些 peer） */
   mediaRelations() {
     return (this.parent ? 1 : 0) + this._pushTargets().length
@@ -391,12 +623,17 @@ class P2PRoom extends EventEmitter {
       hasParent: !!this.parent,
       hop: this.hop,
       relations: this.mediaRelations(),
+      seqHasHoles: this.seqHasHoles,
       peerStates: [...this.peers.values()].map((p) => ({
         id: p.id ? p.id.toString('hex') : null,
         seq: p.seq,
+        seqKind: p.seqKind,
         parentId: p.parentId ? p.parentId.toString('hex') : null,
         role: p.role,
         hop: p.hop,
+        pongSeen: p.pongSeen,
+        rtt: p.rtt,
+        lastSeen: p.at,
       })),
       stats: { ...this.stats },
     }
@@ -434,7 +671,24 @@ class P2PRoom extends EventEmitter {
       parentId: null,
       role: 'peer',
       hop: HOP_UNKNOWN,
+      /** 对端自报序号的性质：0 = 连续进度，1 = bootstrap 水位（其下可能有洞） */
+      seqKind: 0,
+      /** 最近一次收到该对端**任何**帧的时刻（保活超时判定用） */
       at: Date.now(),
+      /** 最近一次发出保活请求的时刻（0 = 没有未应答的保活） */
+      pingAt: 0,
+      /** 最近一次保活请求的 nonce（用来对 PONG） */
+      pingNonce: null,
+      /** 对端是否回应过保活（回应过才说明它支持这套协议，才允许超时回收） */
+      pongSeen: false,
+      /** 最近一次保活往返时延（ms） */
+      rtt: 0,
+      /** 对方的包序号连续几轮保活没动过（用于判断「卡住了，可以主动补」） */
+      seqStuckRounds: 0,
+      /** 上一轮看到的对方包序号（用来判断它有没有在推进） */
+      lastSeqSeen: 0,
+      /** 主动补齐已经推到的最大序号（避免重复推同一段） */
+      fillPushedThrough: 0,
       order: ++connOrder,
       parser: new FrameParser(),
     })
@@ -448,6 +702,8 @@ class P2PRoom extends EventEmitter {
       const buf = Buffer.isBuffer(data) ? data : Buffer.from(data)
       const frames = peer.parser.push(buf)
       for (const f of frames) {
+        // 任何入站帧都算「对端还活着」
+        peer.at = Date.now()
         this.stats.bytesIn += f.payload.byteLength
         this.stats.framesIn += 1
         try {
@@ -586,6 +842,10 @@ class P2PRoom extends EventEmitter {
       this._handleReq(conn, Number(frame.seq), count, wantInit)
     } else if (frame.type === FRAME_STATE) {
       this._handleState(conn, Number(frame.seq), frame.payload)
+    } else if (frame.type === FRAME_PING) {
+      this._handlePing(conn, Number(frame.seq), frame.payload)
+    } else if (frame.type === FRAME_PONG) {
+      this._handlePong(conn, Number(frame.seq), frame.payload)
     }
   }
 
@@ -648,17 +908,41 @@ class P2PRoom extends EventEmitter {
    * 于是「对端把 parentId 设成我」=> 对端选了我做上游 => 对端是我的下游。
    */
   _handleState(conn, theirSeq, payload) {
+    const buf = Buffer.isBuffer(payload) ? payload : Buffer.alloc(0)
+    this._applyPeerState(conn, theirSeq, {
+      peerId: buf.length >= 8 ? Buffer.from(buf.subarray(0, 8)) : null,
+      parentId:
+        buf.length >= 16 && buf.subarray(8, 16).some((b) => b !== 0)
+          ? Buffer.from(buf.subarray(8, 16))
+          : null,
+      role: buf.length >= 17 && buf[16] === 1 ? 'pub' : 'peer',
+      hop: buf.length >= 19 ? buf.readUInt16BE(17) : HOP_UNKNOWN,
+      seqKind: 0,
+    })
+  }
+
+  /**
+   * 把对端自报的状态（包序号 / peerId / parentId / role / hop）写进 peer 表，
+   * 并走一遍下游判定与上游选举。
+   *
+   * STATE 帧和保活帧（PING/PONG）**共用这一条路径**：
+   * 保活把同一组字段带过来，所以直播空闲期对端状态也不会过期，
+   * 上游选举不必等下一次 STATE。
+   */
+  _applyPeerState(conn, theirSeq, state) {
     const peer = this.peers.get(conn)
     if (!peer) return
-    peer.id = payload.length >= 8 ? Buffer.from(payload.subarray(0, 8)) : null
-    peer.parentId = payload.length >= 16 && payload.subarray(8, 16).some((b) => b !== 0)
-      ? Buffer.from(payload.subarray(8, 16))
-      : null
-    peer.role = payload.length >= 17 && payload[16] === 1 ? 'pub' : 'peer'
-    // hop：到主播的跳数（HOP_UNKNOWN = 还没进树）
-    peer.hop = payload.length >= 19 ? payload.readUInt16BE(17) : HOP_UNKNOWN
+    if (state.peerId && state.peerId.length === 8) peer.id = state.peerId
+    peer.parentId = state.parentId || null
+    peer.role = state.role === 'pub' ? 'pub' : 'peer'
+    peer.hop = state.hop === undefined ? HOP_UNKNOWN : state.hop
     peer.seq = theirSeq
+    // 对端自报的序号性质：0 = 连续进度，1 = bootstrap 水位（其下可能有洞）
+    peer.seqKind = state.seqKind === 1 ? 1 : 0
     peer.at = Date.now()
+    // 包序号同步的副产品：发现对方比我新（我落后了）——只记账，不在这里发请求，
+    // 免得保活引发补发风暴（补发请求由既有的缺口路径统一管）。
+    if (theirSeq > this.selfSeq + 1) this.stats.peerAhead += 1
 
     // 对端选了我做上游 -> 它是我的下游；否则我不再往它推（避免同一份数据走多条路径）
     if (peer.parentId && this.peerId.equals(peer.parentId)) {
@@ -679,7 +963,11 @@ class P2PRoom extends EventEmitter {
 
     // 媒体关系不足 -> 继续在 DHT 里找 peer
     if (this.mediaRelations() < MIN_MEDIA_RELATIONS && this.swarm) {
-      try { this.swarm.flush() } catch { /* ignore */ }
+      try {
+        this.swarm.flush()
+      } catch {
+        /* ignore */
+      }
     }
   }
 
@@ -728,6 +1016,10 @@ class P2PRoom extends EventEmitter {
       this.stats.bootstrapRecv += 1
       this.recvHigh = Math.max(this.recvHigh, seq)
       this.selfSeq = seq
+      // bootstrap 是「水位线」：它把连续序号直接推到 watermark，
+      // watermark 以下的分片我并没有真的收到（内容还在洞里），
+      // 所以这个序号性质要在保活里如实告诉对端。
+      this.seqHasHoles = true
       this.emit('media', { seq, payload, flags, bootstrap: true })
       return
     }
@@ -992,6 +1284,7 @@ class P2PRoom extends EventEmitter {
       this.parentPeerId = null
       this.hop = 0 // 主播是树根
       this.children.clear()
+      this.seqHasHoles = false // 主播自己分配序号，不存在洞
     } else {
       this.hop = HOP_UNKNOWN
     }
@@ -1046,6 +1339,10 @@ class P2PRoom extends EventEmitter {
       clearInterval(this.discoveryTimer)
       this.discoveryTimer = null
     }
+    if (this.keepaliveTimer) {
+      clearInterval(this.keepaliveTimer)
+      this.keepaliveTimer = null
+    }
     if (this.reqTimer) {
       clearTimeout(this.reqTimer)
       this.reqTimer = null
@@ -1096,6 +1393,8 @@ module.exports = {
   FRAME_MEDIA,
   FRAME_REQ,
   FRAME_STATE,
+  FRAME_PING,
+  FRAME_PONG,
   FRAME_HEADER,
   FLAG_FILL,
   FLAG_BOOTSTRAP,
@@ -1103,6 +1402,8 @@ module.exports = {
   MIN_MEDIA_RELATIONS,
   CACHE_MAX_PACKETS,
   CACHE_MAX_AGE_MS,
+  KEEPALIVE_INTERVAL_MS,
+  PEER_TIMEOUT_MS,
   encodeFrame,
   FrameParser,
 }

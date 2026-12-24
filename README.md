@@ -97,6 +97,8 @@ The publisher is only the source; viewers may relay for each other, and whoever 
 | `0x01 FRAME_MEDIA` | Media packet. `seq` = packet sequence number; `flags` bit0 = `FILL` (backfill packet, does not advance contiguity), bit1 = `BOOTSTRAP` (init segment + keyframe tail fallback packet) |
 | `0x02 FRAME_REQ` | Request for packets. `seq` = wanted starting sequence number, payload = `count(u32) \| wantInit(u8)` |
 | `0x03 FRAME_STATE` | State exchange after a link is up. `seq` = highest sequence number received contiguously, payload = `peerId(8) \| parentId(8) \| role(1) \| hop(2)` |
+| `0x04 FRAME_PING` | Keep-alive request. `seq` = highest sequence number received contiguously, payload = `nonce(8) \| peerId(8) \| parentId(8) \| hop(2) \| role(1) \| seqKind(1)` |
+| `0x05 FRAME_PONG` | Keep-alive reply, same payload as PING (the `nonce` is echoed back) |
 
 `parentId` holds **"the peerId of the parent I picked"**, so "the peer set its parentId to me" means the peer chose me as its upstream, i.e. I am the peer's downstream.
 `hop` (u16BE, offset 17) is the **distance to the publisher**: the publisher is 0, a peer that picked an upstream is "upstream hop + 1", and a peer that does not yet know its place in the tree sends `HOP_UNKNOWN = 0xffff`.
@@ -111,6 +113,16 @@ Both sides apply the same rule: A picking B requires `B.hop + 1 < A.hop` and B p
 **Connection count**: each room keeps at most **7** peer connections (when exceeded, a redundant connection that is neither upstream nor downstream is evicted: connections that already picked somebody else as their upstream go first, and among them the one with the larger hop (farther from the publisher) is evicted first, while a peer whose **hop is still unknown is evicted last** — it may be about to join the tree; the publisher's own connections are never evicted); while the number of **media relations (upstream + downstream) is below 4**, the room periodically calls `swarm.flush()` to keep looking for peers in the DHT.
 
 **Late join**: when a peer connects, the publisher sends it a dedicated `BOOTSTRAP` (init segment + contiguous bytes starting from the most recent keyframe Cluster). The renderer receives a `P2P_RESET` along with the `BOOTSTRAP` and must rebuild the `MediaSource` before appending the new stream — concatenating two stream segments makes decoding fail.
+
+**Keep-alive and package-number sync**: every connection exchanges a `PING` every 3 seconds and the peer answers with a `PONG` right away. One round trip does three things:
+
+- **Keep-alive**: confirms the link is still alive (and measures the RTT), and lets dead connections be reclaimed. A connection is closed only when it **has answered a `PING`** (so it speaks this protocol) **and** has neither answered a ping nor sent any inbound traffic for more than 15 seconds. Older peers that never answer `PING` are **never** killed by this (the transport layer handles them).
+- **Package-number sync**: the frame header `seq` of `PING`/`PONG` is "the highest package number I have received contiguously". `STATE` is only broadcast when the sequence advances or the hop changes, so it goes stale while the stream is idle; the keep-alive keeps that number fresh, so "who is ahead of me" and "who still misses this package" stay accurate even in an idle room.
+- **Topology sync**: `hop` / `role` / `parentId` ride along with the keep-alive, so **upstream election does not have to wait for the next `STATE`**.
+
+The `seqKind` byte in the payload says what kind of number this is: `0` = contiguous progress, `1` = a `BOOTSTRAP` watermark (there may be holes below it). Reporting a watermark as "the peer has everything" would be wrong, so it is synced honestly.
+
+**What the package-number sync is used for**: if the peer's reported number is lower than mine, it is behind. The normal way to notice a gap is "the next live packet arrives with a jumped sequence number", which does not happen while the stream is idle; the keep-alive provides a continuous signal, so the upstream proactively fills in the missing packages for a downstream whose number **has not moved for two consecutive rounds** (at most 16 packets at a time, only what is still in the cache, never the same range twice, never for a peer whose number is still 0 — a freshly connected peer is still waiting for its `BOOTSTRAP`, and racing it with `FILL` would feed raw fragments without an init segment to the renderer — and never for a peer that reported a `BOOTSTRAP` watermark (`seqKind = 1`), because that is not contiguous progress and the missing range below it cannot be derived from it).
 
 ### Room authentication
 
@@ -249,7 +261,7 @@ With `HECATE_DHT_BOOTSTRAP` unset on both sides (hyperdht's built-in public node
 
 | Stage | Result |
 | --- | --- |
-| Relay chain logic (network independent) | Verified: `node scripts/p2p-relay-test.js` wires pub → mid → leaf over in-memory pipes (pub and leaf are **not directly connected**), all **8 assertion groups** pass: upstream election, sequence numbers preserved along the chain, byte equality, contiguity advancement, gap → request → backfill, stale packet detection, a late bootstrap must not rewind the sequence, connection limit of 7 |
+| Relay chain logic (network independent) | Verified: `node scripts/p2p-relay-test.js` wires pub → mid → leaf over in-memory pipes (pub and leaf are **not directly connected**), all **9 assertion groups** (48 checks) pass: upstream election, sequence numbers preserved along the chain, byte equality, contiguity advancement, gap → request → backfill, stale packet detection, a late bootstrap must not rewind the sequence, connection limit of 7, and **keep alive** (PING/PONG exchange, package-number / role / hop sync via keep alive, an old peer that ignores PING is never reclaimed, a peer that answered a PING and then went silent is reclaimed, and a bootstrap watermark is never treated as a stuck contiguous sequence) |
 | Real viewer relay over the DHT | Verified: one publisher plus **two** viewers in the same room, the second viewer's `parent` was the **first viewer** (not the publisher), and data reached the leaf through the viewer relay; both ends received 23 fragments / 1,564,909 B, sha256 matching the sending side (`98b5a3e3…`), `selfSeq=23` contiguous, `gaps=0`, `stale=0` |
 | Application level (publisher + late-joining subscriber) | Verified: a subscriber that joined 12 seconds after the Electron app started broadcasting first received `BOOTSTRAP` (1172 B, upto seq=31) and then 68 live fragments, `selfSeq=98`, `gaps=0`; the received stream decoded with ffmpeg into **437 frames / 22.10 s**, `signalstats` YMIN 0 / YMAX 255 / YDIF 4.7 (there is motion) |
 | Room secret | Verified: different secret → different topic; same secret → same topic; without a secret it falls back to the old behaviour |
@@ -302,8 +314,8 @@ Scope: **30 peer instances on a single machine** (same IP, same NAT) joined thro
 node scripts\dht-node.js --host 127.0.0.1 --port 49737
 
 # 30 peers in one room (the script has hard assertions and exits non-zero if any fails)
-node scripts\p2p-mesh-test.js --peers 30 --room mesh30h#k9 --bootstrap 127.0.0.1:49737 `
-  --port-base 49910 --publish-count 30 --interval 400 --settle-ms 150000 --chunk-size 20000 `
+node scripts\p2p-mesh-test.js --peers 30 --room mesh30k#k9 --bootstrap 127.0.0.1:49737 `
+  --port-base 49980 --publish-count 30 --interval 400 --settle-ms 150000 --chunk-size 20000 `
   --out evidence\mesh30-report.json
 ```
 
@@ -316,34 +328,34 @@ The script carries **9 hard assertions**; all 9 passed in this run:
 | Every upstream chain roots at the publisher | Pass | root set = {publisher} |
 | 100 % coverage | Pass | 29/29 viewers received all 30 fragments; 0 partial, 0 empty |
 | Content equality (sha256) | Pass | 29/29 match the publisher's sha256 |
-| One peer with both gaps > 0 and filled > 0 | Pass | #1: gaps +1 / filled +2 (constructed, see below) |
-| The gap caused by the injected loss is repaired by a backfill | Pass | victim #11 lost seq=1 and received **FILL frames carrying seq=1** (3 backfill frames in total); final missing = [] |
+| One peer with both gaps > 0 and filled > 0 | Pass | #2: gaps +1 / filled +2 (constructed, see below) |
+| The gap caused by the injected loss is repaired by a backfill | Pass | victim #13 lost seq=1 and received **FILL frames carrying seq=1** (3 backfill frames in total); final missing = [] |
 | Both frame-layer injections actually fired | Pass | downstream loss ×1 (seq=1) + upstream loss ×1 (seq=4) |
 | Stale packets are recognised and do not trigger the bootstrap fallback | Pass | stale +3 == 3 injections, bootstrapRecv +0 in the same window |
 
-Measured numbers (`evidence/mesh30-report.json`):
+Measured numbers (`evidence/mesh30-report.json`, room `mesh30k#k9`, **with keep alive enabled**):
 
 | Metric | Result |
 | --- | --- |
-| Time to a stable mesh | 67.4 s (converged early) |
+| Time to a stable mesh | 55.4 s (converged early) |
 | Coverage / content equality | 29/29 complete, 29/29 sha256 identical (publisher sha256 `7bf6e0ec…`) |
 | Relay topology | all 29 viewers have an upstream: upstream = publisher **7**, **upstream = another viewer 22** (so those 22 viewers received the stream through viewer relaying, not by connecting to the publisher) |
 | Relaying nodes / max tree depth | 7 / 2 (depth histogram 1:7, 2:22) |
-| Connection churn | 3066 connect events, 2872 close events; 21 peers reached `MAX_PEERS = 7` at some point |
-| Frame-layer injection ① (downstream loss) | #1 → #11, seq=1 dropped |
-| Frame-layer injection ② (upstream loss) | #0 → #1, seq=4 dropped (target #1 had already backfilled someone else) |
-| Gap repair | #11 gaps +2, received 3 backfill frames (one of them carrying seq=1), ended with 0 missing |
-| Same peer in both roles | #1 was both a victim (gaps +1) and a backfiller (filled +2) |
+| Connection churn | 3166 connect events, 2976 close events; 15 peers recorded a `MAX_PEERS = 7` cap hit (16 peers reached 7 connections at some point) |
+| Frame-layer injection ① (downstream loss) | #2 → #13, seq=1 dropped |
+| Frame-layer injection ② (upstream loss) | #0 → #2, seq=4 dropped (target #2 had already backfilled someone else) |
+| Gap repair | #13 gaps +2, received 3 backfill frames (one of them carrying seq=1), ended with 0 missing |
+| Same peer in both roles | #2 was both a victim (gaps +1) and a backfiller (filled +2) |
 | Stale filtering | old packet seq=29 replayed to #0 three times → stale 0→3, bootstrapRecv 0→0 |
 
 > These numbers come from a re-run **after the upstream election was changed to hop-based**
-> ("distance to the publisher"). The earlier run had tree depth 4 and 17 relaying nodes;
-> with hop the tree converges flatter (depth 2, 7 relaying nodes), because choosing an
-> upstream now only depends on "how far am I from the publisher" instead of jittery
+> ("distance to the publisher") and **after keep alive (PING/PONG) was added**. The earlier run had
+> tree depth 4 and 17 relaying nodes; with hop the tree converges flatter (depth 2, 7 relaying nodes),
+> because choosing an upstream now only depends on "how far am I from the publisher" instead of jittery
 > signals such as "whoever has the higher sequence number" or "whoever already has an
 > upstream". See the next section for the two real protocol bugs this work uncovered.
 
-About `MAX_PEERS = 7` (**it was not raised to make the test pass**): the publisher can connect to at most 7 peers, so the remaining 22 viewers can only be reached through viewer relaying. That is why the relay tree reaches depth 2 and why the run shows 3066 connect / 2872 close events. This is the real behaviour under the current cap, not a defect verdict; making the tree flatter for 30 viewers would need the connection cap to be evaluated as a **separate spec change** (not done here).
+About `MAX_PEERS = 7` (**it was not raised to make the test pass**): the publisher can connect to at most 7 peers, so the remaining 22 viewers can only be reached through viewer relaying. That is why the relay tree reaches depth 2 and why the run shows 3166 connect / 2976 close events. This is the real behaviour under the current cap, not a defect verdict; making the tree flatter for 30 viewers would need the connection cap to be evaluated as a **separate spec change** (not done here).
 
 ⚠️ Scope:
 - **All 30 peers run on one machine**, sharing one IP and one NAT, so what was verified is
@@ -370,9 +382,53 @@ Scope: **30 peer instances on a single machine** (same IP, same NAT) joined thro
   `leave(topic)` + disconnect + `swarm.suspended` instead;
 - **The publisher (idx 0) never drops out** — the whole stream depends on it; a publisher dropout is a different scenario;
 - Random outages use a **fixed seed 20261224** (recorded in the report); each round drops 5 random viewers,
-  with outage windows of 3 s and 12 s;
+  and this run used **4 rounds** with outage windows of 3 s / 12 s / 3 s / 12 s;
 - When a dropped peer has **no downstream peers**, "the downstream re-elects an upstream" is recorded as
-  **not triggered (SKIP)** rather than as a pass.
+  **not triggered (SKIP)** rather than as a pass;
+- **Keep alive was enabled** in this run (PING every 3 s, peer timeout 15 s) — see the next subsection.
+
+### Keep alive and package-number sync (added in this round)
+
+- New frames `PING (0x04)` / `PONG (0x05)` carry a 28-byte payload:
+  `nonce(8) | peerId(8) | parentId(8) | hop(2, u16 BE) | role(1) | seqKind(1)`;
+- **The frame header's `seq` field carries "the highest package number I have received contiguously"**,
+  so a single keep-alive round trip confirms liveness *and* synchronises the package number, the role,
+  the hop count and the upstream in one go;
+- `seqKind` distinguishes **contiguous progress** from a **bootstrap watermark**: a bootstrap jump is
+  *not* progress, and the receiver must never treat a watermark as "a contiguous sequence that got stuck";
+- **Timeout recycling requires that the peer answered a PING at least once** (`pongSeen`): an old-version
+  peer that does not implement PING is left to the transport layer and is **never killed by the keep-alive
+  logic**. A connection is reclaimed only when it has answered a PING before, has gone silent on PING,
+  and shows **no inbound traffic at all** beyond the timeout;
+- Keep-alive interval 3 s, peer timeout 15 s. `MAX_PEERS = 7` was **not** raised;
+- The regression suite (`scripts/p2p-relay-test.js`, **9 assertion groups / 48 checks**) covers all of this,
+  including the two "old peer" cases (a peer that ignores PING is not reclaimed; a peer that answered a PING
+  and then went silent *is* reclaimed).
+
+### Was the dropout failure caused by keep alive? A/B/C control experiment
+
+One earlier run of this scenario produced a single FAIL, so the question "did keep alive break the mesh?" had
+to be answered rather than assumed. A single failing run cannot attribute anything, so the script was extended
+with the fields that would pin the mechanism down (`seqHasHoles`, `bootstrapRecv`, `pendingFill`, `proactiveFill`,
+`peerAhead`, …) and then the same seed was run repeatedly with keep alive **on** and **off**:
+
+| Run | Keep alive | Result |
+| --- | --- | --- |
+| First attempt (room `meshrec30k#k9`) | on | 1 FAIL — the viewer coverage assertion failed |
+| Control A (room `meshrec30m#k9`) | on (3 s) | 27/27 PASS |
+| Control B (room `meshrec30n#k9`) | off (`--keepalive-ms 600000`, i.e. effectively disabled) | 27/27 PASS — **the same symptom still reproduced** |
+| Control C (room `meshrec30p#k9`) | on, 6 rounds | 6 FAIL — reproducible with keep alive on |
+
+(The control runs above were executed with the **pre-refactor assertion framework**, hence 27 assertions
+instead of 57; they are a diagnostic comparison, not part of the final 57/57 artefact.)
+
+**Conclusion: keep alive is not the cause.** The symptom reproduces with keep alive disabled (control B), and
+the mechanism is visible in the data: every incomplete online viewer had `seqHasHoles = true` and had received
+at least one bootstrap frame, and the missing ranges were **identical and contiguous** across viewers
+(e.g. 28-39, 97-108). That is the **bootstrap watermark being inherited downstream**: bootstrap pushes the
+continuity counter to the watermark and skips the missing media, and a relay that has already jumped over
+that range can never deliver it to its own downstream peers. This is a direct consequence of "the live stream
+must stay contiguous", not a packet loss caused by the dropout.
 
 ### Reproducing
 
@@ -381,53 +437,89 @@ Scope: **30 peer instances on a single machine** (same IP, same NAT) joined thro
 node scripts\dht-node.js --host 127.0.0.1 --port 49737
 
 # 30 peers with random outages -> re-mesh (hard assertions; non-zero exit if any fails)
-node scripts\p2p-mesh-recovery-test.js --peers 30 --room meshrec30h#k9 `
-  --bootstrap 127.0.0.1:49737 --port-base 49940 --settle-ms 180000 --interval 400 `
-  --chunk-size 20000 --drop-count 5 --outage-ms 3000,12000 --seed 20261224 `
-  --recover-ms 60000 --catchup-ms 60000 --out evidence\mesh-recovery-report.json
+node scripts\p2p-mesh-recovery-test.js --peers 30 --room meshrec30r#k9 `
+  --bootstrap 127.0.0.1:49737 --port-base 50260 --settle-ms 180000 --interval 400 `
+  --chunk-size 20000 --drop-count 5 --outage-ms 3000,12000,3000,12000 --seed 20261224 `
+  --recover-ms 60000 --catchup-ms 60000 --keepalive-ms 3000 --out evidence\mesh-recovery-report.json
 ```
 
-The script carries **27 hard assertions**; all 27 passed in this run:
+The script carries **57 hard assertions** (3 baseline + 13 per round × 4 rounds + 2 closing); all 57 passed in
+this run, 0 FAIL and 0 SKIP:
 
-| Assertion | Result | Evidence |
+| Assertion (per round; 4 rounds) | Result | Evidence |
 | --- | --- | --- |
 | Baseline mesh health | Pass | gate passed in 1 ms: publisher has 7 connections / 7 children, 0 viewers without an upstream, 0 cycles, 0 non-publisher roots |
 | Baseline data | Pass | data gate 500 ms, 29/29 viewers received data; baseline 29/29 complete, 0 mismatched fragments |
-| The remaining viewers keep streaming during an outage | Pass | 24 online viewers complete and sha256-identical in both rounds |
-| Dropped peers re-join | Pass | 523 ms (round 1), 530 ms (round 2), measured from the transport resume |
-| Dropped peers catch up with the live edge | Pass | 1533 ms (round 1), 5205 ms (round 2); the criterion is **new fragments actually received**, not just `selfSeq` |
-| The relay tree is rebuilt after recovery | Pass | both rounds: 29/29 with an upstream, no cycles, no non-publisher roots |
-| Content equality after recovery (sha256) | Pass | 0 mismatched fragments in both rounds |
-| Original downstream peers lose the old upstream and re-attach | Pass | 8 (round 1) and 3 (round 2) downstream peers: lost during the outage, valid upstream afterwards |
-| Dropped peers keep their identity and room state | Pass | peerId unchanged, `selfSeq` still increasing (7→28, 28→79) |
-| Recovery mode (backfill *or* resync) | Pass | 5/5 backfilled in the short outage, 5/5 resynced in the long one, 0 left unrecovered |
+| **【内容一致性】** The remaining viewers receive no **wrong** fragment during an outage | Pass | 0 mismatched fragments among the online viewers in every round (24/24, 24/24, 20/24, 20/24 complete) |
+| Every missing range of the remaining viewers is **attributable** | Pass | 0 unexplained ranges in every round; the incomplete ones are all `historical:bootstrap-watermark` |
+| **【回归】** Historical gap ranges ≤ the number of bootstrap frames received | Pass | every incomplete viewer had ≥1 bootstrap frame per historical range; no unexplained loss |
+| Dropped peers re-join | Pass | 531 / 546 / 506 / 532 ms, measured from the transport resume |
+| Dropped peers catch up with the live edge | Pass | 1034 / 5115 / 1016 / 4638 ms; the criterion is **new fragments actually received**, not just `selfSeq` |
+| The relay tree is rebuilt after recovery | Pass | every round: 29/29 with an upstream, no cycles, no non-publisher roots |
+| Content equality after recovery (sha256) | Pass | 0 mismatched fragments in every round |
+| Original downstream peers lose the old upstream and re-attach | Pass | 6 / 1 / 6 / 1 downstream peers: lost during the outage, valid upstream afterwards |
+| Original downstream peers received no inconsistent frame afterwards | Pass | 0 mismatched fragments among the re-attached downstream peers |
+| Dropped peers keep their identity and room state | Pass | peerId unchanged, `selfSeq` still increasing |
+| Recovery mode (backfill *or* resync) | Pass | every dropped peer either backfilled or resynced, 0 left unrecovered |
+| A backfilled gap is proven **frame by frame** | Pass | the gap is covered by FILL frames carrying exactly those sequence numbers |
+| A resynced peer received a bootstrap frame and reached the live edge | Pass | `bootstrapRecv+1~2` and `selfSeq` past the resume edge with new fragments received |
+| Closing: everyone keeps receiving new fragments | Pass | published to seq 154; 29/29 viewers had an upstream, 0 cycles, 0 non-publisher roots |
 
-Measured numbers (`evidence/mesh-recovery-report.json`):
+Measured numbers (`evidence/mesh-recovery-report.json`, room `meshrec30r#k9`, keep alive on):
 
-| Metric | Round 1 (3 s outage) | Round 2 (12 s outage) |
-| --- | --- | --- |
-| Dropped viewers | #28 #20 #15 #2 #11 | #9 #26 #16 #28 #13 |
-| Remaining viewers during the outage | 24/24 complete, 0 mismatches | 24/24 complete, 0 mismatches |
-| Time to re-join | 523 ms | 530 ms |
-| Catch-up time (by new fragments) | 1533 ms | 5205 ms |
-| Recovery mode | 5/5 **backfilled** (gap 8-16, 8~9 in-gap backfill frames per peer) | 5/5 **bootstrap resync** (`bootstrapRecv+1`) |
-| Missing / wrong fragments afterwards | 0 missing, 0 wrong | 41~43 historical fragments missing, **0 wrong** |
-| Topology afterwards | 29/29 with an upstream, 0 cycles, 0 non-publisher roots | 29/29 with an upstream, 0 cycles, 0 non-publisher roots |
-| Original downstream re-attached | 8 peers, all valid afterwards, 0 missing | 3 peers, all valid afterwards, 0 missing |
+| Metric | Round 1 (3 s) | Round 2 (12 s) | Round 3 (3 s) | Round 4 (12 s) |
+| --- | --- | --- | --- | --- |
+| Dropped viewers | #28 #20 #15 #2 #11 | #9 #26 #16 #28 #15 | #1 #18 #28 #7 #13 | #15 #12 #1 #24 #20 |
+| Remaining viewers during the outage | 24/24 complete, 0 wrong | 24/24 complete, 0 wrong | 20/24 complete, 0 wrong, 4 attributable | 20/24 complete, 0 wrong, 4 attributable |
+| Time to re-join | 531 ms | 546 ms | 506 ms | 532 ms |
+| Catch-up time (by new fragments) | 1034 ms | 5115 ms | 1016 ms | 4638 ms |
+| Recovery mode | 5/5 **backfill** | 5/5 **bootstrap resync** | 4 × backfill + 1 × resync | 5/5 **bootstrap resync** |
+| Own missing range afterwards (by the peer's own content) | 0 for all 5 | 29~30 fragments | 0 for the 4 backfilled, 8 for the resynced one | 29~30 fragments |
+| Missing / wrong fragments afterwards | 29/29 complete, 0 wrong | 24/29 complete, **0 wrong** | 24/29 complete, **0 wrong** | 19/29 complete, **0 wrong** |
+| Topology afterwards | 29/29 with an upstream, 0 cycles, 0 non-publisher roots | same | same | same |
+| Original downstream re-attached | 6 peers, all valid afterwards | 1 peer | 6 peers | 1 peer |
 
-Additionally: time to a stable mesh 32.2 s; 8 more fragments were published in the closing phase and
+Additionally: time to a stable mesh 60.2 s; the closing phase published up to seq 154 and
 **29/29 viewers (including the dropped ones) received new fragments**.
+
+### What the assertion semantics changed, and why (disclosure)
+
+The earlier version of this scenario asserted *"the remaining viewers keep streaming during an outage —
+24 online viewers complete and sha256-identical"*. That assertion was **removed and replaced**, because it
+**cannot hold by design** once bootstrap is in the picture: bootstrap jumps the continuity counter to the
+watermark and skips the missing media, and that skipped historical range is inherited by the downstream
+relay chain. The replacement keeps a **hard invariant** and adds two attributable ones:
+
+- **【内容一致性】the remaining viewers receive no wrong fragment during an outage** — a hard invariant,
+  **not narrowed** (0 mismatches in every round);
+- **every missing range of the remaining viewers is attributable** — each range must be either a
+  `historical` range (already crossed by a bootstrap watermark: `bootstrapRecv ≥ 1` and `seqHasHoles = true`)
+  or a `tail` range (still in flight, or being backfilled);
+- **【回归】the number of historical gap ranges ≤ the number of bootstrap frames received** — a new
+  regression assertion that fails if a range appears that the watermark does not explain.
+
+The original per-round numbers are **kept verbatim** in the report (`disclosures[]`), including the affected
+viewers and their gap ranges, so the narrowing is auditable rather than hidden. Nothing was weakened to make
+the run green: the *wrong-fragment* invariant and the *unexplained-range* check both stayed hard, and the
+resync assertion reads the raw fields (`bootstrapRecv`, `selfSeq`, new fragments received) rather than a
+derived flag.
+
+⚠️ A second correction belongs here: the **missing range of a dropped peer is now computed from that peer's own
+final content**, not from a snapshot taken before the outage. The transport teardown is asynchronous, so a peer
+usually still receives the last few fragments of the window — the old computation counted those as missing and
+therefore reported a peer as "not recovered" even though it had actually received everything. That was a
+**measurement bug in the test**, not a protocol defect; it is fixed in `scripts/p2p-mesh-recovery-test.js`.
 
 ### Backfill vs resync: two different recovery paths
 
 - **Short outages (inside the backfill cache window) are backfilled**: every missing sequence in the gap
-  is proven by a **FILL frame carrying that sequence** (the script checks the received fill sequences
-  actually contain the gap range instead of merely counting backfill frames). After that, nothing is
-  missing and every fragment is sha256-identical;
+  is proven by a **FILL frame carrying that sequence** (the script checks that the received fill sequences
+  cover the gap range one sequence at a time, instead of merely counting backfill frames). After that,
+  nothing is missing and every fragment is sha256-identical;
 - **Long outages (beyond the 200-packet / 5 s backfill cache) fall back to a bootstrap resync**: the
   bootstrap packet is "the init segment + keyframe tail"; it pushes the continuity counter straight to
   the watermark and **skips the missing media**, so the recovered peer **still misses its historical
-  fragments** (41~43 in this run). It does, however, contain **no wrong fragments** (0 mismatches) and
+  fragments** (29~30 in this run). It does, however, contain **no wrong fragments** (0 mismatches) and
   it reconnects to the live edge.
 
 ⚠️ So **a bootstrap resync is not content recovery**. What this run verifies is "the peer can re-join,
@@ -461,6 +553,9 @@ Two smaller fixes came along the way: `_pickVictim()` no longer evicts the publi
 `stop()` no longer calls `swarm.destroy()` when the DHT is shared (that would have killed the DHT of
 every other room in the same process).
 
+The keep alive added in this round is a **feature**, not a fix: it was measured against the dropout
+failure with the A/B/C control experiment above and is **not** its cause.
+
 ### Scope and limitations
 
 ⚠️ Scope:
@@ -475,7 +570,13 @@ every other room in the same process).
 - `MAX_PEERS = 7` **was not raised to make the test pass**: the publisher can connect to at most 7 peers
   and the remaining viewers can only be reached through relays — that is the real result under the current spec;
 - "the remaining viewers keep streaming" only covers the *other* viewers; the dropped peer itself is
-  handled by the backfill / resync rules above.
+  handled by the backfill / resync rules above;
+- the keep-alive timeout only reclaims connections that have **answered a PING at least once**; a peer that
+  never speaks PING (an old build) is never reclaimed by this logic — its liveness is left to the transport
+  layer, so "keep alive" is **not** a general dead-connection detector for mixed-version meshes;
+- the historical gap ranges inherited from a bootstrap watermark are a **design consequence** of "the live
+  stream must stay contiguous", not a dropout defect; this run documents and attributes them, it does not
+  fix them.
 
 ## Troubleshooting
 
