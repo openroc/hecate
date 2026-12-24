@@ -14,15 +14,16 @@
 //                     flags bit1 = BOOTSTRAP（init 段 + 关键帧尾巴的兜底包）
 //   0x02 FRAME_REQ    seq = 想要的起始序号，payload = count(u32BE) | wantInit(u8)
 //   0x03 FRAME_STATE  seq = 我已连续收到的最大序号，
-//                     payload = peerId(8) | parentId(8) | role(1)
+//                     payload = peerId(8) | parentId(8) | role(1) | hop(2, u16BE)
 //
 // 包序号是**房间级全局有序**的：只有主播分配序号，转发链上原样传递，
 // 所以任意两个 peer 都能比较序号、判断连续性、判断是否过期。
 //
 // ── 树形转发 ──────────────────────────────────────────────
-// 每个 peer 只有一个上游（parent = 与我相连且序号最大的那个），
-// 可以有多个下游（child）。数据只从序号大的流向序号小的。
-// 序号严格递减 => 不可能成环，也不需要额外的 hop 计数。
+// 每个 peer 只有一个上游（parent），可以有多个下游（child）。
+// 上游按「到主播的跳数（hop）」选举：hop 沿上游方向严格递减，
+// 因此不可能成环，树根必然是主播（唯一数据源）。
+// 数据只从上游流向下游；序号是房间级全局递增的，用于连续性与过期判断。
 //
 // ── 为什么每个连接要独立的解析器 ──────────────────────────
 // hyperswarm 的 connection 是字节流，一次 data 事件可能合并多帧、
@@ -60,6 +61,15 @@ const CACHE_MAX_AGE_MS = 5000
 const REQ_DEBOUNCE_MS = 300
 /** 缺口多久补不上就放弃并向主播要 bootstrap */
 const GAP_TIMEOUT_MS = 4000
+
+/**
+ * 「到主播的跳数」未知。
+ *
+ * hop = 本节点到唯一数据源（主播）的距离：主播是 0，选定上游后是「上游 hop + 1」。
+ * 还没进树（没连上任何已知 hop 的节点、也没连上主播）时是 HOP_UNKNOWN。
+ * 沿上游方向 hop 严格递减，所以**结构上不可能成环**，树根必然是主播。
+ */
+const HOP_UNKNOWN = 0xffff
 
 /** 编码一帧 */
 function encodeFrame(type, flags, seq, payload) {
@@ -172,6 +182,10 @@ class P2PRoom extends EventEmitter {
     this.peerId = crypto.randomBytes(8)
     this.parent = null // 上游连接
     this.parentPeerId = null
+    /** 到主播的跳数：主播=0，选定上游后=上游 hop+1，还没进树=HOP_UNKNOWN */
+    this.hop = this.role === 'pub' ? 0 : HOP_UNKNOWN
+    /** 最近收到/发出的 bootstrap 兜底包（中继用它直接回答下游的 init 请求） */
+    this.lastBootstrap = null
     this.children = new Set() // 下游连接
     /** 已连续收到的最大序号（0 = 只有 init 或什么都没有） */
     this.selfSeq = 0
@@ -181,6 +195,8 @@ class P2PRoom extends EventEmitter {
     this.outSeq = 0
     /** 补发缓存：seq -> Buffer */
     this.cache = new Map()
+    /** 收到过的补发帧序号（用于证据「缺口是靠携带该序号的 FILL 帧补回来的」） */
+    this.fillSeqs = new Set()
     /** 缓存里的序号（插入顺序，用于淘汰） */
     this.cacheOrder = []
     /** 缓存条目的接收时刻（用于按时间淘汰） */
@@ -206,10 +222,14 @@ class P2PRoom extends EventEmitter {
       stale: 0,
       gaps: 0,
       filled: 0,
+      /** 收到的补发帧数量（filled 是「发出」计数，fillRecv 是「收到」计数） */
+      fillRecv: 0,
       bootstrapSent: 0,
       bootstrapRecv: 0,
     }
     this._closed = false
+    /** 传输层是否处于「掉线」状态（房间状态保留，只是网络断开） */
+    this._suspended = false
   }
 
   /** 加入 topic，开始发现 peer */
@@ -228,6 +248,14 @@ class P2PRoom extends EventEmitter {
         this.emit('nat-update', { host, port })
       )
     }
+    await this._joinTopic()
+    this.emit('ready', this)
+    this._startDiscovery()
+    return this
+  }
+
+  /** 建立 swarm 并加入 topic（start 用；恢复时复用同一个 swarm 重新 join） */
+  async _joinTopic() {
     this.swarm = new Hyperswarm({ dht: this.dht })
 
     this.swarm.on('connection', (conn, peerInfo) => this._onConnection(conn, peerInfo))
@@ -236,9 +264,77 @@ class P2PRoom extends EventEmitter {
 
     await this.swarm.join(this.topic)
     this.swarm.flush()
-    this.emit('ready', this)
-    this._startDiscovery()
-    return this
+  }
+
+  /**
+   * 临时断开传输层（模拟掉线）：离开 topic（不再被 DHT 发现）+ 断开全部连接。
+   *
+   * 房间状态（peerId / selfSeq / 补发缓存 / 序号统计）**保留**，
+   * 所以恢复后这个 peer 还是「原来那个观众」，能靠补发把掉线期间的包补回来；
+   * 而不是变成一个从零开始的陌生 peer。
+   *
+   * 实现要点：**不销毁 DHT**。
+   * hyperswarm 的 `swarm.destroy()` 会连同 `swarm.dht.destroy()` 一起销毁，
+   * 而同一个进程里多个房间可能共享同一个 HyperDHT 实例（见 p2p-hub），
+   * 销毁 DHT 会把其它房间一起打死；而且被销毁的 DHT 无法再用于重新入网。
+   * 这里改成：leave(topic)（unannounce）+ 断连 + 置 `swarm.suspended`
+   * （hyperswarm 借此不再重连已知 peer、也不再接受新的入站连接）。
+   */
+  async suspendTransport() {
+    if (!this.swarm) return false
+    if (this._suspended) return false
+    this._suspended = true
+    const swarm = this.swarm
+    // 先置位：后续的连接关闭事件不会再触发重连
+    swarm.suspended = true
+    try {
+      await swarm.leave(this.topic)
+    } catch {
+      /* ignore */
+    }
+    // 兜底：把残留连接全部掐断，并清空转发关系（parent/children 会重新选举）
+    for (const conn of [...(swarm.connections || [])]) {
+      try {
+        conn.destroy()
+      } catch {
+        /* ignore */
+      }
+    }
+    for (const conn of [...this.conns]) {
+      try {
+        conn.destroy()
+      } catch {
+        /* ignore */
+      }
+    }
+    this.conns.clear()
+    this.peers.clear()
+    this.parent = null
+    this.parentPeerId = null
+    this.hop = HOP_UNKNOWN
+    this.children.clear()
+    this.pendingBootstrap.clear()
+    this.lastBootstrap = null
+    this.stats.peers = 0
+    this.emit('transport-suspended')
+    return true
+  }
+
+  /**
+   * 恢复传输层：同一个 swarm / 同一个 keyPair 重新 join topic，
+   * 即「用原来的身份重新入网」（DHT 侧看到的是同一个 public key 再次 announce）。
+   */
+  async resumeTransport() {
+    if (this._closed) return false
+    if (!this.swarm) return false
+    if (!this._suspended) return false
+    this._suspended = false
+    const swarm = this.swarm
+    swarm.suspended = false
+    await swarm.join(this.topic)
+    swarm.flush()
+    this.emit('transport-resumed')
+    return true
   }
 
   /**
@@ -249,6 +345,7 @@ class P2PRoom extends EventEmitter {
     if (this.discoveryTimer) return
     this.discoveryTimer = setInterval(() => {
       if (this._closed || !this.swarm) return
+      if (this._suspended) return
       if (this.mediaRelations() >= MIN_MEDIA_RELATIONS) return
       try {
         this.swarm.flush()
@@ -292,12 +389,14 @@ class P2PRoom extends EventEmitter {
       cacheSize: this.cache.size,
       children: this.children.size,
       hasParent: !!this.parent,
+      hop: this.hop,
       relations: this.mediaRelations(),
       peerStates: [...this.peers.values()].map((p) => ({
         id: p.id ? p.id.toString('hex') : null,
         seq: p.seq,
         parentId: p.parentId ? p.parentId.toString('hex') : null,
         role: p.role,
+        hop: p.hop,
       })),
       stats: { ...this.stats },
     }
@@ -334,6 +433,7 @@ class P2PRoom extends EventEmitter {
       seq: 0,
       parentId: null,
       role: 'peer',
+      hop: HOP_UNKNOWN,
       at: Date.now(),
       order: ++connOrder,
       parser: new FrameParser(),
@@ -362,8 +462,13 @@ class P2PRoom extends EventEmitter {
       this.conns.delete(conn)
       this.peers.delete(conn)
       if (this.parent === conn) {
+        // 上游断了 -> 我在树里的位置作废，重新选举。
+        // hop 必须一起清成 HOP_UNKNOWN，否则「只接受更近的上游」的规则
+        // 会让这个 peer 再也选不到新上游（永远没有比旧 hop 更近的了）。
         this.parent = null
         this.parentPeerId = null
+        this.hop = HOP_UNKNOWN
+        this._electParent()
       }
       this.children.delete(conn)
       this.pendingBootstrap.delete(conn)
@@ -380,9 +485,27 @@ class P2PRoom extends EventEmitter {
 
   /** 连接数超限时挑一个「最没用」的连接踢掉 */
   _pickVictim() {
-    const candidates = [...this.conns].filter((c) => c !== this.parent && !this.children.has(c))
+    const candidates = [...this.conns].filter((c) => {
+      if (c === this.parent || this.children.has(c)) return false
+      // 主播的连接不能踢：主播是整个房间唯一的数据源，
+      // 把它踢掉等于让房间失去数据源（30 peer 实测里出现过主播被挤下线、
+      // 全员拿不到数据的情况）。
+      const p = this.peers.get(c)
+      if (p && p.role === 'pub') return false
+      return true
+    })
     if (candidates.length === 0) return null
+    // 踢「最没用」的：已经选了别的上游（对我来说是冗余路径）的先踢，
+    // 其中离主播最远的（hop 大）优先；**还没发过 STATE 的（hop 未知）最后踢**——
+    // 它可能马上就要进树，先踢它等于把刚建好的连接全抖掉。
+    const hopKey = (c) => {
+      const p = this.peers.get(c)
+      return p && p.hop !== HOP_UNKNOWN ? p.hop : Number.MAX_SAFE_INTEGER
+    }
     candidates.sort((a, b) => {
+      const ka = hopKey(a)
+      const kb = hopKey(b)
+      if (ka !== kb) return kb - ka // hop 大的（离主播更远的）先踢，未知的排最后
       const pa = this.peers.get(a)
       const pb = this.peers.get(b)
       return (pa ? pa.seq : 0) - (pb ? pb.seq : 0)
@@ -415,6 +538,19 @@ class P2PRoom extends EventEmitter {
     this._pruneCache()
   }
 
+  /** 记录收到过的补发帧序号（只留最近的一批，避免长时间运行内存无限增长） */
+  _noteFillSeq(seq) {
+    this.fillSeqs.add(seq)
+    if (this.fillSeqs.size > 2048) {
+      const it = this.fillSeqs.values()
+      for (let i = 0; i < 512; i++) {
+        const v = it.next()
+        if (v.done) break
+        this.fillSeqs.delete(v.value)
+      }
+    }
+  }
+
   /** 写一帧到某条连接 */
   _writeFrame(conn, type, flags, seq, payload) {
     if (!conn || !this.conns.has(conn)) return false
@@ -431,11 +567,13 @@ class P2PRoom extends EventEmitter {
   }
 
   /** 发送我的状态：最新序号 + 我的 peerId + 我选的 parent */
+  /** 发送我的状态：最新序号 + 我的 peerId + 我选的 parent + 我的 hop */
   _sendState(conn) {
-    const payload = Buffer.alloc(17)
+    const payload = Buffer.alloc(19)
     this.peerId.copy(payload, 0)
     if (this.parentPeerId) this.parentPeerId.copy(payload, 8)
     payload[16] = this.role === 'pub' ? 1 : 0
+    payload.writeUInt16BE(this.hop === HOP_UNKNOWN ? HOP_UNKNOWN : this.hop, 17)
     this._writeFrame(conn, FRAME_STATE, 0, this.selfSeq, payload)
   }
 
@@ -452,20 +590,55 @@ class P2PRoom extends EventEmitter {
   }
 
   /**
-   * 上游选举的比较：谁更适合做我的上游。
-   * 优先级：主播 > 序号更大 > 建连更早 > peerId 更小（最后这条保证不会出现互选成环）。
+   * 选上游：**按「到主播的跳数（hop）」选**，这是唯一能保证「以主播为根的树」的口径。
+   *
+   * 为什么不用「序号」或「谁有上游」：
+   *  - 「谁有上游」是**关系**，两边各算各的会互选成环
+   *    （A 觉得「B 有上游所以 B 更好」、B 觉得「A 有上游所以 A 更好」→ A↔B 互选，
+   *      30 peer 实测基线出现过 22 个环，环里的 peer 谁也拿不到直播数据）；
+   *  - 「序号」在同一个房间里基本相同（大家收到的是同一串分片），区分度不足；
+   *  - hop 是「到唯一数据源（主播）的距离」，沿上游方向严格递减：
+   *    双方用同一条规则算，**不会互选成环**（A 选 B 要求 B.hop+1 < A.hop，
+   *    B 选 A 要求 A.hop+1 < B.hop，两者不可能同时成立），
+   *    所以树根必然是主播；选举与 STATE 到达之间的竞态另有兜底
+   *    （见 _handleState：对端已把我当上游时，我不能同时是它的上游）。
+   *
+   * hop 由 STATE 帧携带（19 字节：peerId(8) + parentId(8) + role(1) + hop(2)）：
+   * 主播是 0，选了上游之后自己是「上游 hop + 1」；
+   * 还不知道自己位置时是 HOP_UNKNOWN（= 还没进树，不能选别人做上游）。
    */
-  _betterParent(cand, cur) {
-    if (!cand) return false
-    if (!cur) {
-      // 还没有上游：对方不能比我旧（否则我该做它的上游）
-      return cand.role === 'pub' || cand.seq >= this.selfSeq
+  _electParent() {
+    let best = null
+    for (const [conn, p] of this.peers) {
+      if (!p.id || p.id.length !== 8) continue
+      if (Buffer.compare(p.id, this.peerId) === 0) continue
+      // 对端已经选了我做上游 -> 它是我的下游，不能同时当我的上游
+      if (p.parentId && this.peerId.equals(p.parentId)) continue
+      const ch = p.role === 'pub' ? 0 : p.hop
+      if (ch === HOP_UNKNOWN) continue // 还没进树的人不能当上游（否则可能互选成环）
+      if (!best || ch < best.hop || (ch === best.hop && Buffer.compare(p.id, best.id) < 0)) {
+        best = { conn, id: p.id, hop: ch }
+      }
     }
-    if (cand.role !== cur.role) return cand.role === 'pub'
-    if (cand.seq !== cur.seq) return cand.seq > cur.seq
-    if (cand.order !== cur.order) return cand.order < cur.order
-    if (!cand.id || !cur.id) return false
-    return Buffer.compare(cand.id, cur.id) < 0
+    if (!best) return
+    const newHop = best.hop + 1
+    if (this.parent === best.conn) {
+      // 上游没换，但上游的 hop 变了 -> 我自己的 hop 跟着变，要重新广播
+      if (this.hop !== newHop) {
+        this.hop = newHop
+        this._broadcastState()
+      }
+      return
+    }
+    // 换上游只接受「严格更靠近主播」的上游：hop 严格递减 => 不可能成环
+    if (this.parent && this.hop !== HOP_UNKNOWN && newHop >= this.hop) return
+    if (this.parent) this.children.delete(this.parent)
+    this.parent = best.conn
+    this.parentPeerId = best.id
+    this.hop = newHop
+    // 告诉对端「我选你做上游」：把 parentId 设成对端的 id
+    this._sendState(best.conn)
+    this._broadcastState()
   }
 
   /**
@@ -482,29 +655,27 @@ class P2PRoom extends EventEmitter {
       ? Buffer.from(payload.subarray(8, 16))
       : null
     peer.role = payload.length >= 17 && payload[16] === 1 ? 'pub' : 'peer'
+    // hop：到主播的跳数（HOP_UNKNOWN = 还没进树）
+    peer.hop = payload.length >= 19 ? payload.readUInt16BE(17) : HOP_UNKNOWN
     peer.seq = theirSeq
     peer.at = Date.now()
 
-    // 对端选了我做上游 -> 它是我的下游
+    // 对端选了我做上游 -> 它是我的下游；否则我不再往它推（避免同一份数据走多条路径）
     if (peer.parentId && this.peerId.equals(peer.parentId)) {
       this.children.add(conn)
-      this.pendingBootstrap.delete(conn)
-    } else if (peer.parentId) {
-      // 对端选了别的上游 -> 我不再往它推（避免同一份数据走多条路径）
+      if (this.parent === conn) {
+        // 互选成环兜底：对端已经把我当上游，我就不能再当它的上游。
+        // （hop 规则下这几乎不会发生，但选举与状态到达之间存在竞态，必须收口。）
+        this.parent = null
+        this.parentPeerId = null
+        this.hop = HOP_UNKNOWN
+      }
+    } else {
       this.children.delete(conn)
     }
 
-    // 上游选举（主播不会被选成别人的上游，它自己是源头）
-    if (this.role !== 'pub' && peer.id && peer.id.length === 8 && !this.children.has(conn)) {
-      const cur = this.parent ? this.peers.get(this.parent) : null
-      if (this._betterParent(peer, cur)) {
-        if (this.parent && this.parent !== conn) this.children.delete(this.parent)
-        this.parent = conn
-        this.parentPeerId = peer.id
-        // 告诉对端「我选你做上游」：把 parentId 设成对端的 id
-        this._sendState(conn)
-      }
-    }
+    // 上游选举（按 hop；主播是源头，不需要上游）
+    if (this.role !== 'pub') this._electParent()
 
     // 媒体关系不足 -> 继续在 DHT 里找 peer
     if (this.mediaRelations() < MIN_MEDIA_RELATIONS && this.swarm) {
@@ -526,6 +697,26 @@ class P2PRoom extends EventEmitter {
     if (seq <= 0 && !(flags & FLAG_BOOTSTRAP)) return // 序号 0 只属于 bootstrap
 
     if (flags & FLAG_BOOTSTRAP) {
+      // 兜底包先存下来：中继可以直接用它回答下游的 init 请求，
+      // 不必每次都等上游再绕一圈。
+      this.lastBootstrap = { seq, payload: Buffer.from(payload) }
+
+      // 转发给还在等初始化的下游。
+      // 注意：**不能因为我自己的 selfSeq 已经比它新就丢掉**——
+      // 中继早就收到了更靠后的直播包，bootstrap 对它自己是「过期」的，
+      // 但对落后的下游仍然是它唯一的续播手段（bootstrap 中继链就断在这里）。
+      const targets = new Set()
+      for (const child of [...this.pendingBootstrap]) targets.add(child)
+      for (const child of [...this.children]) {
+        const cp = this.peers.get(child)
+        if (cp && (cp.seq === 0 || cp.seq < seq)) targets.add(child)
+      }
+      for (const t of targets) {
+        if (!this.conns.has(t)) continue
+        this._writeFrame(t, FRAME_MEDIA, FLAG_BOOTSTRAP, seq, payload)
+        this.pendingBootstrap.delete(t)
+      }
+
       // 兜底包是「另一段流的开头」，只能在真正需要重新起步时用。
       // 如果它的序号还不如我手上的新（迟到的旧 bootstrap），直接丢掉：
       //  - 覆盖 selfSeq 会让连续序号倒退，之后的直播包全被判成过期而停流；
@@ -537,14 +728,6 @@ class P2PRoom extends EventEmitter {
       this.stats.bootstrapRecv += 1
       this.recvHigh = Math.max(this.recvHigh, seq)
       this.selfSeq = seq
-      // 把 bootstrap 转发给还在等初始化的下游
-      for (const child of [...this.children]) {
-        const cp = this.peers.get(child)
-        if (cp && (cp.seq === 0 || this.pendingBootstrap.has(child))) {
-          this._writeFrame(child, FRAME_MEDIA, FLAG_BOOTSTRAP, seq, payload)
-          this.pendingBootstrap.delete(child)
-        }
-      }
       this.emit('media', { seq, payload, flags, bootstrap: true })
       return
     }
@@ -556,6 +739,8 @@ class P2PRoom extends EventEmitter {
       // 一次补发能放大成上万帧（多 peer 场景实测过），把带宽和 CPU 全吃掉。
       // 判据是下游**广播的序号**：对方的序号 >= 这个包的序号，说明人家已经有了。
       this._cachePut(seq, payload)
+      this.stats.fillRecv += 1
+      this._noteFillSeq(seq)
       this._advance()
       for (const conn of this._pushFillTargets(seq)) {
         this._writeFrame(conn, FRAME_MEDIA, FLAG_FILL, seq, payload)
@@ -598,7 +783,7 @@ class P2PRoom extends EventEmitter {
       this.emit('media', { seq: next, payload: buf, flags: 0, bootstrap: false })
     }
     // 序号推进后要让下游知道「我这边有更新的包了」，
-    // 否则下游永远等不到被选中做上游（选举靠比较序号）。
+    // 否则下游永远等不到被选中做上游（上游选举靠 hop，hop 变了要广播）。
     if (advanced) this._broadcastState()
     // 缺口补齐了 -> 取消等待
     if (this.reqFrom && this.selfSeq >= this.reqFrom) {
@@ -681,19 +866,28 @@ class P2PRoom extends EventEmitter {
   _requestBootstrap() {
     this.reqFrom = 0
     this.gapSince = 0
-    if (this.parent) {
-      this._sendReq(this.parent, 0, 1, true)
-      return
-    }
-    // 没有上游 -> 看看能不能直接从别的 peer 要
-    for (const conn of this.conns) {
-      if (conn === this.parent) continue
-      const p = this.peers.get(conn)
-      if (p && p.seq > this.selfSeq) {
-        this._sendReq(conn, 0, 1, true)
-        return
+    const targets = []
+    if (this.parent && this.conns.has(this.parent)) targets.push(this.parent)
+    // 兜底：也向「更靠近主播」的 peer 要（它们更可能把 bootstrap 一路传下来）。
+    // 上游可能在恢复瞬间还没选好，只死等上游会把这一轮恢复直接废掉。
+    for (const [conn, p] of this.peers) {
+      if (targets.length >= 3) break
+      if (targets.includes(conn)) continue
+      if (p.role === 'pub') {
+        targets.push(conn)
+        break
+      }
+      if (p.hop !== HOP_UNKNOWN && this.hop !== HOP_UNKNOWN && p.hop < this.hop) {
+        targets.push(conn)
       }
     }
+    if (!targets.length) {
+      for (const conn of this.conns) {
+        targets.push(conn)
+        break
+      }
+    }
+    for (const t of targets) this._sendReq(t, 0, 1, true)
   }
 
   /** 收到 REQ：先从缓存满足，不够就往上游要 */
@@ -708,12 +902,20 @@ class P2PRoom extends EventEmitter {
         }
         return
       }
-      if (this.parent) {
-        this._sendReq(this.parent, wantSeq, count, true)
+      // 中继：
+      //  1) **登记请求方** —— 上游的 bootstrap 到达时要靠这份登记继续往下传，
+      //     否则中继链在第一跳就断掉（请求方永远等不到 bootstrap）；
+      //  2) 自己手上正好有新鲜的 bootstrap 就直接给它（省掉一圈往返）。
+      this.pendingBootstrap.add(conn)
+      if (this.lastBootstrap && this.lastBootstrap.seq >= this.selfSeq) {
+        this._writeFrame(conn, FRAME_MEDIA, FLAG_BOOTSTRAP, this.lastBootstrap.seq, this.lastBootstrap.payload)
+        this.stats.bootstrapSent += 1
+        this.pendingBootstrap.delete(conn)
         return
       }
-      // 中继且没有上游：把它加进「等 bootstrap」名单，主播的 bootstrap 到达时会转发
-      this.pendingBootstrap.add(conn)
+      if (this.parent) {
+        this._sendReq(this.parent, wantSeq, count, true)
+      }
       return
     }
 
@@ -788,7 +990,10 @@ class P2PRoom extends EventEmitter {
     if (next === 'pub') {
       this.parent = null
       this.parentPeerId = null
+      this.hop = 0 // 主播是树根
       this.children.clear()
+    } else {
+      this.hop = HOP_UNKNOWN
     }
     for (const conn of this.conns) this._sendState(conn)
   }
@@ -848,9 +1053,28 @@ class P2PRoom extends EventEmitter {
     try {
       if (this.swarm) await this.swarm.leave(this.topic)
     } catch { /* ignore */ }
-    try {
-      if (this.swarm) await this.swarm.destroy()
-    } catch { /* ignore */ }
+    if (this.swarm) {
+      if (this.ownsDht) {
+        try {
+          await this.swarm.destroy()
+        } catch { /* ignore */ }
+      } else {
+        // 共享 DHT 时**不能**用 swarm.destroy()：
+        // hyperswarm 的 destroy 会连带 `await this.dht.destroy({force})`，
+        // 把同一进程里其它房间共用的 DHT 一起打死（见 p2p-hub 的 _ensureDht）。
+        // 这里只关掉本房间的 DHT server 与连接，共享 DHT 留给它的持有者销毁。
+        try {
+          await this.swarm.server.close()
+        } catch { /* ignore */ }
+        for (const conn of [...(this.swarm.connections || [])]) {
+          try {
+            conn.destroy()
+          } catch { /* ignore */ }
+        }
+        this.swarm.suspended = true
+        this.swarm.destroyed = true
+      }
+    }
     try {
       if (this.dht && this.ownsDht) await this.dht.destroy()
     } catch { /* ignore */ }

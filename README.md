@@ -63,6 +63,7 @@ scripts/dht-node.js        self-hosted DHT bootstrap node (for peer discovery in
 scripts/p2p-test.js        P2P send/receive verification CLI (pub/sub)
 scripts/p2p-relay-test.js  deterministic relay-chain test (in-memory pipes wiring pub→mid→leaf, no network)
 scripts/p2p-mesh-test.js    same-machine N-peer mesh test (topology / coverage / continuity / frame-layer fault injection, 9 hard assertions)
+scripts/p2p-mesh-recovery-test.js  same-machine N-peer dropout / re-mesh test (random outages, re-join, catch-up, tree rebuild, 27 hard assertions)
 ```
 
 ## Live pipeline (P2P)
@@ -95,15 +96,19 @@ The publisher is only the source; viewers may relay for each other, and whoever 
 | --- | --- |
 | `0x01 FRAME_MEDIA` | Media packet. `seq` = packet sequence number; `flags` bit0 = `FILL` (backfill packet, does not advance contiguity), bit1 = `BOOTSTRAP` (init segment + keyframe tail fallback packet) |
 | `0x02 FRAME_REQ` | Request for packets. `seq` = wanted starting sequence number, payload = `count(u32) \| wantInit(u8)` |
-| `0x03 FRAME_STATE` | State exchange after a link is up. `seq` = highest sequence number received contiguously, payload = `peerId(8) \| parentId(8) \| role(1)` |
+| `0x03 FRAME_STATE` | State exchange after a link is up. `seq` = highest sequence number received contiguously, payload = `peerId(8) \| parentId(8) \| role(1) \| hop(2)` |
 
 `parentId` holds **"the peerId of the parent I picked"**, so "the peer set its parentId to me" means the peer chose me as its upstream, i.e. I am the peer's downstream.
+`hop` (u16BE, offset 17) is the **distance to the publisher**: the publisher is 0, a peer that picked an upstream is "upstream hop + 1", and a peer that does not yet know its place in the tree sends `HOP_UNKNOWN = 0xffff`.
 
-**Tree topology**: every peer has exactly one upstream (parent = the connected peer with the largest sequence number) and may have several downstreams. Data only flows from larger to smaller sequence numbers (`seq` strictly decreasing => a cycle is impossible). Upstream election priority: publisher > larger sequence number > earlier connection > smaller peerId (the last rule rules out mutually choosing each other).
+**Tree topology**: every peer has exactly one upstream (parent) and may have several downstreams.
+Upstream election is done by **hop** (the distance to the only data source, the publisher): the publisher counts as hop 0, the smallest hop among the candidates wins (ties broken by peerId), a candidate whose hop is still unknown cannot become an upstream, and switching upstream is only accepted for a **strictly closer** peer.
+Both sides apply the same rule: A picking B requires `B.hop + 1 < A.hop` and B picking A requires `A.hop + 1 < B.hop`, which cannot both hold, so the peers **cannot mutually choose each other** and the tree root is always the publisher; a race between the election and a late STATE frame is covered by a fallback (if the peer already treats me as its upstream, I cannot be its upstream at the same time).
+> Earlier versions ranked candidates by "who already has an upstream" or "who has the larger sequence number". Those are **relational** orderings and each side computed them locally, so two peers could pick each other (the 30-peer baseline showed 22 such cycles, and peers inside a cycle received no live data at all). Election now uses hop.
 
 **Backfill**: every node caches the packets it has received within a window (the most recent 200 packets and no more than 5 seconds by default) and answers a `REQ` from that cache; packets missing from the cache are requested further upstream. The publisher is the only role that can supply the "init segment + keyframe tail" (the `BOOTSTRAP` packet), and relays forward `wantInit` requests upstream.
 
-**Connection count**: each room keeps at most **7** peer connections (when exceeded, the peer that is neither upstream nor downstream and has the smallest sequence number is evicted); while the number of **media relations (upstream + downstream) is below 4**, the room periodically calls `swarm.flush()` to keep looking for peers in the DHT.
+**Connection count**: each room keeps at most **7** peer connections (when exceeded, a redundant connection that is neither upstream nor downstream is evicted: connections that already picked somebody else as their upstream go first, and among them the one with the larger hop (farther from the publisher) is evicted first, while a peer whose **hop is still unknown is evicted last** — it may be about to join the tree; the publisher's own connections are never evicted); while the number of **media relations (upstream + downstream) is below 4**, the room periodically calls `swarm.flush()` to keep looking for peers in the DHT.
 
 **Late join**: when a peer connects, the publisher sends it a dedicated `BOOTSTRAP` (init segment + contiguous bytes starting from the most recent keyframe Cluster). The renderer receives a `P2P_RESET` along with the `BOOTSTRAP` and must rebuild the `MediaSource` before appending the new stream — concatenating two stream segments makes decoding fail.
 
@@ -297,8 +302,8 @@ Scope: **30 peer instances on a single machine** (same IP, same NAT) joined thro
 node scripts\dht-node.js --host 127.0.0.1 --port 49737
 
 # 30 peers in one room (the script has hard assertions and exits non-zero if any fails)
-node scripts\p2p-mesh-test.js --peers 30 --room mesh30e#k9 --bootstrap 127.0.0.1:49737 `
-  --port-base 49800 --publish-count 30 --interval 400 --settle-ms 150000 --chunk-size 20000 `
+node scripts\p2p-mesh-test.js --peers 30 --room mesh30h#k9 --bootstrap 127.0.0.1:49737 `
+  --port-base 49910 --publish-count 30 --interval 400 --settle-ms 150000 --chunk-size 20000 `
   --out evidence\mesh30-report.json
 ```
 
@@ -311,8 +316,8 @@ The script carries **9 hard assertions**; all 9 passed in this run:
 | Every upstream chain roots at the publisher | Pass | root set = {publisher} |
 | 100 % coverage | Pass | 29/29 viewers received all 30 fragments; 0 partial, 0 empty |
 | Content equality (sha256) | Pass | 29/29 match the publisher's sha256 |
-| One peer with both gaps > 0 and filled > 0 | Pass | #2: gaps +1 / filled +2 (constructed, see below) |
-| The gap caused by the injected loss is repaired by a backfill | Pass | victim #10 lost seq=1 and received **FILL frames carrying seq=1** (6 backfill frames in total); final missing = [] |
+| One peer with both gaps > 0 and filled > 0 | Pass | #1: gaps +1 / filled +2 (constructed, see below) |
+| The gap caused by the injected loss is repaired by a backfill | Pass | victim #11 lost seq=1 and received **FILL frames carrying seq=1** (3 backfill frames in total); final missing = [] |
 | Both frame-layer injections actually fired | Pass | downstream loss ×1 (seq=1) + upstream loss ×1 (seq=4) |
 | Stale packets are recognised and do not trigger the bootstrap fallback | Pass | stale +3 == 3 injections, bootstrapRecv +0 in the same window |
 
@@ -320,18 +325,25 @@ Measured numbers (`evidence/mesh30-report.json`):
 
 | Metric | Result |
 | --- | --- |
-| Time to a stable mesh | 61.4 s (converged early) |
+| Time to a stable mesh | 67.4 s (converged early) |
 | Coverage / content equality | 29/29 complete, 29/29 sha256 identical (publisher sha256 `7bf6e0ec…`) |
 | Relay topology | all 29 viewers have an upstream: upstream = publisher **7**, **upstream = another viewer 22** (so those 22 viewers received the stream through viewer relaying, not by connecting to the publisher) |
-| Relaying nodes / max tree depth | 17 / 4 (depth histogram 1:7, 2:12, 3:8, 4:2) |
-| Connection churn | 3192 connect events, 3010 close events; 14 peers reached `MAX_PEERS = 7` at some point |
-| Frame-layer injection ① (downstream loss) | #2 → #10, seq=1 dropped |
-| Frame-layer injection ② (upstream loss) | #0 → #2, seq=4 dropped (target #2 had already backfilled someone else) |
-| Gap repair | #10 gaps +3, received 6 backfill frames (one of them carrying seq=1), ended with 0 missing |
-| Same peer in both roles | #2 was both a victim (gaps +1) and a backfiller (filled +2) |
+| Relaying nodes / max tree depth | 7 / 2 (depth histogram 1:7, 2:22) |
+| Connection churn | 3066 connect events, 2872 close events; 21 peers reached `MAX_PEERS = 7` at some point |
+| Frame-layer injection ① (downstream loss) | #1 → #11, seq=1 dropped |
+| Frame-layer injection ② (upstream loss) | #0 → #1, seq=4 dropped (target #1 had already backfilled someone else) |
+| Gap repair | #11 gaps +2, received 3 backfill frames (one of them carrying seq=1), ended with 0 missing |
+| Same peer in both roles | #1 was both a victim (gaps +1) and a backfiller (filled +2) |
 | Stale filtering | old packet seq=29 replayed to #0 three times → stale 0→3, bootstrapRecv 0→0 |
 
-About `MAX_PEERS = 7` (**it was not raised to make the test pass**): the publisher can connect to at most 7 peers, so the remaining 22 viewers can only be reached through viewer relaying. That is why the relay tree reaches depth 4 and why the run shows 3192 connect / 3010 close events. This is the real behaviour under the current cap, not a defect verdict; making the tree flatter for 30 viewers would need the connection cap to be evaluated as a **separate spec change** (not done here).
+> These numbers come from a re-run **after the upstream election was changed to hop-based**
+> ("distance to the publisher"). The earlier run had tree depth 4 and 17 relaying nodes;
+> with hop the tree converges flatter (depth 2, 7 relaying nodes), because choosing an
+> upstream now only depends on "how far am I from the publisher" instead of jittery
+> signals such as "whoever has the higher sequence number" or "whoever already has an
+> upstream". See the next section for the two real protocol bugs this work uncovered.
+
+About `MAX_PEERS = 7` (**it was not raised to make the test pass**): the publisher can connect to at most 7 peers, so the remaining 22 viewers can only be reached through viewer relaying. That is why the relay tree reaches depth 2 and why the run shows 3066 connect / 2872 close events. This is the real behaviour under the current cap, not a defect verdict; making the tree flatter for 30 viewers would need the connection cap to be evaluated as a **separate spec change** (not done here).
 
 ⚠️ Scope:
 - **All 30 peers run on one machine**, sharing one IP and one NAT, so what was verified is
@@ -343,6 +355,127 @@ About `MAX_PEERS = 7` (**it was not raised to make the test pass**): the publish
 - the fragments are synthetic — **no** real camera was used (see the camera results above);
 - fault injection happens at the **frame layer** (monkey-patching `_writeFrame` to drop one frame),
   not via TCP/`tc` packet loss, so it does not cover real network loss.
+
+## Dropout and re-mesh results (30 peers on one machine, random outages, 2026-12-24)
+
+Scope: **30 peer instances on a single machine** (same IP, same NAT) joined through a **self-hosted DHT bootstrap node** running on that machine. This is a **same-machine 30-instance mesh** — **not** cross-machine and **not** cross-NAT. The fragments are synthetic (20,000 B each, 400 ms apart), so only protocol behaviour is exercised (dropout, re-joining, relay-tree rebuild, backfill / bootstrap resync); decoding and picture correctness are out of scope.
+
+### How a dropout and a recovery are defined
+
+- **A dropout is a torn-down transport**: `swarm.leave(topic)` (no longer discoverable via the DHT) plus
+  dropping every connection, while the **room state is kept** (peerId / selfSeq / backfill cache),
+  so after the recovery the peer is still *the same viewer* rather than a stranger starting from zero;
+- **The DHT is not destroyed**: `swarm.destroy()` also destroys `dht.destroy()`, which would kill every
+  other room in the same process, and a destroyed DHT cannot be used to re-join. Hence
+  `leave(topic)` + disconnect + `swarm.suspended` instead;
+- **The publisher (idx 0) never drops out** — the whole stream depends on it; a publisher dropout is a different scenario;
+- Random outages use a **fixed seed 20261224** (recorded in the report); each round drops 5 random viewers,
+  with outage windows of 3 s and 12 s;
+- When a dropped peer has **no downstream peers**, "the downstream re-elects an upstream" is recorded as
+  **not triggered (SKIP)** rather than as a pass.
+
+### Reproducing
+
+```powershell
+# Start a DHT bootstrap node on one machine
+node scripts\dht-node.js --host 127.0.0.1 --port 49737
+
+# 30 peers with random outages -> re-mesh (hard assertions; non-zero exit if any fails)
+node scripts\p2p-mesh-recovery-test.js --peers 30 --room meshrec30h#k9 `
+  --bootstrap 127.0.0.1:49737 --port-base 49940 --settle-ms 180000 --interval 400 `
+  --chunk-size 20000 --drop-count 5 --outage-ms 3000,12000 --seed 20261224 `
+  --recover-ms 60000 --catchup-ms 60000 --out evidence\mesh-recovery-report.json
+```
+
+The script carries **27 hard assertions**; all 27 passed in this run:
+
+| Assertion | Result | Evidence |
+| --- | --- | --- |
+| Baseline mesh health | Pass | gate passed in 1 ms: publisher has 7 connections / 7 children, 0 viewers without an upstream, 0 cycles, 0 non-publisher roots |
+| Baseline data | Pass | data gate 500 ms, 29/29 viewers received data; baseline 29/29 complete, 0 mismatched fragments |
+| The remaining viewers keep streaming during an outage | Pass | 24 online viewers complete and sha256-identical in both rounds |
+| Dropped peers re-join | Pass | 523 ms (round 1), 530 ms (round 2), measured from the transport resume |
+| Dropped peers catch up with the live edge | Pass | 1533 ms (round 1), 5205 ms (round 2); the criterion is **new fragments actually received**, not just `selfSeq` |
+| The relay tree is rebuilt after recovery | Pass | both rounds: 29/29 with an upstream, no cycles, no non-publisher roots |
+| Content equality after recovery (sha256) | Pass | 0 mismatched fragments in both rounds |
+| Original downstream peers lose the old upstream and re-attach | Pass | 8 (round 1) and 3 (round 2) downstream peers: lost during the outage, valid upstream afterwards |
+| Dropped peers keep their identity and room state | Pass | peerId unchanged, `selfSeq` still increasing (7→28, 28→79) |
+| Recovery mode (backfill *or* resync) | Pass | 5/5 backfilled in the short outage, 5/5 resynced in the long one, 0 left unrecovered |
+
+Measured numbers (`evidence/mesh-recovery-report.json`):
+
+| Metric | Round 1 (3 s outage) | Round 2 (12 s outage) |
+| --- | --- | --- |
+| Dropped viewers | #28 #20 #15 #2 #11 | #9 #26 #16 #28 #13 |
+| Remaining viewers during the outage | 24/24 complete, 0 mismatches | 24/24 complete, 0 mismatches |
+| Time to re-join | 523 ms | 530 ms |
+| Catch-up time (by new fragments) | 1533 ms | 5205 ms |
+| Recovery mode | 5/5 **backfilled** (gap 8-16, 8~9 in-gap backfill frames per peer) | 5/5 **bootstrap resync** (`bootstrapRecv+1`) |
+| Missing / wrong fragments afterwards | 0 missing, 0 wrong | 41~43 historical fragments missing, **0 wrong** |
+| Topology afterwards | 29/29 with an upstream, 0 cycles, 0 non-publisher roots | 29/29 with an upstream, 0 cycles, 0 non-publisher roots |
+| Original downstream re-attached | 8 peers, all valid afterwards, 0 missing | 3 peers, all valid afterwards, 0 missing |
+
+Additionally: time to a stable mesh 32.2 s; 8 more fragments were published in the closing phase and
+**29/29 viewers (including the dropped ones) received new fragments**.
+
+### Backfill vs resync: two different recovery paths
+
+- **Short outages (inside the backfill cache window) are backfilled**: every missing sequence in the gap
+  is proven by a **FILL frame carrying that sequence** (the script checks the received fill sequences
+  actually contain the gap range instead of merely counting backfill frames). After that, nothing is
+  missing and every fragment is sha256-identical;
+- **Long outages (beyond the 200-packet / 5 s backfill cache) fall back to a bootstrap resync**: the
+  bootstrap packet is "the init segment + keyframe tail"; it pushes the continuity counter straight to
+  the watermark and **skips the missing media**, so the recovered peer **still misses its historical
+  fragments** (41~43 in this run). It does, however, contain **no wrong fragments** (0 mismatches) and
+  it reconnects to the live edge.
+
+⚠️ So **a bootstrap resync is not content recovery**. What this run verifies is "the peer can re-join,
+can reach the live edge again, and every frame it receives is correct" — **not** "all historical
+fragments were restored".
+
+### Two real protocol bugs this work uncovered
+
+Before this round, the 30-peer dropout/recovery scenario did **not** pass; two defects were found and fixed
+(both are covered by the regression suite):
+
+1. **Upstream election could pick each other and form cycles**: the old rule sorted candidates by
+   "does the candidate already have an upstream" — but that is a *relation*, not an identity, and each
+   side computes it locally: A thinks "B has an upstream, so B is better", B thinks "A has an upstream,
+   so A is better" → A↔B elect each other. The 30-peer baseline showed **22 cycles**, and peers inside
+   a cycle never received the live stream. Election now uses **hop (the distance to the publisher)**:
+   the publisher is 0, and a peer that has chosen an upstream is "upstream hop + 1". Both sides apply the
+   same rule, and A choosing B requires `B.hop+1 < A.hop` while B choosing A requires `A.hop+1 < B.hop` —
+   both cannot hold at once, so **mutual election cannot happen**. The cost: the STATE payload grows
+   from 17 to 19 bytes (2 extra bytes carrying the hop).
+2. **The bootstrap relay chain broke at the first hop**: when a relay forwarded a `wantInit` request
+   upstream it did not register the requester in its "waiting for bootstrap" list, and the bootstrap
+   fallback packet was then dropped at the first hop (`seq <= selfSeq` returned early), leaving peers
+   that were down for 12 s stuck at their old sequence and unable to reach the live edge. Relays now
+   register the requester when forwarding, and they **forward the bootstrap even when they are already
+   ahead of it** (a relay has usually received later live packets, so the bootstrap is "stale" for the
+   relay itself, yet it is still the only way for a lagging downstream peer to resume).
+
+Two smaller fixes came along the way: `_pickVictim()` no longer evicts the publisher's connection
+(the 30-peer run had shown the publisher being squeezed out, leaving everyone without data), and
+`stop()` no longer calls `swarm.destroy()` when the DHT is shared (that would have killed the DHT of
+every other room in the same process).
+
+### Scope and limitations
+
+⚠️ Scope:
+- **All 30 peers run on one machine**, sharing one IP and one NAT, so what was verified is
+  "protocol-level dropout, re-join and relay-tree rebuild"; it is **not** a cross-machine or cross-NAT result;
+- the DHT here is the **locally hosted bootstrap node** (127.0.0.1:49737) — a different thing from the
+  "public DHT bootstrap" section above; do not mix the two conclusions;
+- a dropout is a **protocol-level transport disconnect** (simulated), not a real network failure
+  (cable pull, NAT timeout, ISP outage);
+- this run verified protocol behaviour only; decoding / MSE playback / picture correctness at 30 viewers were **not** verified;
+- the fragments are synthetic — **no** real camera was used (see the camera results above);
+- `MAX_PEERS = 7` **was not raised to make the test pass**: the publisher can connect to at most 7 peers
+  and the remaining viewers can only be reached through relays — that is the real result under the current spec;
+- "the remaining viewers keep streaming" only covers the *other* viewers; the dropped peer itself is
+  handled by the backfill / resync rules above.
 
 ## Troubleshooting
 

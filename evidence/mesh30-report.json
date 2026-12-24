@@ -1,19 +1,19 @@
 {
   "meta": {
-    "generatedAt": "2026-12-24T09:32:52.395Z",
+    "generatedAt": "2026-12-24T12:14:01.128Z",
     "peerCount": 30,
-    "roomId": "mesh30e#k9",
+    "roomId": "mesh30h#k9",
     "bootstrap": "127.0.0.1:49737",
     "portRange": [
-      49800,
-      49829
+      49910,
+      49939
     ],
     "maxPeers": 7,
     "chunkSource": "synthetic",
     "published": 30,
     "intervalMs": 400,
-    "settleMs": 61448,
-    "publishMs": 12284,
+    "settleMs": 67413,
+    "publishMs": 12314,
     "publisherSha256": "7bf6e0ecda683357c67f57be02884176bccf6f514ea8cd5fd0490f99f156323e",
     "scope": "同机 N 实例组网（同一 IP / 同一 NAT），非跨 NAT"
   },
@@ -63,7 +63,7 @@
       {
         "idx": 0,
         "role": "pub",
-        "peerId": "b90fa9d5aee7c9cf",
+        "peerId": "48b2ed8b68bc2cb9",
         "parent": null,
         "children": 7,
         "conns": 7,
@@ -73,8 +73,8 @@
       {
         "idx": 1,
         "role": "peer",
-        "peerId": "d63c21c53327f4e1",
-        "parent": "b90fa9d5aee7c9cf",
+        "peerId": "378369c846ae2353",
+        "parent": "48b2ed8b68bc2cb9",
         "children": 2,
         "conns": 7,
         "selfSeq": 0,
@@ -83,19 +83,19 @@
       {
         "idx": 2,
         "role": "peer",
-        "peerId": "c0537936410c38ad",
-        "parent": "b90fa9d5aee7c9cf",
-        "children": 4,
-        "conns": 6,
+        "peerId": "db055dcee80f4341",
+        "parent": "48b2ed8b68bc2cb9",
+        "children": 1,
+        "conns": 7,
         "selfSeq": 0,
         "relayed": 0
       },
       {
         "idx": 3,
         "role": "peer",
-        "peerId": "3a4f933a76d228b2",
-        "parent": "b90fa9d5aee7c9cf",
-        "children": 0,
+        "peerId": "45d7a4c5d84ed2d9",
+        "parent": "48b2ed8b68bc2cb9",
+        "children": 5,
         "conns": 7,
         "selfSeq": 0,
         "relayed": 0
@@ -103,29 +103,29 @@
       {
         "idx": 4,
         "role": "peer",
-        "peerId": "a608d4a0e2775859",
-        "parent": "b90fa9d5aee7c9cf",
-        "children": 1,
-        "conns": 4,
+        "peerId": "40089f6806e2a217",
+        "parent": "48b2ed8b68bc2cb9",
+        "children": 5,
+        "conns": 7,
         "selfSeq": 0,
         "relayed": 0
       },
       {
         "idx": 5,
         "role": "peer",
-        "peerId": "e71f425b4fab7704",
-        "parent": "b90fa9d5aee7c9cf",
-        "children": 1,
-        "conns": 5,
+        "peerId": "0dd4921b30d8b8dd",
+        "parent": "48b2ed8b68bc2cb9",
+        "children": 2,
+        "conns": 7,
         "selfSeq": 0,
         "relayed": 0
       },
       {
         "idx": 6,
         "role": "peer",
-        "peerId": "761f18bd4a546b6a",
-        "parent": "b90fa9d5aee7c9cf",
-        "children": 2,
+        "peerId": "2826d62fc7325742",
+        "parent": "48b2ed8b68bc2cb9",
+        "children": 1,
         "conns": 7,
         "selfSeq": 0,
         "relayed": 0
@@ -133,28 +133,28 @@
       {
         "idx": 7,
         "role": "peer",
-        "peerId": "c1d96402f38902a6",
-        "parent": "b90fa9d5aee7c9cf",
-        "children": 2,
-        "conns": 4,
+        "peerId": "b938347359901592",
+        "parent": "48b2ed8b68bc2cb9",
+        "children": 6,
+        "conns": 7,
         "selfSeq": 0,
         "relayed": 0
       },
       {
         "idx": 8,
         "role": "peer",
-        "peerId": "4b472648e4015502",
-        "parent": "c1d96402f38902a6",
+        "peerId": "4282f4e7cd7f3bcc",
+        "parent": "40089f6806e2a217",
         "children": 0,
-        "conns": 7,
+        "conns": 5,
         "selfSeq": 0,
         "relayed": 0
       },
       {
         "idx": 9,
         "role": "peer",
-        "peerId": "6e4ac4c94aeca02d",
-        "parent": "d63c21c53327f4e1",
+        "peerId": "62102b54db53cdc6",
+        "parent": "b938347359901592",
         "children": 0,
         "conns": 7,
         "selfSeq": 0,
@@ -163,29 +163,29 @@
       {
         "idx": 10,
         "role": "peer",
-        "peerId": "ecd8ce0430d1caa4",
-        "parent": "c0537936410c38ad",
+        "peerId": "6168849971d94ea8",
+        "parent": "b938347359901592",
         "children": 0,
-        "conns": 4,
+        "conns": 6,
         "selfSeq": 0,
         "relayed": 0
       },
       {
         "idx": 11,
         "role": "peer",
-        "peerId": "6fd28ac1a475cd46",
-        "parent": "e71f425b4fab7704",
-        "children": 1,
-        "conns": 7,
+        "peerId": "14ffb251ca55a7cf",
+        "parent": "378369c846ae2353",
+        "children": 0,
+        "conns": 4,
         "selfSeq": 0,
         "relayed": 0
       },
       {
         "idx": 12,
         "role": "peer",
-        "peerId": "1890baa4bdf78295",
-        "parent": "c0537936410c38ad",
-        "children": 2,
+        "peerId": "fe1f2728cdd0babe",
+        "parent": "b938347359901592",
+        "children": 0,
         "conns": 7,
         "selfSeq": 0,
         "relayed": 0
@@ -193,68 +193,68 @@
       {
         "idx": 13,
         "role": "peer",
-        "peerId": "0dbc02959b283a2c",
-        "parent": "d63c21c53327f4e1",
-        "children": 1,
-        "conns": 7,
-        "selfSeq": 0,
-        "relayed": 0
-      },
-      {
-        "idx": 14,
-        "role": "peer",
-        "peerId": "2515940a7543ae6a",
-        "parent": "761f18bd4a546b6a",
-        "children": 2,
-        "conns": 6,
-        "selfSeq": 0,
-        "relayed": 0
-      },
-      {
-        "idx": 15,
-        "role": "peer",
-        "peerId": "0a98507d67344615",
-        "parent": "c0537936410c38ad",
-        "children": 1,
-        "conns": 7,
-        "selfSeq": 0,
-        "relayed": 0
-      },
-      {
-        "idx": 16,
-        "role": "peer",
-        "peerId": "3ca52915bde27440",
-        "parent": "a608d4a0e2775859",
+        "peerId": "615f13f912160c75",
+        "parent": "45d7a4c5d84ed2d9",
         "children": 0,
         "conns": 5,
         "selfSeq": 0,
         "relayed": 0
       },
       {
-        "idx": 17,
+        "idx": 14,
         "role": "peer",
-        "peerId": "f8b7751a9f9c9e96",
-        "parent": "761f18bd4a546b6a",
-        "children": 1,
-        "conns": 6,
+        "peerId": "888eb0ae30465532",
+        "parent": "378369c846ae2353",
+        "children": 0,
+        "conns": 7,
         "selfSeq": 0,
         "relayed": 0
       },
       {
-        "idx": 18,
+        "idx": 15,
         "role": "peer",
-        "peerId": "a7f796fd3d6ff597",
-        "parent": "1890baa4bdf78295",
+        "peerId": "fac97e7a70903f62",
+        "parent": "b938347359901592",
+        "children": 0,
+        "conns": 5,
+        "selfSeq": 0,
+        "relayed": 0
+      },
+      {
+        "idx": 16,
+        "role": "peer",
+        "peerId": "25e81de8e4aed818",
+        "parent": "40089f6806e2a217",
         "children": 0,
         "conns": 6,
         "selfSeq": 0,
         "relayed": 0
       },
       {
+        "idx": 17,
+        "role": "peer",
+        "peerId": "0939b551e706128c",
+        "parent": "b938347359901592",
+        "children": 0,
+        "conns": 7,
+        "selfSeq": 0,
+        "relayed": 0
+      },
+      {
+        "idx": 18,
+        "role": "peer",
+        "peerId": "ad3cd622bfdbe425",
+        "parent": "45d7a4c5d84ed2d9",
+        "children": 0,
+        "conns": 7,
+        "selfSeq": 0,
+        "relayed": 0
+      },
+      {
         "idx": 19,
         "role": "peer",
-        "peerId": "34ba7b427d0141a4",
-        "parent": "0a98507d67344615",
+        "peerId": "8b7e87a8d69263fc",
+        "parent": "2826d62fc7325742",
         "children": 0,
         "conns": 7,
         "selfSeq": 0,
@@ -263,78 +263,78 @@
       {
         "idx": 20,
         "role": "peer",
-        "peerId": "afa4ea248d149933",
-        "parent": "c1d96402f38902a6",
-        "children": 0,
-        "conns": 5,
-        "selfSeq": 0,
-        "relayed": 0
-      },
-      {
-        "idx": 21,
-        "role": "peer",
-        "peerId": "5e14d271e0fb6cfd",
-        "parent": "f8b7751a9f9c9e96",
-        "children": 0,
-        "conns": 5,
-        "selfSeq": 0,
-        "relayed": 0
-      },
-      {
-        "idx": 22,
-        "role": "peer",
-        "peerId": "4cdbf186b826e51c",
-        "parent": "0dbc02959b283a2c",
-        "children": 0,
-        "conns": 6,
-        "selfSeq": 0,
-        "relayed": 0
-      },
-      {
-        "idx": 23,
-        "role": "peer",
-        "peerId": "7feccb0cd40888c5",
-        "parent": "1890baa4bdf78295",
-        "children": 2,
-        "conns": 6,
-        "selfSeq": 0,
-        "relayed": 0
-      },
-      {
-        "idx": 24,
-        "role": "peer",
-        "peerId": "7681e8387ed76be6",
-        "parent": "6fd28ac1a475cd46",
-        "children": 0,
-        "conns": 6,
-        "selfSeq": 0,
-        "relayed": 0
-      },
-      {
-        "idx": 25,
-        "role": "peer",
-        "peerId": "bf8323ffd1a4a12c",
-        "parent": "2515940a7543ae6a",
-        "children": 0,
-        "conns": 4,
-        "selfSeq": 0,
-        "relayed": 0
-      },
-      {
-        "idx": 26,
-        "role": "peer",
-        "peerId": "c5a050dfe6eea5a1",
-        "parent": "c0537936410c38ad",
+        "peerId": "3f91dcc2daeee888",
+        "parent": "40089f6806e2a217",
         "children": 0,
         "conns": 7,
         "selfSeq": 0,
         "relayed": 0
       },
       {
+        "idx": 21,
+        "role": "peer",
+        "peerId": "66d3e176f4fcdfba",
+        "parent": "45d7a4c5d84ed2d9",
+        "children": 0,
+        "conns": 7,
+        "selfSeq": 0,
+        "relayed": 0
+      },
+      {
+        "idx": 22,
+        "role": "peer",
+        "peerId": "d6815e1af85622d6",
+        "parent": "b938347359901592",
+        "children": 0,
+        "conns": 7,
+        "selfSeq": 0,
+        "relayed": 0
+      },
+      {
+        "idx": 23,
+        "role": "peer",
+        "peerId": "89481d3f9dd1a3ac",
+        "parent": "0dd4921b30d8b8dd",
+        "children": 0,
+        "conns": 7,
+        "selfSeq": 0,
+        "relayed": 0
+      },
+      {
+        "idx": 24,
+        "role": "peer",
+        "peerId": "957c0e4e4e9f10ba",
+        "parent": "40089f6806e2a217",
+        "children": 0,
+        "conns": 7,
+        "selfSeq": 0,
+        "relayed": 0
+      },
+      {
+        "idx": 25,
+        "role": "peer",
+        "peerId": "e4386d420f1136d8",
+        "parent": "db055dcee80f4341",
+        "children": 0,
+        "conns": 5,
+        "selfSeq": 0,
+        "relayed": 0
+      },
+      {
+        "idx": 26,
+        "role": "peer",
+        "peerId": "36ffe951a9c729c1",
+        "parent": "0dd4921b30d8b8dd",
+        "children": 0,
+        "conns": 6,
+        "selfSeq": 0,
+        "relayed": 0
+      },
+      {
         "idx": 27,
         "role": "peer",
-        "peerId": "ccc36f444b44b1d3",
-        "parent": "7feccb0cd40888c5",
+        "peerId": "3808d8815f03e832",
+        "parent": "40089f6806e2a217",
         "children": 0,
         "conns": 7,
         "selfSeq": 0,
@@ -343,8 +343,8 @@
       {
         "idx": 28,
         "role": "peer",
-        "peerId": "046f3c7c2b799dbb",
-        "parent": "7feccb0cd40888c5",
+        "peerId": "aa69d9feef14bda7",
+        "parent": "45d7a4c5d84ed2d9",
         "children": 0,
         "conns": 7,
         "selfSeq": 0,
@@ -353,10 +353,10 @@
       {
         "idx": 29,
         "role": "peer",
-        "peerId": "ccb95c743d07f051",
-        "parent": "2515940a7543ae6a",
+        "peerId": "3d1354ad3a4fdc31",
+        "parent": "45d7a4c5d84ed2d9",
         "children": 0,
-        "conns": 6,
+        "conns": 5,
         "selfSeq": 0,
         "relayed": 0
       }
@@ -364,41 +364,39 @@
     "withParent": 29,
     "parentIsPub": 7,
     "parentIsPeer": 22,
-    "relaysActive": 17,
-    "maxDepth": 4,
+    "relaysActive": 7,
+    "maxDepth": 2,
     "depthHistogram": {
       "0": 1,
       "1": 7,
-      "2": 12,
-      "3": 8,
-      "4": 2
+      "2": 22
     },
     "cycles": [],
-    "totalConnectEvents": 3192,
-    "totalCloseEvents": 3010,
-    "peersAtCap": 14,
+    "totalConnectEvents": 3066,
+    "totalCloseEvents": 2872,
+    "peersAtCap": 21,
     "connHistogram": {
-      "4": 4,
+      "4": 1,
       "5": 4,
-      "6": 8,
-      "7": 14
+      "6": 5,
+      "7": 20
     }
   },
   "injection": {
     "dropUpstream": {
       "fired": 1,
       "seq": 4,
-      "target": "c0537936410c38ad",
-      "armedIdx": 2,
-      "targetIdx": 2
+      "target": "378369c846ae2353",
+      "armedIdx": 1,
+      "targetIdx": 1
     },
     "dropDownstream": {
       "fired": 1,
       "seq": 1,
-      "target": "ecd8ce0430d1caa4",
-      "childIdx": 10,
-      "victimIdx": 10,
-      "parentIdx": 2
+      "target": "14ffb251ca55a7cf",
+      "childIdx": 11,
+      "victimIdx": 11,
+      "parentIdx": 1
     },
     "stale": {
       "peerIdx": 0,
@@ -424,13 +422,13 @@
         "relayed": 0
       }
     },
-    "midIdx": 2,
+    "midIdx": 1,
     "upstreamIdx": 0,
-    "childIdx": 10,
-    "victimIdx": 10,
-    "constructedIdx": 2,
+    "childIdx": 11,
+    "victimIdx": 11,
+    "constructedIdx": 1,
     "samePeerIdx": [
-      2
+      1
     ]
   },
   "assertions": [
@@ -462,12 +460,12 @@
     {
       "name": "同一个 peer 上 gaps>0 且 filled>0（既缺过包，也给别人补发过）",
       "ok": true,
-      "detail": "#2(gaps+1,filled+2)；注入②构造目标=#2"
+      "detail": "#1(gaps+1,filled+2)；注入②构造目标=#1"
     },
     {
       "name": "注入丢包造成的缺口被补发修复（受害者 gaps>0 且收到过该序号的 FILL 帧）",
       "ok": true,
-      "detail": "victim=#10 gaps +3，丢的是 seq=1，收到补发 6 次（其中含 seq=1：true），最终 missing=[]"
+      "detail": "victim=#11 gaps +2，丢的是 seq=1，收到补发 3 次（其中含 seq=1：true），最终 missing=[]"
     },
     {
       "name": "两段帧层注入都命中（下游丢包 1 次 + 上游丢包 1 次）",
@@ -484,7 +482,7 @@
     {
       "idx": 0,
       "role": "pub",
-      "peerId": "b90fa9d5aee7c9cf",
+      "peerId": "48b2ed8b68bc2cb9",
       "parent": null,
       "parentIdx": null,
       "children": 7,
@@ -563,70 +561,46 @@
       "contentSha": null,
       "contentMatch": null,
       "stats": {
-        "bytesIn": 63826,
-        "bytesOut": 4229681,
+        "bytesIn": 64418,
+        "bytesOut": 4230115,
         "peers": 7,
         "framesOut": 428,
-        "framesIn": 233,
+        "framesIn": 237,
         "published": 30,
         "relayed": 0,
         "stale": 3,
         "gaps": 0,
         "filled": 2,
+        "fillRecv": 0,
         "bootstrapSent": 0,
         "bootstrapRecv": 0
       },
       "fillRecv": 0,
       "fillSeqs": [],
       "fillSent": 2,
-      "reqRecv": 7,
+      "reqRecv": 2,
       "reqSent": 0,
       "gapEvents": [],
       "reqSamples": [
         {
           "want": 3,
           "count": 14,
-          "from": "c0537936"
+          "from": "378369c8"
         },
         {
           "want": 4,
           "count": 16,
-          "from": "c0537936"
-        },
-        {
-          "want": 6,
-          "count": 14,
-          "from": "c1d96402"
-        },
-        {
-          "want": 6,
-          "count": 14,
-          "from": "761f18bd"
-        },
-        {
-          "want": 6,
-          "count": 14,
-          "from": "e71f425b"
-        },
-        {
-          "want": 6,
-          "count": 14,
-          "from": "e71f425b"
-        },
-        {
-          "want": 6,
-          "count": 14,
-          "from": "e71f425b"
+          "from": "378369c8"
         }
       ],
       "fillSamples": [
         {
           "seq": 4,
-          "to": "c0537936"
+          "to": "378369c8"
         },
         {
           "seq": 5,
-          "to": "c0537936"
+          "to": "378369c8"
         }
       ],
       "bootstrapMedia": 0,
@@ -641,15 +615,15 @@
     {
       "idx": 1,
       "role": "peer",
-      "peerId": "d63c21c53327f4e1",
-      "parent": "b90fa9d5aee7c9cf",
+      "peerId": "378369c846ae2353",
+      "parent": "48b2ed8b68bc2cb9",
       "parentIdx": 0,
       "children": 2,
       "conns": 7,
       "maxConns": 7,
       "hitCap": 1,
-      "connectEvents": 109,
-      "closeEvents": 102,
+      "connectEvents": 96,
+      "closeEvents": 89,
       "depth": 1,
       "cycle": false,
       "selfSeq": 30,
@@ -660,16 +634,101 @@
       "contentSha": "7bf6e0ecda683357c67f57be02884176bccf6f514ea8cd5fd0490f99f156323e",
       "contentMatch": true,
       "stats": {
-        "bytesIn": 606477,
-        "bytesOut": 1310830,
+        "bytesIn": 625287,
+        "bytesOut": 1290867,
         "peers": 7,
-        "framesOut": 385,
-        "framesIn": 411,
+        "framesOut": 367,
+        "framesIn": 310,
         "published": 0,
-        "relayed": 62,
+        "relayed": 60,
+        "stale": 0,
+        "gaps": 1,
+        "filled": 2,
+        "fillRecv": 2,
+        "bootstrapSent": 0,
+        "bootstrapRecv": 0
+      },
+      "fillRecv": 2,
+      "fillSeqs": [
+        4,
+        5
+      ],
+      "fillSent": 4,
+      "reqRecv": 1,
+      "reqSent": 2,
+      "gapEvents": [
+        {
+          "from": 4,
+          "at": 1798114423403
+        }
+      ],
+      "reqSamples": [
+        {
+          "want": 1,
+          "count": 16,
+          "from": "14ffb251"
+        }
+      ],
+      "fillSamples": [
+        {
+          "seq": 1,
+          "to": "14ffb251"
+        },
+        {
+          "seq": 2,
+          "to": "14ffb251"
+        },
+        {
+          "seq": 4,
+          "to": "14ffb251"
+        },
+        {
+          "seq": 4,
+          "to": "888eb0ae"
+        }
+      ],
+      "bootstrapMedia": 0,
+      "deltas": {
+        "gaps": 1,
+        "filled": 2,
+        "stale": 0,
+        "fillRecv": 2,
+        "bootstrapRecv": 0
+      }
+    },
+    {
+      "idx": 2,
+      "role": "peer",
+      "peerId": "db055dcee80f4341",
+      "parent": "48b2ed8b68bc2cb9",
+      "parentIdx": 0,
+      "children": 1,
+      "conns": 7,
+      "maxConns": 7,
+      "hitCap": 1,
+      "connectEvents": 99,
+      "closeEvents": 92,
+      "depth": 1,
+      "cycle": false,
+      "selfSeq": 30,
+      "recvHigh": 30,
+      "received": 30,
+      "missing": [],
+      "missingExclInjection": [],
+      "contentSha": "7bf6e0ecda683357c67f57be02884176bccf6f514ea8cd5fd0490f99f156323e",
+      "contentMatch": true,
+      "stats": {
+        "bytesIn": 605529,
+        "bytesOut": 610716,
+        "peers": 7,
+        "framesOut": 342,
+        "framesIn": 321,
+        "published": 0,
+        "relayed": 30,
         "stale": 0,
         "gaps": 0,
         "filled": 0,
+        "fillRecv": 0,
         "bootstrapSent": 0,
         "bootstrapRecv": 0
       },
@@ -691,116 +750,17 @@
       }
     },
     {
-      "idx": 2,
-      "role": "peer",
-      "peerId": "c0537936410c38ad",
-      "parent": "b90fa9d5aee7c9cf",
-      "parentIdx": 0,
-      "children": 4,
-      "conns": 6,
-      "maxConns": 6,
-      "hitCap": 0,
-      "connectEvents": 102,
-      "closeEvents": 96,
-      "depth": 1,
-      "cycle": false,
-      "selfSeq": 30,
-      "recvHigh": 30,
-      "received": 30,
-      "missing": [],
-      "missingExclInjection": [],
-      "contentSha": "7bf6e0ecda683357c67f57be02884176bccf6f514ea8cd5fd0490f99f156323e",
-      "contentMatch": true,
-      "stats": {
-        "bytesIn": 624986,
-        "bytesOut": 2510375,
-        "peers": 6,
-        "framesOut": 404,
-        "framesIn": 325,
-        "published": 0,
-        "relayed": 124,
-        "stale": 0,
-        "gaps": 1,
-        "filled": 2,
-        "bootstrapSent": 0,
-        "bootstrapRecv": 0
-      },
-      "fillRecv": 2,
-      "fillSeqs": [
-        4,
-        5
-      ],
-      "fillSent": 10,
-      "reqRecv": 1,
-      "reqSent": 2,
-      "gapEvents": [
-        {
-          "from": 4,
-          "at": 1798104754700
-        }
-      ],
-      "reqSamples": [
-        {
-          "want": 1,
-          "count": 16,
-          "from": "ecd8ce04"
-        }
-      ],
-      "fillSamples": [
-        {
-          "seq": 1,
-          "to": "ecd8ce04"
-        },
-        {
-          "seq": 2,
-          "to": "ecd8ce04"
-        },
-        {
-          "seq": 4,
-          "to": "ecd8ce04"
-        },
-        {
-          "seq": 4,
-          "to": "1890baa4"
-        },
-        {
-          "seq": 4,
-          "to": "0a98507d"
-        },
-        {
-          "seq": 4,
-          "to": "c5a050df"
-        },
-        {
-          "seq": 5,
-          "to": "ecd8ce04"
-        },
-        {
-          "seq": 5,
-          "to": "1890baa4"
-        }
-      ],
-      "bootstrapMedia": 0,
-      "deltas": {
-        "gaps": 1,
-        "filled": 2,
-        "stale": 0,
-        "fillRecv": 2,
-        "bootstrapRecv": 0
-      }
-    },
-    {
       "idx": 3,
       "role": "peer",
-      "peerId": "3a4f933a76d228b2",
-      "parent": "b90fa9d5aee7c9cf",
+      "peerId": "45d7a4c5d84ed2d9",
+      "parent": "48b2ed8b68bc2cb9",
       "parentIdx": 0,
-      "children": 0,
+      "children": 5,
       "conns": 7,
       "maxConns": 7,
       "hitCap": 1,
-      "connectEvents": 120,
-      "closeEvents": 113,
+      "connectEvents": 98,
+      "closeEvents": 91,
       "depth": 1,
       "cycle": false,
       "selfSeq": 30,
@@ -811,16 +771,17 @@
       "contentSha": "7bf6e0ecda683357c67f57be02884176bccf6f514ea8cd5fd0490f99f156323e",
       "contentMatch": true,
       "stats": {
-        "bytesIn": 606188,
-        "bytesOut": 30275,
+        "bytesIn": 605700,
+        "bytesOut": 3012561,
         "peers": 7,
-        "framesOut": 332,
-        "framesIn": 394,
+        "framesOut": 467,
+        "framesIn": 330,
         "published": 0,
-        "relayed": 1,
+        "relayed": 150,
         "stale": 0,
         "gaps": 0,
         "filled": 0,
+        "fillRecv": 0,
         "bootstrapSent": 0,
         "bootstrapRecv": 0
       },
@@ -844,15 +805,15 @@
     {
       "idx": 4,
       "role": "peer",
-      "peerId": "a608d4a0e2775859",
-      "parent": "b90fa9d5aee7c9cf",
+      "peerId": "40089f6806e2a217",
+      "parent": "48b2ed8b68bc2cb9",
       "parentIdx": 0,
-      "children": 1,
-      "conns": 4,
-      "maxConns": 4,
-      "hitCap": 0,
-      "connectEvents": 110,
-      "closeEvents": 106,
+      "children": 5,
+      "conns": 7,
+      "maxConns": 7,
+      "hitCap": 1,
+      "connectEvents": 98,
+      "closeEvents": 91,
       "depth": 1,
       "cycle": false,
       "selfSeq": 30,
@@ -863,16 +824,17 @@
       "contentSha": "7bf6e0ecda683357c67f57be02884176bccf6f514ea8cd5fd0490f99f156323e",
       "contentMatch": true,
       "stats": {
-        "bytesIn": 604029,
-        "bytesOut": 627626,
-        "peers": 4,
-        "framesOut": 263,
-        "framesIn": 267,
+        "bytesIn": 605529,
+        "bytesOut": 3012594,
+        "peers": 7,
+        "framesOut": 468,
+        "framesIn": 321,
         "published": 0,
-        "relayed": 31,
+        "relayed": 150,
         "stale": 0,
         "gaps": 0,
         "filled": 0,
+        "fillRecv": 0,
         "bootstrapSent": 0,
         "bootstrapRecv": 0
       },
@@ -896,15 +858,15 @@
     {
       "idx": 5,
       "role": "peer",
-      "peerId": "e71f425b4fab7704",
-      "parent": "b90fa9d5aee7c9cf",
+      "peerId": "0dd4921b30d8b8dd",
+      "parent": "48b2ed8b68bc2cb9",
       "parentIdx": 0,
-      "children": 1,
-      "conns": 5,
-      "maxConns": 5,
-      "hitCap": 0,
-      "connectEvents": 115,
-      "closeEvents": 110,
+      "children": 2,
+      "conns": 7,
+      "maxConns": 7,
+      "hitCap": 1,
+      "connectEvents": 99,
+      "closeEvents": 92,
       "depth": 1,
       "cycle": false,
       "selfSeq": 30,
@@ -915,56 +877,32 @@
       "contentSha": "7bf6e0ecda683357c67f57be02884176bccf6f514ea8cd5fd0490f99f156323e",
       "contentMatch": true,
       "stats": {
-        "bytesIn": 605421,
-        "bytesOut": 669168,
-        "peers": 5,
-        "framesOut": 315,
-        "framesIn": 351,
+        "bytesIn": 605263,
+        "bytesOut": 1211400,
+        "peers": 7,
+        "framesOut": 380,
+        "framesIn": 307,
         "published": 0,
-        "relayed": 31,
+        "relayed": 60,
         "stale": 0,
         "gaps": 0,
-        "filled": 2,
+        "filled": 0,
+        "fillRecv": 0,
         "bootstrapSent": 0,
         "bootstrapRecv": 0
       },
       "fillRecv": 0,
       "fillSeqs": [],
-      "fillSent": 2,
-      "reqRecv": 3,
-      "reqSent": 3,
+      "fillSent": 0,
+      "reqRecv": 0,
+      "reqSent": 0,
       "gapEvents": [],
-      "reqSamples": [
-        {
-          "want": 6,
-          "count": 14,
-          "from": "6fd28ac1"
-        },
-        {
-          "want": 6,
-          "count": 14,
-          "from": "6fd28ac1"
-        },
-        {
-          "want": 4,
-          "count": 16,
-          "from": "046f3c7c"
-        }
-      ],
-      "fillSamples": [
-        {
-          "seq": 4,
-          "to": "046f3c7c"
-        },
-        {
-          "seq": 5,
-          "to": "046f3c7c"
-        }
-      ],
+      "reqSamples": [],
+      "fillSamples": [],
       "bootstrapMedia": 0,
       "deltas": {
         "gaps": 0,
-        "filled": 2,
+        "filled": 0,
         "stale": 0,
         "fillRecv": 0,
         "bootstrapRecv": 0
@@ -973,15 +911,15 @@
     {
       "idx": 6,
       "role": "peer",
-      "peerId": "761f18bd4a546b6a",
-      "parent": "b90fa9d5aee7c9cf",
+      "peerId": "2826d62fc7325742",
+      "parent": "48b2ed8b68bc2cb9",
       "parentIdx": 0,
-      "children": 2,
+      "children": 1,
       "conns": 7,
       "maxConns": 7,
       "hitCap": 1,
-      "connectEvents": 108,
-      "closeEvents": 101,
+      "connectEvents": 106,
+      "closeEvents": 99,
       "depth": 1,
       "cycle": false,
       "selfSeq": 30,
@@ -992,46 +930,32 @@
       "contentSha": "7bf6e0ecda683357c67f57be02884176bccf6f514ea8cd5fd0490f99f156323e",
       "contentMatch": true,
       "stats": {
-        "bytesIn": 606975,
-        "bytesOut": 1290835,
+        "bytesIn": 605434,
+        "bytesOut": 611244,
         "peers": 7,
-        "framesOut": 385,
-        "framesIn": 441,
+        "framesOut": 358,
+        "framesIn": 316,
         "published": 0,
-        "relayed": 62,
+        "relayed": 30,
         "stale": 0,
         "gaps": 0,
-        "filled": 2,
+        "filled": 0,
+        "fillRecv": 0,
         "bootstrapSent": 0,
         "bootstrapRecv": 0
       },
       "fillRecv": 0,
       "fillSeqs": [],
-      "fillSent": 2,
-      "reqRecv": 1,
-      "reqSent": 1,
+      "fillSent": 0,
+      "reqRecv": 0,
+      "reqSent": 0,
       "gapEvents": [],
-      "reqSamples": [
-        {
-          "want": 4,
-          "count": 16,
-          "from": "7feccb0c"
-        }
-      ],
-      "fillSamples": [
-        {
-          "seq": 4,
-          "to": "7feccb0c"
-        },
-        {
-          "seq": 5,
-          "to": "7feccb0c"
-        }
-      ],
+      "reqSamples": [],
+      "fillSamples": [],
       "bootstrapMedia": 0,
       "deltas": {
         "gaps": 0,
-        "filled": 2,
+        "filled": 0,
         "stale": 0,
         "fillRecv": 0,
         "bootstrapRecv": 0
@@ -1040,15 +964,15 @@
     {
       "idx": 7,
       "role": "peer",
-      "peerId": "c1d96402f38902a6",
-      "parent": "b90fa9d5aee7c9cf",
+      "peerId": "b938347359901592",
+      "parent": "48b2ed8b68bc2cb9",
       "parentIdx": 0,
-      "children": 2,
-      "conns": 4,
-      "maxConns": 4,
-      "hitCap": 0,
-      "connectEvents": 107,
-      "closeEvents": 103,
+      "children": 6,
+      "conns": 7,
+      "maxConns": 7,
+      "hitCap": 1,
+      "connectEvents": 32,
+      "closeEvents": 25,
       "depth": 1,
       "cycle": false,
       "selfSeq": 30,
@@ -1059,46 +983,32 @@
       "contentSha": "7bf6e0ecda683357c67f57be02884176bccf6f514ea8cd5fd0490f99f156323e",
       "contentMatch": true,
       "stats": {
-        "bytesIn": 604374,
-        "bytesOut": 1308090,
-        "peers": 4,
-        "framesOut": 297,
-        "framesIn": 288,
+        "bytesIn": 604712,
+        "bytesOut": 3610836,
+        "peers": 7,
+        "framesOut": 432,
+        "framesIn": 278,
         "published": 0,
-        "relayed": 63,
+        "relayed": 180,
         "stale": 0,
         "gaps": 0,
-        "filled": 2,
+        "filled": 0,
+        "fillRecv": 0,
         "bootstrapSent": 0,
         "bootstrapRecv": 0
       },
       "fillRecv": 0,
       "fillSeqs": [],
-      "fillSent": 2,
-      "reqRecv": 1,
-      "reqSent": 1,
+      "fillSent": 0,
+      "reqRecv": 0,
+      "reqSent": 0,
       "gapEvents": [],
-      "reqSamples": [
-        {
-          "want": 4,
-          "count": 16,
-          "from": "a7f796fd"
-        }
-      ],
-      "fillSamples": [
-        {
-          "seq": 4,
-          "to": "a7f796fd"
-        },
-        {
-          "seq": 5,
-          "to": "a7f796fd"
-        }
-      ],
+      "reqSamples": [],
+      "fillSamples": [],
       "bootstrapMedia": 0,
       "deltas": {
         "gaps": 0,
-        "filled": 2,
+        "filled": 0,
         "stale": 0,
         "fillRecv": 0,
         "bootstrapRecv": 0
@@ -1107,15 +1017,15 @@
     {
       "idx": 8,
       "role": "peer",
-      "peerId": "4b472648e4015502",
-      "parent": "c1d96402f38902a6",
-      "parentIdx": 7,
+      "peerId": "4282f4e7cd7f3bcc",
+      "parent": "40089f6806e2a217",
+      "parentIdx": 4,
       "children": 0,
-      "conns": 7,
-      "maxConns": 7,
-      "hitCap": 1,
-      "connectEvents": 114,
-      "closeEvents": 107,
+      "conns": 6,
+      "maxConns": 5,
+      "hitCap": 0,
+      "connectEvents": 110,
+      "closeEvents": 104,
       "depth": 2,
       "cycle": false,
       "selfSeq": 30,
@@ -1126,16 +1036,17 @@
       "contentSha": "7bf6e0ecda683357c67f57be02884176bccf6f514ea8cd5fd0490f99f156323e",
       "contentMatch": true,
       "stats": {
-        "bytesIn": 605457,
-        "bytesOut": 10137,
-        "peers": 7,
-        "framesOut": 327,
-        "framesIn": 351,
+        "bytesIn": 605244,
+        "bytesOut": 9570,
+        "peers": 6,
+        "framesOut": 290,
+        "framesIn": 306,
         "published": 0,
         "relayed": 0,
         "stale": 0,
         "gaps": 0,
         "filled": 0,
+        "fillRecv": 0,
         "bootstrapSent": 0,
         "bootstrapRecv": 0
       },
@@ -1159,15 +1070,15 @@
     {
       "idx": 9,
       "role": "peer",
-      "peerId": "6e4ac4c94aeca02d",
-      "parent": "d63c21c53327f4e1",
-      "parentIdx": 1,
+      "peerId": "62102b54db53cdc6",
+      "parent": "b938347359901592",
+      "parentIdx": 7,
       "children": 0,
       "conns": 7,
       "maxConns": 7,
       "hitCap": 1,
-      "connectEvents": 114,
-      "closeEvents": 107,
+      "connectEvents": 116,
+      "closeEvents": 109,
       "depth": 2,
       "cycle": false,
       "selfSeq": 30,
@@ -1178,16 +1089,17 @@
       "contentSha": "7bf6e0ecda683357c67f57be02884176bccf6f514ea8cd5fd0490f99f156323e",
       "contentMatch": true,
       "stats": {
-        "bytesIn": 605967,
-        "bytesOut": 50103,
+        "bytesIn": 605776,
+        "bytesOut": 10659,
         "peers": 7,
-        "framesOut": 327,
-        "framesIn": 381,
+        "framesOut": 323,
+        "framesIn": 334,
         "published": 0,
-        "relayed": 2,
+        "relayed": 0,
         "stale": 0,
         "gaps": 0,
         "filled": 0,
+        "fillRecv": 0,
         "bootstrapSent": 0,
         "bootstrapRecv": 0
       },
@@ -1211,235 +1123,14 @@
     {
       "idx": 10,
       "role": "peer",
-      "peerId": "ecd8ce0430d1caa4",
-      "parent": "c0537936410c38ad",
-      "parentIdx": 2,
+      "peerId": "6168849971d94ea8",
+      "parent": "b938347359901592",
+      "parentIdx": 7,
       "children": 0,
-      "conns": 4,
-      "maxConns": 4,
+      "conns": 6,
+      "maxConns": 6,
       "hitCap": 0,
-      "connectEvents": 111,
-      "closeEvents": 107,
-      "depth": 2,
-      "cycle": false,
-      "selfSeq": 30,
-      "recvHigh": 30,
-      "received": 30,
-      "missing": [],
-      "missingExclInjection": [],
-      "contentSha": "7bf6e0ecda683357c67f57be02884176bccf6f514ea8cd5fd0490f99f156323e",
-      "contentMatch": true,
-      "stats": {
-        "bytesIn": 703927,
-        "bytesOut": 7168,
-        "peers": 4,
-        "framesOut": 232,
-        "framesIn": 266,
-        "published": 0,
-        "relayed": 0,
-        "stale": 0,
-        "gaps": 3,
-        "filled": 0,
-        "bootstrapSent": 0,
-        "bootstrapRecv": 0
-      },
-      "fillRecv": 6,
-      "fillSeqs": [
-        1,
-        2,
-        4,
-        5,
-        4,
-        5
-      ],
-      "fillSent": 0,
-      "reqRecv": 0,
-      "reqSent": 2,
-      "gapEvents": [
-        {
-          "from": 1,
-          "at": 1798104753472
-        },
-        {
-          "from": 4,
-          "at": 1798104754716
-        },
-        {
-          "from": 4,
-          "at": 1798104754730
-        }
-      ],
-      "reqSamples": [],
-      "fillSamples": [],
-      "bootstrapMedia": 0,
-      "deltas": {
-        "gaps": 3,
-        "filled": 0,
-        "stale": 0,
-        "fillRecv": 6,
-        "bootstrapRecv": 0
-      }
-    },
-    {
-      "idx": 11,
-      "role": "peer",
-      "peerId": "6fd28ac1a475cd46",
-      "parent": "e71f425b4fab7704",
-      "parentIdx": 5,
-      "children": 1,
-      "conns": 7,
-      "maxConns": 7,
-      "hitCap": 1,
-      "connectEvents": 106,
-      "closeEvents": 99,
-      "depth": 2,
-      "cycle": false,
-      "selfSeq": 30,
-      "recvHigh": 30,
-      "received": 30,
-      "missing": [],
-      "missingExclInjection": [],
-      "contentSha": "7bf6e0ecda683357c67f57be02884176bccf6f514ea8cd5fd0490f99f156323e",
-      "contentMatch": true,
-      "stats": {
-        "bytesIn": 605433,
-        "bytesOut": 690403,
-        "peers": 7,
-        "framesOut": 355,
-        "framesIn": 351,
-        "published": 0,
-        "relayed": 32,
-        "stale": 0,
-        "gaps": 0,
-        "filled": 2,
-        "bootstrapSent": 0,
-        "bootstrapRecv": 0
-      },
-      "fillRecv": 0,
-      "fillSeqs": [],
-      "fillSent": 2,
-      "reqRecv": 2,
-      "reqSent": 2,
-      "gapEvents": [],
-      "reqSamples": [
-        {
-          "want": 4,
-          "count": 16,
-          "from": "ecd8ce04"
-        },
-        {
-          "want": 6,
-          "count": 14,
-          "from": "7681e838"
-        }
-      ],
-      "fillSamples": [
-        {
-          "seq": 4,
-          "to": "ecd8ce04"
-        },
-        {
-          "seq": 5,
-          "to": "ecd8ce04"
-        }
-      ],
-      "bootstrapMedia": 0,
-      "deltas": {
-        "gaps": 0,
-        "filled": 2,
-        "stale": 0,
-        "fillRecv": 0,
-        "bootstrapRecv": 0
-      }
-    },
-    {
-      "idx": 12,
-      "role": "peer",
-      "peerId": "1890baa4bdf78295",
-      "parent": "c0537936410c38ad",
-      "parentIdx": 2,
-      "children": 2,
-      "conns": 7,
-      "maxConns": 7,
-      "hitCap": 1,
       "connectEvents": 107,
-      "closeEvents": 100,
-      "depth": 2,
-      "cycle": false,
-      "selfSeq": 30,
-      "recvHigh": 30,
-      "received": 30,
-      "missing": [],
-      "missingExclInjection": [],
-      "contentSha": "7bf6e0ecda683357c67f57be02884176bccf6f514ea8cd5fd0490f99f156323e",
-      "contentMatch": true,
-      "stats": {
-        "bytesIn": 646817,
-        "bytesOut": 1270709,
-        "peers": 7,
-        "framesOut": 380,
-        "framesIn": 433,
-        "published": 0,
-        "relayed": 63,
-        "stale": 0,
-        "gaps": 2,
-        "filled": 0,
-        "bootstrapSent": 0,
-        "bootstrapRecv": 0
-      },
-      "fillRecv": 2,
-      "fillSeqs": [
-        4,
-        5
-      ],
-      "fillSent": 3,
-      "reqRecv": 0,
-      "reqSent": 0,
-      "gapEvents": [
-        {
-          "from": 4,
-          "at": 1798104754731
-        },
-        {
-          "from": 4,
-          "at": 1798104754732
-        }
-      ],
-      "reqSamples": [],
-      "fillSamples": [
-        {
-          "seq": 4,
-          "to": "a7f796fd"
-        },
-        {
-          "seq": 4,
-          "to": "7feccb0c"
-        },
-        {
-          "seq": 5,
-          "to": "ccc36f44"
-        }
-      ],
-      "bootstrapMedia": 0,
-      "deltas": {
-        "gaps": 2,
-        "filled": 0,
-        "stale": 0,
-        "fillRecv": 2,
-        "bootstrapRecv": 0
-      }
-    },
-    {
-      "idx": 13,
-      "role": "peer",
-      "peerId": "0dbc02959b283a2c",
-      "parent": "d63c21c53327f4e1",
-      "parentIdx": 1,
-      "children": 1,
-      "conns": 7,
-      "maxConns": 7,
-      "hitCap": 1,
-      "connectEvents": 108,
       "closeEvents": 101,
       "depth": 2,
       "cycle": false,
@@ -1451,16 +1142,189 @@
       "contentSha": "7bf6e0ecda683357c67f57be02884176bccf6f514ea8cd5fd0490f99f156323e",
       "contentMatch": true,
       "stats": {
-        "bytesIn": 605899,
-        "bytesOut": 610371,
-        "peers": 7,
-        "framesOut": 351,
-        "framesIn": 377,
+        "bytesIn": 605130,
+        "bytesOut": 9438,
+        "peers": 6,
+        "framesOut": 286,
+        "framesIn": 300,
         "published": 0,
-        "relayed": 30,
+        "relayed": 0,
         "stale": 0,
         "gaps": 0,
         "filled": 0,
+        "fillRecv": 0,
+        "bootstrapSent": 0,
+        "bootstrapRecv": 0
+      },
+      "fillRecv": 0,
+      "fillSeqs": [],
+      "fillSent": 0,
+      "reqRecv": 0,
+      "reqSent": 0,
+      "gapEvents": [],
+      "reqSamples": [],
+      "fillSamples": [],
+      "bootstrapMedia": 0,
+      "deltas": {
+        "gaps": 0,
+        "filled": 0,
+        "stale": 0,
+        "fillRecv": 0,
+        "bootstrapRecv": 0
+      }
+    },
+    {
+      "idx": 11,
+      "role": "peer",
+      "peerId": "14ffb251ca55a7cf",
+      "parent": "378369c846ae2353",
+      "parentIdx": 1,
+      "children": 0,
+      "conns": 4,
+      "maxConns": 4,
+      "hitCap": 0,
+      "connectEvents": 104,
+      "closeEvents": 100,
+      "depth": 2,
+      "cycle": false,
+      "selfSeq": 30,
+      "recvHigh": 30,
+      "received": 30,
+      "missing": [],
+      "missingExclInjection": [],
+      "contentSha": "7bf6e0ecda683357c67f57be02884176bccf6f514ea8cd5fd0490f99f156323e",
+      "contentMatch": true,
+      "stats": {
+        "bytesIn": 624028,
+        "bytesOut": 7213,
+        "peers": 4,
+        "framesOut": 219,
+        "framesIn": 243,
+        "published": 0,
+        "relayed": 0,
+        "stale": 0,
+        "gaps": 2,
+        "filled": 0,
+        "fillRecv": 3,
+        "bootstrapSent": 0,
+        "bootstrapRecv": 0
+      },
+      "fillRecv": 3,
+      "fillSeqs": [
+        1,
+        2,
+        4
+      ],
+      "fillSent": 0,
+      "reqRecv": 0,
+      "reqSent": 1,
+      "gapEvents": [
+        {
+          "from": 1,
+          "at": 1798114422187
+        },
+        {
+          "from": 4,
+          "at": 1798114423421
+        }
+      ],
+      "reqSamples": [],
+      "fillSamples": [],
+      "bootstrapMedia": 0,
+      "deltas": {
+        "gaps": 2,
+        "filled": 0,
+        "stale": 0,
+        "fillRecv": 3,
+        "bootstrapRecv": 0
+      }
+    },
+    {
+      "idx": 12,
+      "role": "peer",
+      "peerId": "fe1f2728cdd0babe",
+      "parent": "b938347359901592",
+      "parentIdx": 7,
+      "children": 0,
+      "conns": 7,
+      "maxConns": 7,
+      "hitCap": 1,
+      "connectEvents": 109,
+      "closeEvents": 102,
+      "depth": 2,
+      "cycle": false,
+      "selfSeq": 30,
+      "recvHigh": 30,
+      "received": 30,
+      "missing": [],
+      "missingExclInjection": [],
+      "contentSha": "7bf6e0ecda683357c67f57be02884176bccf6f514ea8cd5fd0490f99f156323e",
+      "contentMatch": true,
+      "stats": {
+        "bytesIn": 605529,
+        "bytesOut": 10824,
+        "peers": 7,
+        "framesOut": 328,
+        "framesIn": 321,
+        "published": 0,
+        "relayed": 0,
+        "stale": 0,
+        "gaps": 0,
+        "filled": 0,
+        "fillRecv": 0,
+        "bootstrapSent": 0,
+        "bootstrapRecv": 0
+      },
+      "fillRecv": 0,
+      "fillSeqs": [],
+      "fillSent": 0,
+      "reqRecv": 0,
+      "reqSent": 0,
+      "gapEvents": [],
+      "reqSamples": [],
+      "fillSamples": [],
+      "bootstrapMedia": 0,
+      "deltas": {
+        "gaps": 0,
+        "filled": 0,
+        "stale": 0,
+        "fillRecv": 0,
+        "bootstrapRecv": 0
+      }
+    },
+    {
+      "idx": 13,
+      "role": "peer",
+      "peerId": "615f13f912160c75",
+      "parent": "45d7a4c5d84ed2d9",
+      "parentIdx": 3,
+      "children": 0,
+      "conns": 5,
+      "maxConns": 5,
+      "hitCap": 0,
+      "connectEvents": 112,
+      "closeEvents": 107,
+      "depth": 2,
+      "cycle": false,
+      "selfSeq": 30,
+      "recvHigh": 30,
+      "received": 30,
+      "missing": [],
+      "missingExclInjection": [],
+      "contentSha": "7bf6e0ecda683357c67f57be02884176bccf6f514ea8cd5fd0490f99f156323e",
+      "contentMatch": true,
+      "stats": {
+        "bytesIn": 604560,
+        "bytesOut": 8811,
+        "peers": 5,
+        "framesOut": 267,
+        "framesIn": 270,
+        "published": 0,
+        "relayed": 0,
+        "stale": 0,
+        "gaps": 0,
+        "filled": 0,
+        "fillRecv": 0,
         "bootstrapSent": 0,
         "bootstrapRecv": 0
       },
@@ -1484,15 +1348,15 @@
     {
       "idx": 14,
       "role": "peer",
-      "peerId": "2515940a7543ae6a",
-      "parent": "761f18bd4a546b6a",
-      "parentIdx": 6,
-      "children": 2,
-      "conns": 6,
-      "maxConns": 6,
-      "hitCap": 0,
-      "connectEvents": 103,
-      "closeEvents": 97,
+      "peerId": "888eb0ae30465532",
+      "parent": "378369c846ae2353",
+      "parentIdx": 1,
+      "children": 0,
+      "conns": 7,
+      "maxConns": 7,
+      "hitCap": 1,
+      "connectEvents": 109,
+      "closeEvents": 102,
       "depth": 2,
       "cycle": false,
       "selfSeq": 30,
@@ -1503,16 +1367,77 @@
       "contentSha": "7bf6e0ecda683357c67f57be02884176bccf6f514ea8cd5fd0490f99f156323e",
       "contentMatch": true,
       "stats": {
-        "bytesIn": 605899,
-        "bytesOut": 1229689,
-        "peers": 6,
-        "framesOut": 346,
-        "framesIn": 377,
+        "bytesIn": 605700,
+        "bytesOut": 10692,
+        "peers": 7,
+        "framesOut": 324,
+        "framesIn": 330,
         "published": 0,
-        "relayed": 61,
+        "relayed": 0,
+        "stale": 0,
+        "gaps": 1,
+        "filled": 0,
+        "fillRecv": 1,
+        "bootstrapSent": 0,
+        "bootstrapRecv": 0
+      },
+      "fillRecv": 1,
+      "fillSeqs": [
+        4
+      ],
+      "fillSent": 0,
+      "reqRecv": 0,
+      "reqSent": 0,
+      "gapEvents": [
+        {
+          "from": 4,
+          "at": 1798114423421
+        }
+      ],
+      "reqSamples": [],
+      "fillSamples": [],
+      "bootstrapMedia": 0,
+      "deltas": {
+        "gaps": 1,
+        "filled": 0,
+        "stale": 0,
+        "fillRecv": 1,
+        "bootstrapRecv": 0
+      }
+    },
+    {
+      "idx": 15,
+      "role": "peer",
+      "peerId": "fac97e7a70903f62",
+      "parent": "b938347359901592",
+      "parentIdx": 7,
+      "children": 0,
+      "conns": 5,
+      "maxConns": 5,
+      "hitCap": 0,
+      "connectEvents": 112,
+      "closeEvents": 107,
+      "depth": 2,
+      "cycle": false,
+      "selfSeq": 30,
+      "recvHigh": 30,
+      "received": 30,
+      "missing": [],
+      "missingExclInjection": [],
+      "contentSha": "7bf6e0ecda683357c67f57be02884176bccf6f514ea8cd5fd0490f99f156323e",
+      "contentMatch": true,
+      "stats": {
+        "bytesIn": 604522,
+        "bytesOut": 8580,
+        "peers": 5,
+        "framesOut": 260,
+        "framesIn": 268,
+        "published": 0,
+        "relayed": 0,
         "stale": 0,
         "gaps": 0,
         "filled": 0,
+        "fillRecv": 0,
         "bootstrapSent": 0,
         "bootstrapRecv": 0
       },
@@ -1534,100 +1459,17 @@
       }
     },
     {
-      "idx": 15,
-      "role": "peer",
-      "peerId": "0a98507d67344615",
-      "parent": "c0537936410c38ad",
-      "parentIdx": 2,
-      "children": 1,
-      "conns": 7,
-      "maxConns": 7,
-      "hitCap": 1,
-      "connectEvents": 106,
-      "closeEvents": 99,
-      "depth": 2,
-      "cycle": false,
-      "selfSeq": 30,
-      "recvHigh": 30,
-      "received": 30,
-      "missing": [],
-      "missingExclInjection": [],
-      "contentSha": "7bf6e0ecda683357c67f57be02884176bccf6f514ea8cd5fd0490f99f156323e",
-      "contentMatch": true,
-      "stats": {
-        "bytesIn": 705474,
-        "bytesOut": 690384,
-        "peers": 7,
-        "framesOut": 354,
-        "framesIn": 357,
-        "published": 0,
-        "relayed": 34,
-        "stale": 0,
-        "gaps": 3,
-        "filled": 0,
-        "bootstrapSent": 0,
-        "bootstrapRecv": 0
-      },
-      "fillRecv": 4,
-      "fillSeqs": [
-        4,
-        5,
-        4,
-        5
-      ],
-      "fillSent": 3,
-      "reqRecv": 0,
-      "reqSent": 1,
-      "gapEvents": [
-        {
-          "from": 4,
-          "at": 1798104754718
-        },
-        {
-          "from": 4,
-          "at": 1798104754733
-        },
-        {
-          "from": 4,
-          "at": 1798104754748
-        }
-      ],
-      "reqSamples": [],
-      "fillSamples": [
-        {
-          "seq": 4,
-          "to": "34ba7b42"
-        },
-        {
-          "seq": 5,
-          "to": "34ba7b42"
-        },
-        {
-          "seq": 4,
-          "to": "34ba7b42"
-        }
-      ],
-      "bootstrapMedia": 0,
-      "deltas": {
-        "gaps": 3,
-        "filled": 0,
-        "stale": 0,
-        "fillRecv": 4,
-        "bootstrapRecv": 0
-      }
-    },
-    {
       "idx": 16,
       "role": "peer",
-      "peerId": "3ca52915bde27440",
-      "parent": "a608d4a0e2775859",
+      "peerId": "25e81de8e4aed818",
+      "parent": "40089f6806e2a217",
       "parentIdx": 4,
       "children": 0,
-      "conns": 5,
-      "maxConns": 5,
-      "hitCap": 0,
+      "conns": 7,
+      "maxConns": 6,
+      "hitCap": 1,
       "connectEvents": 110,
-      "closeEvents": 105,
+      "closeEvents": 103,
       "depth": 2,
       "cycle": false,
       "selfSeq": 30,
@@ -1638,16 +1480,17 @@
       "contentSha": "7bf6e0ecda683357c67f57be02884176bccf6f514ea8cd5fd0490f99f156323e",
       "contentMatch": true,
       "stats": {
-        "bytesIn": 604403,
-        "bytesOut": 8153,
-        "peers": 5,
-        "framesOut": 263,
-        "framesIn": 289,
+        "bytesIn": 605434,
+        "bytesOut": 10824,
+        "peers": 7,
+        "framesOut": 328,
+        "framesIn": 316,
         "published": 0,
         "relayed": 0,
         "stale": 0,
         "gaps": 0,
         "filled": 0,
+        "fillRecv": 0,
         "bootstrapSent": 0,
         "bootstrapRecv": 0
       },
@@ -1671,15 +1514,15 @@
     {
       "idx": 17,
       "role": "peer",
-      "peerId": "f8b7751a9f9c9e96",
-      "parent": "761f18bd4a546b6a",
-      "parentIdx": 6,
-      "children": 1,
-      "conns": 6,
-      "maxConns": 6,
-      "hitCap": 0,
-      "connectEvents": 107,
-      "closeEvents": 101,
+      "peerId": "0939b551e706128c",
+      "parent": "b938347359901592",
+      "parentIdx": 7,
+      "children": 0,
+      "conns": 7,
+      "maxConns": 7,
+      "hitCap": 1,
+      "connectEvents": 113,
+      "closeEvents": 106,
       "depth": 2,
       "cycle": false,
       "selfSeq": 30,
@@ -1690,16 +1533,17 @@
       "contentSha": "7bf6e0ecda683357c67f57be02884176bccf6f514ea8cd5fd0490f99f156323e",
       "contentMatch": true,
       "stats": {
-        "bytesIn": 604845,
-        "bytesOut": 609379,
-        "peers": 6,
-        "framesOut": 319,
-        "framesIn": 315,
+        "bytesIn": 605624,
+        "bytesOut": 10692,
+        "peers": 7,
+        "framesOut": 324,
+        "framesIn": 326,
         "published": 0,
-        "relayed": 30,
+        "relayed": 0,
         "stale": 0,
         "gaps": 0,
         "filled": 0,
+        "fillRecv": 0,
         "bootstrapSent": 0,
         "bootstrapRecv": 0
       },
@@ -1723,16 +1567,16 @@
     {
       "idx": 18,
       "role": "peer",
-      "peerId": "a7f796fd3d6ff597",
-      "parent": "1890baa4bdf78295",
-      "parentIdx": 12,
+      "peerId": "ad3cd622bfdbe425",
+      "parent": "45d7a4c5d84ed2d9",
+      "parentIdx": 3,
       "children": 0,
-      "conns": 6,
-      "maxConns": 6,
-      "hitCap": 0,
-      "connectEvents": 110,
-      "closeEvents": 104,
-      "depth": 3,
+      "conns": 7,
+      "maxConns": 7,
+      "hitCap": 1,
+      "connectEvents": 109,
+      "closeEvents": 102,
+      "depth": 2,
       "cycle": false,
       "selfSeq": 30,
       "recvHigh": 30,
@@ -1742,137 +1586,48 @@
       "contentSha": "7bf6e0ecda683357c67f57be02884176bccf6f514ea8cd5fd0490f99f156323e",
       "contentMatch": true,
       "stats": {
-        "bytesIn": 724879,
-        "bytesOut": 10714,
-        "peers": 6,
-        "framesOut": 346,
-        "framesIn": 323,
+        "bytesIn": 605662,
+        "bytesOut": 10857,
+        "peers": 7,
+        "framesOut": 329,
+        "framesIn": 328,
         "published": 0,
         "relayed": 0,
-        "stale": 2,
-        "gaps": 3,
+        "stale": 0,
+        "gaps": 0,
         "filled": 0,
+        "fillRecv": 0,
         "bootstrapSent": 0,
         "bootstrapRecv": 0
       },
-      "fillRecv": 3,
-      "fillSeqs": [
-        4,
-        5,
-        4
-      ],
+      "fillRecv": 0,
+      "fillSeqs": [],
       "fillSent": 0,
       "reqRecv": 0,
-      "reqSent": 1,
-      "gapEvents": [
-        {
-          "from": 4,
-          "at": 1798104754707
-        },
-        {
-          "from": 4,
-          "at": 1798104754738
-        },
-        {
-          "from": 4,
-          "at": 1798104754755
-        }
-      ],
+      "reqSent": 0,
+      "gapEvents": [],
       "reqSamples": [],
       "fillSamples": [],
       "bootstrapMedia": 0,
       "deltas": {
-        "gaps": 3,
+        "gaps": 0,
         "filled": 0,
-        "stale": 2,
-        "fillRecv": 3,
+        "stale": 0,
+        "fillRecv": 0,
         "bootstrapRecv": 0
       }
     },
     {
       "idx": 19,
       "role": "peer",
-      "peerId": "34ba7b427d0141a4",
-      "parent": "0a98507d67344615",
-      "parentIdx": 15,
+      "peerId": "8b7e87a8d69263fc",
+      "parent": "2826d62fc7325742",
+      "parentIdx": 6,
       "children": 0,
       "conns": 7,
       "maxConns": 7,
       "hitCap": 1,
-      "connectEvents": 121,
-      "closeEvents": 114,
-      "depth": 3,
-      "cycle": false,
-      "selfSeq": 30,
-      "recvHigh": 30,
-      "received": 30,
-      "missing": [],
-      "missingExclInjection": [],
-      "contentSha": "7bf6e0ecda683357c67f57be02884176bccf6f514ea8cd5fd0490f99f156323e",
-      "contentMatch": true,
-      "stats": {
-        "bytesIn": 725559,
-        "bytesOut": 10819,
-        "peers": 7,
-        "framesOut": 349,
-        "framesIn": 363,
-        "published": 0,
-        "relayed": 0,
-        "stale": 1,
-        "gaps": 4,
-        "filled": 0,
-        "bootstrapSent": 0,
-        "bootstrapRecv": 0
-      },
-      "fillRecv": 3,
-      "fillSeqs": [
-        4,
-        5,
-        4
-      ],
-      "fillSent": 0,
-      "reqRecv": 0,
-      "reqSent": 0,
-      "gapEvents": [
-        {
-          "from": 4,
-          "at": 1798104754745
-        },
-        {
-          "from": 4,
-          "at": 1798104754746
-        },
-        {
-          "from": 4,
-          "at": 1798104754764
-        },
-        {
-          "from": 4,
-          "at": 1798104754788
-        }
-      ],
-      "reqSamples": [],
-      "fillSamples": [],
-      "bootstrapMedia": 0,
-      "deltas": {
-        "gaps": 4,
-        "filled": 0,
-        "stale": 1,
-        "fillRecv": 3,
-        "bootstrapRecv": 0
-      }
-    },
-    {
-      "idx": 20,
-      "role": "peer",
-      "peerId": "afa4ea248d149933",
-      "parent": "c1d96402f38902a6",
-      "parentIdx": 7,
-      "children": 0,
-      "conns": 5,
-      "maxConns": 5,
-      "hitCap": 0,
-      "connectEvents": 109,
+      "connectEvents": 111,
       "closeEvents": 104,
       "depth": 2,
       "cycle": false,
@@ -1884,16 +1639,70 @@
       "contentSha": "7bf6e0ecda683357c67f57be02884176bccf6f514ea8cd5fd0490f99f156323e",
       "contentMatch": true,
       "stats": {
-        "bytesIn": 604369,
-        "bytesOut": 8122,
-        "peers": 5,
-        "framesOut": 262,
-        "framesIn": 287,
+        "bytesIn": 605605,
+        "bytesOut": 10791,
+        "peers": 7,
+        "framesOut": 327,
+        "framesIn": 325,
         "published": 0,
         "relayed": 0,
         "stale": 0,
         "gaps": 0,
         "filled": 0,
+        "fillRecv": 0,
+        "bootstrapSent": 0,
+        "bootstrapRecv": 0
+      },
+      "fillRecv": 0,
+      "fillSeqs": [],
+      "fillSent": 0,
+      "reqRecv": 0,
+      "reqSent": 0,
+      "gapEvents": [],
+      "reqSamples": [],
+      "fillSamples": [],
+      "bootstrapMedia": 0,
+      "deltas": {
+        "gaps": 0,
+        "filled": 0,
+        "stale": 0,
+        "fillRecv": 0,
+        "bootstrapRecv": 0
+      }
+    },
+    {
+      "idx": 20,
+      "role": "peer",
+      "peerId": "3f91dcc2daeee888",
+      "parent": "40089f6806e2a217",
+      "parentIdx": 4,
+      "children": 0,
+      "conns": 7,
+      "maxConns": 7,
+      "hitCap": 1,
+      "connectEvents": 114,
+      "closeEvents": 107,
+      "depth": 2,
+      "cycle": false,
+      "selfSeq": 30,
+      "recvHigh": 30,
+      "received": 30,
+      "missing": [],
+      "missingExclInjection": [],
+      "contentSha": "7bf6e0ecda683357c67f57be02884176bccf6f514ea8cd5fd0490f99f156323e",
+      "contentMatch": true,
+      "stats": {
+        "bytesIn": 606023,
+        "bytesOut": 10989,
+        "peers": 7,
+        "framesOut": 333,
+        "framesIn": 347,
+        "published": 0,
+        "relayed": 0,
+        "stale": 0,
+        "gaps": 0,
+        "filled": 0,
+        "fillRecv": 0,
         "bootstrapSent": 0,
         "bootstrapRecv": 0
       },
@@ -1917,16 +1726,16 @@
     {
       "idx": 21,
       "role": "peer",
-      "peerId": "5e14d271e0fb6cfd",
-      "parent": "f8b7751a9f9c9e96",
-      "parentIdx": 17,
+      "peerId": "66d3e176f4fcdfba",
+      "parent": "45d7a4c5d84ed2d9",
+      "parentIdx": 3,
       "children": 0,
-      "conns": 5,
-      "maxConns": 5,
+      "conns": 6,
+      "maxConns": 7,
       "hitCap": 0,
-      "connectEvents": 112,
-      "closeEvents": 107,
-      "depth": 3,
+      "connectEvents": 119,
+      "closeEvents": 113,
+      "depth": 2,
       "cycle": false,
       "selfSeq": 30,
       "recvHigh": 30,
@@ -1936,16 +1745,17 @@
       "contentSha": "7bf6e0ecda683357c67f57be02884176bccf6f514ea8cd5fd0490f99f156323e",
       "contentMatch": true,
       "stats": {
-        "bytesIn": 604454,
-        "bytesOut": 8153,
-        "peers": 5,
-        "framesOut": 263,
-        "framesIn": 292,
+        "bytesIn": 605605,
+        "bytesOut": 11187,
+        "peers": 6,
+        "framesOut": 339,
+        "framesIn": 325,
         "published": 0,
         "relayed": 0,
         "stale": 0,
         "gaps": 0,
         "filled": 0,
+        "fillRecv": 0,
         "bootstrapSent": 0,
         "bootstrapRecv": 0
       },
@@ -1969,16 +1779,16 @@
     {
       "idx": 22,
       "role": "peer",
-      "peerId": "4cdbf186b826e51c",
-      "parent": "0dbc02959b283a2c",
-      "parentIdx": 13,
+      "peerId": "d6815e1af85622d6",
+      "parent": "b938347359901592",
+      "parentIdx": 7,
       "children": 0,
-      "conns": 6,
-      "maxConns": 6,
-      "hitCap": 0,
-      "connectEvents": 111,
-      "closeEvents": 105,
-      "depth": 3,
+      "conns": 7,
+      "maxConns": 7,
+      "hitCap": 1,
+      "connectEvents": 120,
+      "closeEvents": 113,
+      "depth": 2,
       "cycle": false,
       "selfSeq": 30,
       "recvHigh": 30,
@@ -1988,16 +1798,17 @@
       "contentSha": "7bf6e0ecda683357c67f57be02884176bccf6f514ea8cd5fd0490f99f156323e",
       "contentMatch": true,
       "stats": {
-        "bytesIn": 604930,
-        "bytesOut": 10912,
-        "peers": 6,
-        "framesOut": 352,
-        "framesIn": 320,
+        "bytesIn": 605491,
+        "bytesOut": 11385,
+        "peers": 7,
+        "framesOut": 345,
+        "framesIn": 319,
         "published": 0,
         "relayed": 0,
         "stale": 0,
         "gaps": 0,
         "filled": 0,
+        "fillRecv": 0,
         "bootstrapSent": 0,
         "bootstrapRecv": 0
       },
@@ -2021,16 +1832,16 @@
     {
       "idx": 23,
       "role": "peer",
-      "peerId": "7feccb0cd40888c5",
-      "parent": "1890baa4bdf78295",
-      "parentIdx": 12,
-      "children": 2,
-      "conns": 6,
-      "maxConns": 6,
-      "hitCap": 0,
-      "connectEvents": 103,
-      "closeEvents": 97,
-      "depth": 3,
+      "peerId": "89481d3f9dd1a3ac",
+      "parent": "0dd4921b30d8b8dd",
+      "parentIdx": 5,
+      "children": 0,
+      "conns": 7,
+      "maxConns": 7,
+      "hitCap": 1,
+      "connectEvents": 106,
+      "closeEvents": 99,
+      "depth": 2,
       "cycle": false,
       "selfSeq": 30,
       "recvHigh": 30,
@@ -2040,83 +1851,50 @@
       "contentSha": "7bf6e0ecda683357c67f57be02884176bccf6f514ea8cd5fd0490f99f156323e",
       "contentMatch": true,
       "stats": {
-        "bytesIn": 685695,
-        "bytesOut": 1331452,
-        "peers": 6,
-        "framesOut": 406,
-        "framesIn": 369,
+        "bytesIn": 605415,
+        "bytesOut": 12375,
+        "peers": 7,
+        "framesOut": 375,
+        "framesIn": 315,
         "published": 0,
-        "relayed": 66,
+        "relayed": 0,
         "stale": 0,
-        "gaps": 3,
+        "gaps": 0,
         "filled": 0,
+        "fillRecv": 0,
         "bootstrapSent": 0,
         "bootstrapRecv": 0
       },
-      "fillRecv": 3,
-      "fillSeqs": [
-        4,
-        4,
-        5
-      ],
-      "fillSent": 4,
+      "fillRecv": 0,
+      "fillSeqs": [],
+      "fillSent": 0,
       "reqRecv": 0,
-      "reqSent": 1,
-      "gapEvents": [
-        {
-          "from": 4,
-          "at": 1798104754711
-        },
-        {
-          "from": 4,
-          "at": 1798104754747
-        },
-        {
-          "from": 4,
-          "at": 1798104754752
-        }
-      ],
+      "reqSent": 0,
+      "gapEvents": [],
       "reqSamples": [],
-      "fillSamples": [
-        {
-          "seq": 4,
-          "to": "ccc36f44"
-        },
-        {
-          "seq": 4,
-          "to": "046f3c7c"
-        },
-        {
-          "seq": 4,
-          "to": "ccc36f44"
-        },
-        {
-          "seq": 4,
-          "to": "046f3c7c"
-        }
-      ],
+      "fillSamples": [],
       "bootstrapMedia": 0,
       "deltas": {
-        "gaps": 3,
+        "gaps": 0,
         "filled": 0,
         "stale": 0,
-        "fillRecv": 3,
+        "fillRecv": 0,
         "bootstrapRecv": 0
       }
     },
     {
       "idx": 24,
       "role": "peer",
-      "peerId": "7681e8387ed76be6",
-      "parent": "6fd28ac1a475cd46",
-      "parentIdx": 11,
+      "peerId": "957c0e4e4e9f10ba",
+      "parent": "40089f6806e2a217",
+      "parentIdx": 4,
       "children": 0,
-      "conns": 6,
-      "maxConns": 6,
-      "hitCap": 0,
-      "connectEvents": 109,
-      "closeEvents": 103,
-      "depth": 3,
+      "conns": 7,
+      "maxConns": 7,
+      "hitCap": 1,
+      "connectEvents": 123,
+      "closeEvents": 116,
+      "depth": 2,
       "cycle": false,
       "selfSeq": 30,
       "recvHigh": 30,
@@ -2126,46 +1904,32 @@
       "contentSha": "7bf6e0ecda683357c67f57be02884176bccf6f514ea8cd5fd0490f99f156323e",
       "contentMatch": true,
       "stats": {
-        "bytesIn": 604952,
-        "bytesOut": 69082,
-        "peers": 6,
-        "framesOut": 295,
-        "framesIn": 322,
+        "bytesIn": 605700,
+        "bytesOut": 12012,
+        "peers": 7,
+        "framesOut": 364,
+        "framesIn": 330,
         "published": 0,
-        "relayed": 1,
+        "relayed": 0,
         "stale": 0,
         "gaps": 0,
-        "filled": 2,
+        "filled": 0,
+        "fillRecv": 0,
         "bootstrapSent": 0,
         "bootstrapRecv": 0
       },
       "fillRecv": 0,
       "fillSeqs": [],
-      "fillSent": 2,
-      "reqRecv": 1,
-      "reqSent": 1,
+      "fillSent": 0,
+      "reqRecv": 0,
+      "reqSent": 0,
       "gapEvents": [],
-      "reqSamples": [
-        {
-          "want": 4,
-          "count": 16,
-          "from": "0a98507d"
-        }
-      ],
-      "fillSamples": [
-        {
-          "seq": 4,
-          "to": "0a98507d"
-        },
-        {
-          "seq": 5,
-          "to": "0a98507d"
-        }
-      ],
+      "reqSamples": [],
+      "fillSamples": [],
       "bootstrapMedia": 0,
       "deltas": {
         "gaps": 0,
-        "filled": 2,
+        "filled": 0,
         "stale": 0,
         "fillRecv": 0,
         "bootstrapRecv": 0
@@ -2174,16 +1938,16 @@
     {
       "idx": 25,
       "role": "peer",
-      "peerId": "bf8323ffd1a4a12c",
-      "parent": "2515940a7543ae6a",
-      "parentIdx": 14,
+      "peerId": "e4386d420f1136d8",
+      "parent": "db055dcee80f4341",
+      "parentIdx": 2,
       "children": 0,
-      "conns": 4,
-      "maxConns": 4,
+      "conns": 5,
+      "maxConns": 5,
       "hitCap": 0,
-      "connectEvents": 112,
-      "closeEvents": 108,
-      "depth": 3,
+      "connectEvents": 106,
+      "closeEvents": 101,
+      "depth": 2,
       "cycle": false,
       "selfSeq": 30,
       "recvHigh": 30,
@@ -2193,16 +1957,17 @@
       "contentSha": "7bf6e0ecda683357c67f57be02884176bccf6f514ea8cd5fd0490f99f156323e",
       "contentMatch": true,
       "stats": {
-        "bytesIn": 603944,
-        "bytesOut": 10044,
-        "peers": 4,
-        "framesOut": 324,
-        "framesIn": 262,
+        "bytesIn": 604218,
+        "bytesOut": 8679,
+        "peers": 5,
+        "framesOut": 263,
+        "framesIn": 252,
         "published": 0,
         "relayed": 0,
         "stale": 0,
         "gaps": 0,
         "filled": 0,
+        "fillRecv": 0,
         "bootstrapSent": 0,
         "bootstrapRecv": 0
       },
@@ -2226,15 +1991,15 @@
     {
       "idx": 26,
       "role": "peer",
-      "peerId": "c5a050dfe6eea5a1",
-      "parent": "c0537936410c38ad",
-      "parentIdx": 2,
+      "peerId": "36ffe951a9c729c1",
+      "parent": "0dd4921b30d8b8dd",
+      "parentIdx": 5,
       "children": 0,
-      "conns": 7,
-      "maxConns": 7,
-      "hitCap": 1,
-      "connectEvents": 111,
-      "closeEvents": 104,
+      "conns": 6,
+      "maxConns": 6,
+      "hitCap": 0,
+      "connectEvents": 105,
+      "closeEvents": 99,
       "depth": 2,
       "cycle": false,
       "selfSeq": 30,
@@ -2245,69 +2010,50 @@
       "contentSha": "7bf6e0ecda683357c67f57be02884176bccf6f514ea8cd5fd0490f99f156323e",
       "contentMatch": true,
       "stats": {
-        "bytesIn": 685406,
-        "bytesOut": 10075,
-        "peers": 7,
-        "framesOut": 325,
-        "framesIn": 352,
+        "bytesIn": 604864,
+        "bytesOut": 10428,
+        "peers": 6,
+        "framesOut": 316,
+        "framesIn": 286,
         "published": 0,
         "relayed": 0,
         "stale": 0,
-        "gaps": 4,
+        "gaps": 0,
         "filled": 0,
+        "fillRecv": 0,
         "bootstrapSent": 0,
         "bootstrapRecv": 0
       },
-      "fillRecv": 2,
-      "fillSeqs": [
-        4,
-        5
-      ],
+      "fillRecv": 0,
+      "fillSeqs": [],
       "fillSent": 0,
       "reqRecv": 0,
       "reqSent": 0,
-      "gapEvents": [
-        {
-          "from": 4,
-          "at": 1798104754744
-        },
-        {
-          "from": 4,
-          "at": 1798104754744
-        },
-        {
-          "from": 4,
-          "at": 1798104754745
-        },
-        {
-          "from": 4,
-          "at": 1798104754745
-        }
-      ],
+      "gapEvents": [],
       "reqSamples": [],
       "fillSamples": [],
       "bootstrapMedia": 0,
       "deltas": {
-        "gaps": 4,
+        "gaps": 0,
         "filled": 0,
         "stale": 0,
-        "fillRecv": 2,
+        "fillRecv": 0,
         "bootstrapRecv": 0
       }
     },
     {
       "idx": 27,
       "role": "peer",
-      "peerId": "ccc36f444b44b1d3",
-      "parent": "7feccb0cd40888c5",
-      "parentIdx": 23,
+      "peerId": "3808d8815f03e832",
+      "parent": "40089f6806e2a217",
+      "parentIdx": 4,
       "children": 0,
-      "conns": 7,
+      "conns": 6,
       "maxConns": 7,
-      "hitCap": 1,
-      "connectEvents": 111,
-      "closeEvents": 104,
-      "depth": 4,
+      "hitCap": 0,
+      "connectEvents": 105,
+      "closeEvents": 99,
+      "depth": 2,
       "cycle": false,
       "selfSeq": 30,
       "recvHigh": 30,
@@ -2317,74 +2063,50 @@
       "contentSha": "7bf6e0ecda683357c67f57be02884176bccf6f514ea8cd5fd0490f99f156323e",
       "contentMatch": true,
       "stats": {
-        "bytesIn": 725287,
-        "bytesOut": 12400,
-        "peers": 7,
-        "framesOut": 400,
-        "framesIn": 347,
+        "bytesIn": 605092,
+        "bytesOut": 10329,
+        "peers": 6,
+        "framesOut": 313,
+        "framesIn": 298,
         "published": 0,
         "relayed": 0,
         "stale": 0,
-        "gaps": 5,
+        "gaps": 0,
         "filled": 0,
+        "fillRecv": 0,
         "bootstrapSent": 0,
         "bootstrapRecv": 0
       },
-      "fillRecv": 3,
-      "fillSeqs": [
-        4,
-        5,
-        4
-      ],
+      "fillRecv": 0,
+      "fillSeqs": [],
       "fillSent": 0,
       "reqRecv": 0,
       "reqSent": 0,
-      "gapEvents": [
-        {
-          "from": 4,
-          "at": 1798104754744
-        },
-        {
-          "from": 4,
-          "at": 1798104754744
-        },
-        {
-          "from": 4,
-          "at": 1798104754744
-        },
-        {
-          "from": 4,
-          "at": 1798104754751
-        },
-        {
-          "from": 4,
-          "at": 1798104754754
-        }
-      ],
+      "gapEvents": [],
       "reqSamples": [],
       "fillSamples": [],
       "bootstrapMedia": 0,
       "deltas": {
-        "gaps": 5,
+        "gaps": 0,
         "filled": 0,
         "stale": 0,
-        "fillRecv": 3,
+        "fillRecv": 0,
         "bootstrapRecv": 0
       }
     },
     {
       "idx": 28,
       "role": "peer",
-      "peerId": "046f3c7c2b799dbb",
-      "parent": "7feccb0cd40888c5",
-      "parentIdx": 23,
+      "peerId": "aa69d9feef14bda7",
+      "parent": "45d7a4c5d84ed2d9",
+      "parentIdx": 3,
       "children": 0,
       "conns": 7,
       "maxConns": 7,
       "hitCap": 1,
-      "connectEvents": 110,
-      "closeEvents": 103,
-      "depth": 4,
+      "connectEvents": 104,
+      "closeEvents": 97,
+      "depth": 2,
       "cycle": false,
       "selfSeq": 30,
       "recvHigh": 30,
@@ -2394,75 +2116,50 @@
       "contentSha": "7bf6e0ecda683357c67f57be02884176bccf6f514ea8cd5fd0490f99f156323e",
       "contentMatch": true,
       "stats": {
-        "bytesIn": 745321,
-        "bytesOut": 32402,
+        "bytesIn": 605054,
+        "bytesOut": 10725,
         "peers": 7,
-        "framesOut": 401,
-        "framesIn": 350,
+        "framesOut": 325,
+        "framesIn": 296,
         "published": 0,
-        "relayed": 1,
+        "relayed": 0,
         "stale": 0,
-        "gaps": 5,
+        "gaps": 0,
         "filled": 0,
+        "fillRecv": 0,
         "bootstrapSent": 0,
         "bootstrapRecv": 0
       },
-      "fillRecv": 4,
-      "fillSeqs": [
-        4,
-        4,
-        4,
-        5
-      ],
+      "fillRecv": 0,
+      "fillSeqs": [],
       "fillSent": 0,
       "reqRecv": 0,
-      "reqSent": 1,
-      "gapEvents": [
-        {
-          "from": 4,
-          "at": 1798104754729
-        },
-        {
-          "from": 4,
-          "at": 1798104754729
-        },
-        {
-          "from": 4,
-          "at": 1798104754730
-        },
-        {
-          "from": 4,
-          "at": 1798104754753
-        },
-        {
-          "from": 4,
-          "at": 1798104754754
-        }
-      ],
+      "reqSent": 0,
+      "gapEvents": [],
       "reqSamples": [],
       "fillSamples": [],
       "bootstrapMedia": 0,
       "deltas": {
-        "gaps": 5,
+        "gaps": 0,
         "filled": 0,
         "stale": 0,
-        "fillRecv": 4,
+        "fillRecv": 0,
         "bootstrapRecv": 0
       }
     },
     {
       "idx": 29,
       "role": "peer",
-      "peerId": "ccb95c743d07f051",
-      "parent": "2515940a7543ae6a",
-      "parentIdx": 14,
+      "peerId": "3d1354ad3a4fdc31",
+      "parent": "45d7a4c5d84ed2d9",
+      "parentIdx": 3,
       "children": 0,
-      "conns": 6,
-      "maxConns": 6,
+      "conns": 5,
+      "maxConns": 5,
       "hitCap": 0,
-      "connectEvents": 109,
-      "closeEvents": 103,
-      "depth": 3,
+      "connectEvents": 107,
+      "closeEvents": 102,
+      "depth": 2,
       "cycle": false,
       "selfSeq": 30,
       "recvHigh": 30,
@@ -2472,16 +2169,17 @@
       "contentSha": "7bf6e0ecda683357c67f57be02884176bccf6f514ea8cd5fd0490f99f156323e",
       "contentMatch": true,
       "stats": {
-        "bytesIn": 604879,
-        "bytesOut": 10881,
-        "peers": 6,
-        "framesOut": 351,
-        "framesIn": 317,
+        "bytesIn": 604161,
+        "bytesOut": 9141,
+        "peers": 5,
+        "framesOut": 277,
+        "framesIn": 249,
         "published": 0,
         "relayed": 0,
         "stale": 0,
         "gaps": 0,
         "filled": 0,
+        "fillRecv": 0,
         "bootstrapSent": 0,
         "bootstrapRecv": 0
       },
