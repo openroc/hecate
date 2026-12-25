@@ -1,7 +1,7 @@
 {
   "meta": {
-    "generatedAt": "2026-12-25T02:25:00.000Z",
-    "generatedAtLocal": "2026-12-25T10:25:00.000+08:00",
+    "generatedAt": "2026-12-25T04:58:49.000Z",
+    "generatedAtLocal": "2026-12-25T12:58:49.000+08:00",
     "scope": "跨机实测：两台 Windows（192.168.3.52 本机 / 192.168.3.2 远端，winlap），同一局域网，非跨 NAT",
     "roomIds": {
       "r3": "c4d5e6f708192a3b4c5d6e7f8091a2b3",
@@ -67,8 +67,8 @@
       "topology": "远端开播 + 本机只加入收流（角色与脚本默认标注相反）",
       "local": {
         "role": "joiner",
-        "roomReady": "09:54:29.012",
-        "peerConnected": "09:54:29.088",
+        "roomReady": "09:49:54.012",
+        "peerConnected": "09:49:54.088",
         "joinMs": 76
       },
       "remote": {
@@ -120,7 +120,8 @@
   "headline": {
     "joinerOnRemoteMachineMs": [10199, 10181, 10174],
     "joinerOnLocalMachineMs": [67, 76],
-    "summary": "跨机首连：加入方在远端机器时稳定 ~10.2 s（三轮 10199/10181/10174 ms）；加入方在本机时亚秒级（67/76 ms）。已在房间里的一方在对端上线后 ~20~50 ms 内看到同一条连接。"
+    "summary": "跨机首连（第一阶段，无插桩）：加入方在远端机器时稳定 ~10.2 s（三轮 10199/10181/10174 ms）；加入方在本机时亚秒级（67/76 ms）。已在房间里的一方在对端上线后 ~20~50 ms 内看到同一条连接。",
+    "supersededBy": "stage2Instrumented：插桩复测 16 轮显示慢的一端是「先启动的一端」，与「在哪台机器」无关；本段的机器相关表象已被 stage2 观测推翻"
   },
   "rootCause": {
     "finding": "此前跨机复测失败的主因，**强证据推断**为：远端实例随 SSH 会话结束被杀，而不是 DHT 收敛慢（尚未坐实，坐实需查远端 Windows 应用程序事件日志）",
@@ -133,21 +134,150 @@
     ],
     "secondaryFinding": "旧的引导节点 192.168.3.52:49737 已被公网 DHT 污染（closestNodes=20 且全为公网 IP）；49745 / 49755 / 49761 才是真隔离节点（closestNodes 只含自己）"
   },
+  "stage2Instrumented": {
+    "purpose": "给「加入一个房间」分阶段计时，定位 10 s 级等待落在哪一段",
+    "instrumentation": {
+      "source": "src/main/p2p-diag.js（新增，默认关闭，由 HECATE_P2P_DIAG=1 打开）",
+      "stages": [
+        "① DHT 查询：dht-announce / dht-lookupAndUnannounce / dht-findPeer 的 begin->end",
+        "② 发现：peer-discovered（取自 hyperswarm 的 _handlePeer，hyperswarm 不发 peer-add）",
+        "③ 建连：dht-connect-begin -> dht-connect-open/error/close（dht.connect 返回的是 duplex stream，不是 Promise）",
+        "④ 连接建立：peer-connected（唯一判定连接成功的信号）"
+      ],
+      "measurementRule": "所有耗时在同一份日志内相减；不跨文件相减，因此两机 5.977 s 时钟偏差不参与",
+      "metric": "peer-connected 数值取日志里的 sinceStart（room-start → peer-connected）；scripts/join-stage-timing.ps1 表格里的「[总]」是 room ready → peer connected，两者相差约 8~10 ms（room-start 到 room ready 的间隔）",
+      "script": "scripts/join-stage-timing.ps1",
+      "valueRule": "本节所有 ms= / sinceStart= 均逐字取自日志中的插桩输出（dht-findPeer-end ms=、dht-announce-end ms=、dht-connect-open ms=、peer-connected sinceStart=）；文中的范围与「N/16 轮」为对本报告 16 轮逐字值的汇总（aggregate），不是日志原文"
+    },
+    "build": {
+      "asarSha256": "B7B33AE5DFE7DB2F686C780401D309C565C359A7F92CAA56068F8B55E560D3C1",
+      "deployed": "本机与远端 asar 哈希一致（远端回显 HASH=B7B33AE5…）",
+      "note": "v4 打包失败（EBUSY/EPERM，被杀软占用 default_app.asar），改用新输出目录 dist_electron_v5 绕过"
+    },
+    "topology": {
+      "bootstrap": "192.168.3.52:49755（本机自建隔离引导节点）",
+      "localDhtPort": 49757,
+      "remoteDhtPort": 49741,
+      "startGapSec": 2,
+      "waitSec": 45,
+      "oneInstancePerMachine": true,
+      "freshRoomPerRun": true
+    },
+    "batches": [
+      {
+        "batch": "g",
+        "order": "本机先启动、远端后启动",
+        "localBootstrap": "192.168.3.52:49755",
+        "remoteBootstrap": "192.168.3.52:49755",
+        "rounds": [
+          { "tag": "g1", "firstStarted": "local", "local": { "findPeerMs": 49, "announceMs": 26, "connectSocketOpenMs": null, "peerDiscovered": 0, "peerConnectedSinceStartMs": 6677 }, "remote": { "findPeerMs": 19, "announceMs": 52, "connectSocketOpenMs": 35, "peerDiscovered": 1, "peerConnectedSinceStartMs": 78 } },
+          { "tag": "g2", "firstStarted": "local", "local": { "findPeerMs": 6053, "announceMs": 3045, "connectSocketOpenMs": 29, "peerDiscovered": 1, "peerConnectedSinceStartMs": 9128 }, "remote": { "findPeerMs": 25, "announceMs": 18, "connectSocketOpenMs": null, "peerDiscovered": 0, "peerConnectedSinceStartMs": 482 } },
+          { "tag": "g3", "firstStarted": "local", "local": { "findPeerMs": 6050, "announceMs": 3063, "connectSocketOpenMs": 46, "peerDiscovered": 1, "peerConnectedSinceStartMs": 9161 }, "remote": { "findPeerMs": 23, "announceMs": 15, "connectSocketOpenMs": null, "peerDiscovered": 0, "peerConnectedSinceStartMs": 465 } },
+          { "tag": "g4", "firstStarted": "local", "local": { "findPeerMs": 6062, "announceMs": 3049, "connectSocketOpenMs": 27, "peerDiscovered": 1, "peerConnectedSinceStartMs": 9142 }, "remote": { "findPeerMs": 59, "announceMs": 25, "connectSocketOpenMs": null, "peerDiscovered": 0, "peerConnectedSinceStartMs": 431 } },
+          { "tag": "g5", "firstStarted": "local", "local": { "findPeerMs": 6069, "announceMs": 3047, "connectSocketOpenMs": 47, "peerDiscovered": 1, "peerConnectedSinceStartMs": 9160 }, "remote": { "findPeerMs": 26, "announceMs": 14, "connectSocketOpenMs": null, "peerDiscovered": 0, "peerConnectedSinceStartMs": 432 } },
+          { "tag": "g6", "firstStarted": "local", "local": { "findPeerMs": 23, "announceMs": 21, "connectSocketOpenMs": null, "peerDiscovered": 0, "peerConnectedSinceStartMs": 8838 }, "remote": { "findPeerMs": 20, "announceMs": 62, "connectSocketOpenMs": 37, "peerDiscovered": 1, "peerConnectedSinceStartMs": 86 } },
+          { "tag": "g7", "firstStarted": "local", "local": { "findPeerMs": 6069, "announceMs": 5, "connectSocketOpenMs": null, "peerDiscovered": 0, "peerConnectedSinceStartMs": 8830 }, "remote": { "findPeerMs": 20, "announceMs": 72, "connectSocketOpenMs": 39, "peerDiscovered": 1, "peerConnectedSinceStartMs": 100 } },
+          { "tag": "g8", "firstStarted": "local", "local": { "findPeerMs": 6035, "announceMs": 3027, "connectSocketOpenMs": 44, "peerDiscovered": 1, "peerConnectedSinceStartMs": 9115 }, "remote": { "findPeerMs": 21, "announceMs": 12, "connectSocketOpenMs": null, "peerDiscovered": 0, "peerConnectedSinceStartMs": 400 } }
+        ]
+      },
+      {
+        "batch": "h",
+        "order": "远端先启动、本机后启动（交换启动顺序）",
+        "localBootstrap": "h2/h4/h6/h8 = 192.168.3.52:49755,192.168.3.52:49771（双引导）；h1/h3/h5/h7 = 单引导",
+        "remoteBootstrap": "192.168.3.52:49755",
+        "rounds": [
+          { "tag": "h1", "firstStarted": "remote", "remote": { "findPeerMs": 20, "announceMs": 36, "connectSocketOpenMs": null, "peerDiscovered": 0, "peerConnectedSinceStartMs": 11235 }, "local": { "findPeerMs": 46, "announceMs": 43, "connectSocketOpenMs": 29, "peerDiscovered": 1, "peerConnectedSinceStartMs": 102 } },
+          { "tag": "h2", "firstStarted": "remote", "remote": { "findPeerMs": 6083, "announceMs": 5126, "connectSocketOpenMs": 48, "peerDiscovered": 2, "peerConnectedSinceStartMs": 11245 }, "local": { "findPeerMs": 81, "announceMs": 35, "connectSocketOpenMs": null, "peerDiscovered": 0, "peerConnectedSinceStartMs": 241 } },
+          { "tag": "h3", "firstStarted": "remote", "remote": { "findPeerMs": 6088, "announceMs": 6090, "connectSocketOpenMs": 35, "peerDiscovered": 2, "peerConnectedSinceStartMs": 12245 }, "local": { "findPeerMs": 34, "announceMs": 17, "connectSocketOpenMs": null, "peerDiscovered": 0, "peerConnectedSinceStartMs": 827 } },
+          { "tag": "h4", "firstStarted": "remote", "remote": { "findPeerMs": 6076, "announceMs": 6080, "connectSocketOpenMs": 31, "peerDiscovered": 2, "peerConnectedSinceStartMs": 12195 }, "local": { "findPeerMs": 54, "announceMs": 23, "connectSocketOpenMs": null, "peerDiscovered": 0, "peerConnectedSinceStartMs": 977 } },
+          { "tag": "h5", "firstStarted": "remote", "remote": { "findPeerMs": 6083, "announceMs": 5153, "connectSocketOpenMs": 47, "peerDiscovered": 2, "peerConnectedSinceStartMs": 11273 }, "local": { "findPeerMs": 32, "announceMs": 16, "connectSocketOpenMs": null, "peerDiscovered": 0, "peerConnectedSinceStartMs": 212 } },
+          { "tag": "h6", "firstStarted": "remote", "remote": { "findPeerMs": 6091, "announceMs": 5100, "connectSocketOpenMs": 34, "peerDiscovered": 2, "peerConnectedSinceStartMs": 11238 }, "local": { "findPeerMs": 39, "announceMs": 18, "connectSocketOpenMs": null, "peerDiscovered": 0, "peerConnectedSinceStartMs": 139 } },
+          { "tag": "h7", "firstStarted": "remote", "remote": { "findPeerMs": 6077, "announceMs": 5093, "connectSocketOpenMs": 47, "peerDiscovered": 2, "peerConnectedSinceStartMs": 11223 }, "local": { "findPeerMs": 45, "announceMs": 29, "connectSocketOpenMs": null, "peerDiscovered": 0, "peerConnectedSinceStartMs": 142 } },
+          { "tag": "h8", "firstStarted": "remote", "remote": { "findPeerMs": 6058, "announceMs": 6082, "connectSocketOpenMs": 26, "peerDiscovered": 2, "peerConnectedSinceStartMs": 12175 }, "local": { "findPeerMs": 35, "announceMs": 14, "connectSocketOpenMs": null, "peerDiscovered": 0, "peerConnectedSinceStartMs": 708 } }
+        ]
+      }
+    ],
+    "findings": [
+      {
+        "id": "F1",
+        "statement": "10 s 级的等待在 13/16 轮落在阶段① DHT 查询（不在阶段②③④）；另外 3 轮（g1/g6/h1）阶段①很快，等待点未被现有插桩覆盖",
+        "confidence": "verified-on-13-runs; 3-rounds-unexplained",
+        "evidence": [
+          "13/16 轮：先启动的一端 findPeer 实测 ms=6035~6091（g2/g3/g4/g5/g7/g8、h2~h8；另 3 轮 g1/g6/h1 为 49/23/20 ms）——具体等待条件未在源码层坐实",
+          "12/16 轮：announce 实测 ms=3027~6090（另 3 轮 g1/g6/h1 为 26/21/36 ms）",
+          "先启动侧 peer-connected sinceStart 6677~12245 ms（16 轮中 15 轮 ≥ 8820，仅 g1 为 6677）",
+          "阶段③ 建连 socket open 实测 26~48 ms（16/16 轮各 1 次）；阶段②发现到建连 23~52 ms；阶段④无额外等待"
+        ]
+      },
+      {
+        "id": "F2",
+        "statement": "慢的一端由「谁先启动」决定，与「哪台机器」无关",
+        "confidence": "verified-on-16-runs",
+        "evidence": [
+          "g 批次（本机先启动）：本机慢，8 轮 6677~9161 ms；远端（后启动）78~482 ms",
+          "h 批次（远端先启动）：远端慢，8 轮 11223~12245 ms；本机（后启动）102~977 ms",
+          "16/16 轮：后启动的一端全部 < 1 s（78~977 ms）"
+        ]
+      },
+      {
+        "id": "F3",
+        "statement": "「本机 DHT 表薄（closestNodes=1）导致查询慢」这一假说被否证",
+        "confidence": "refuted",
+        "evidence": [
+          "h1：先启动侧 closestNodes=1 但 findPeer 仅 20 ms",
+          "h2/h4/h6/h8：把后启动侧改成双引导（closestNodes 升到 3）后，findPeer 仍是 35~81 ms，先启动侧仍是 6058~6091 ms",
+          "慢的一端在双引导下没有变快，说明阻塞不由「自己表里节点少」决定"
+        ]
+      },
+      {
+        "id": "F4",
+        "statement": "阶段③ 的 dht-connect 只观测到 socket open，不等于连接已经建立；连接建立只看 peer-connected",
+        "confidence": "verified-on-16-runs",
+        "evidence": [
+          "dht.connect 返回 duplex stream（不是 Promise），只能挂 open/error/close",
+          "被动的一端没有 discovery / connect 记录，插桩记为「initiator path not observed」，不当作 0 ms"
+        ]
+      },
+      {
+        "id": "F5",
+        "statement": "3 轮（g1/g6/h1）里先启动的一端阶段①很快，却没有任何 discovery / connect 记录，peer-connected 仍然迟到 6677~11235 ms——这段时间落在被动侧的接入路径上，现有插桩没有事件覆盖",
+        "confidence": "observed-3-runs; mechanism-unknown",
+        "evidence": [
+          "g1：findPeer ms=49、announce ms=26，但 peer-connected sinceStart=6677",
+          "g6：findPeer ms=23、announce ms=21，但 peer-connected sinceStart=8838",
+          "h1：findPeer ms=20、announce ms=36，但 peer-connected sinceStart=11235",
+          "这三轮先启动的一端 swarmPeers=0 直到连接前一个心跳，且没有 peer-discovered / dht-connect 记录；同轮后启动的一端早在 78 / 86 / 102 ms 就已连上"
+        ]
+      }
+    ],
+    "stillOpen": [
+      "历史 r4/r6/r7 中后启动的一端慢 10.2 s，而插桩 16 轮里后启动的一端总是 < 1 s——两者的方向相反，历史慢轮未能用插桩复现，等价性只是推断",
+      "g1/g6/h1 三轮：先启动的一端阶段①很快（findPeer 20~49 ms、announce 21~36 ms），但 peer-connected 仍迟 6677~11235 ms；这段等待落在被动侧的接入路径，现有插桩没有事件覆盖（F5）",
+      "findPeer 阻塞到 6035~6091 ms 的具体等待条件尚未在 hyperdht/dht-rpc 源码层坐实",
+      "announce 为何在先启动侧要 3027~6090 ms、在后启动侧只要 12~72 ms，未坐实"
+    ]
+  },
   "verified": [
-    "两端都出现 p2p peer connected（r3~r7）",
+    "两端都出现 p2p peer connected（r3~r7、g1~g8、h1~h8）",
     "媒体跨机送达（开播端 publish -> 1 peer(s)，接收端 p2p stream reset: 重建 MediaSource）",
     "脱离 SSH 会话启动后实例存活（新 SSH 会话 tasklist 验证）",
-    "局域网自建引导节点上的跨机发现链路可用"
+    "局域网自建引导节点上的跨机发现链路可用",
+    "插桩分阶段计时可用：发起侧产出阶段①/②/③/④ 四类事件，被动侧只产出阶段①/④",
+    "16 轮插桩复测：后启动的一端 78~977 ms，先启动的一端 6677~12245 ms，慢的一端由启动顺序决定",
+    "10 s 级等待在 13/16 轮落在阶段① DHT 查询（findPeer ms=6035~6091；announce ms=3027~6090）；阶段③ socket open 仅 26~48 ms；另 3 轮（g1/g6/h1）阶段①很快但该端仍迟 6677~11235 ms，等待点未定位"
   ],
   "unverified": [
     "「远端实例随 SSH 会话被杀」是强证据推断，尚未坐实（坐实需查远端 Windows 应用程序事件日志）",
-    "跨机加入 ~10.2 s 的具体机制（假设：hyperdht 连接建立走中继/LAN 短路分支；需把引导节点放到第三台机器才能区分）",
+    "历史 r4/r6/r7 的后启动侧 10.2 s 与插桩观测（先启动侧慢）的等价性——两者方向相反，等价性只是推断",
+    "findPeer 在 13/16 轮耗时 6035~6091 ms 的等待条件（hyperdht/dht-rpc 源码层未坐实）",
+    "announce 在先启动侧 3027~6090 ms、后启动侧 12~72 ms 的差异机制",
     "hyperswarm 的 10 分钟刷新周期与本现象的关系（本轮没有跑满一个周期）",
     "HECATE_DHT_HOST 的行为",
-    "NSIS 安装流程、安装包签名、远端 app.asar 哈希",
+    "NSIS 安装流程与安装包签名",
     "公网 DHT 下的跨机表现（本轮全部用隔离引导节点）"
   ],
   "withdrawn": [
-    "「285.8 s 归因于局域网引导节点」——该轮 sub.log 被两个实例共写，数据不可用，结论已撤回"
+    "「285.8 s 归因于局域网引导节点」——该轮 sub.log 被两个实例共写，数据不可用，结论已撤回",
+    "「加入方在远端机器上就慢 ~10.2 s」这一机器相关规律——被 stage2 的 16 轮插桩复测推翻：慢的一端是「先启动的一端」，h 批次把启动顺序换过来后慢的一端跟着换到远端"
   ]
 }

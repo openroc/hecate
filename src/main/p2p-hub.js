@@ -101,6 +101,8 @@ class P2PHub {
     const room = new P2PRoom(roomId, {
       dht,
       role: 'peer',
+      // 诊断插桩的日志要走同一个 logger（默认关闭，HECATE_P2P_DIAG=1 打开）
+      logger: this.logger,
       // 主播侧提供「init 段 + 关键帧尾巴」：中继没有这个能力，
       // 会把 wantInit 请求往上游转，直到传到主播。
       getBootstrap: () => {

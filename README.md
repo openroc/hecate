@@ -54,6 +54,7 @@ eslint.config.js           ESLint 10 flat config
 src/main/                  main process (CommonJS): windows, IPC, P2P live streaming
 src/main/p2p.js            P2P transport: topic rooms, length-prefixed framing, hyperswarm broadcast
 src/main/p2p-hub.js        P2P hub: room management, WebM framing, subscriber forwarding, late-join backfill
+src/main/p2p-diag.js       join stage-timing instrumentation (off unless HECATE_P2P_DIAG=1)
 src/main/webm.js           WebM framer: locate Cluster boundaries and keyframes, cut the init segment
 src/preload/preload.js     preload (CommonJS, depends on electron only)
 src/renderer/              Vue renderer
@@ -61,6 +62,7 @@ public/                    static assets (favicon)
 scripts/                   dev-electron.js / install-electron.js
 scripts/dht-node.js        self-hosted DHT bootstrap node (for peer discovery inside a LAN)
 scripts/start-detached.ps1 launch hecate-app detached from the current session (survives an SSH session ending)
+scripts/join-stage-timing.ps1 split a join into ① DHT query / ② discovery / ③ connect / ④ established from an instrumented log
 scripts/p2p-test.js        P2P send/receive verification CLI (pub/sub)
 scripts/p2p-relay-test.js  deterministic relay-chain test (in-memory pipes wiring pub→mid→leaf, no network)
 scripts/p2p-mesh-test.js    same-machine N-peer mesh test (topology / coverage / continuity / frame-layer fault injection, 9 hard assertions)
@@ -180,7 +182,7 @@ scp scripts\start-detached.ps1 winlap:C:/Users/admin/Desktop/
 ssh winlap "powershell -NoProfile -ExecutionPolicy Bypass -File C:\Users\admin\Desktop\start-detached.ps1 -Room <room> -Bootstrap 192.168.3.52:49737 -DhtPort 49739 -LogFile D:\hecate-logs\sub.log -Mode viewer"
 ```
 
-`-Mode pub` opens the broadcast and auto-publishes, `-Mode viewer` only joins the room and receives. The script creates the process through WMI (`Win32_Process.Create`), so the app survives the SSH session — verify that from a **second** SSH session (`tasklist | findstr /I hecate`). `-InSession` is the opposite: a visible window, but the process dies with the SSH session. The script never kills a running instance unless you pass `-KillExisting` (or `-Stop` to only stop).
+`-Mode pub` opens the broadcast and auto-publishes, `-Mode viewer` only joins the room and receives. The script creates the process through WMI (`Win32_Process.Create`), so the app survives the SSH session — verify that from a **second** SSH session (`tasklist | findstr /I hecate`). `-InSession` is the opposite: a visible window, but the process dies with the SSH session. The script never kills a running instance unless you pass `-KillExisting` (or `-Stop` to only stop). Add `-Diag` to set `HECATE_P2P_DIAG=1`, which turns on the stage-timing instrumentation described below.
 
 Starting the app by hand instead? Use cmd (double-clicking does not inherit the environment variables):
 
@@ -202,7 +204,27 @@ It prints `room ready` → `peer connected` for each machine and classifies the 
 
 The labels are **neutral by default** ("machine A" / "machine B"): the script refuses to guess who is broadcasting, because both ends may publish and the only hint in the log (`p2p publish` lines) is inconclusive then. Pass `-PubLabel` / `-SubLabel` when the roles are known; the script warns when a label contradicts the log.
 
-**Scope of the evidence:** the LAN bootstrap path is verified as a **same-machine 30-instance mesh** (9/9 assertions, `evidence/mesh30-lan-bootstrap-report.json`) and as a **two-machine run** (`evidence/cross-machine-join-report.json`): with a self-hosted, isolated bootstrap node, the joining side on the **remote** machine consistently needed **~10.2 s** (10199 / 10181 / 10174 ms over three runs) while the joining side on the **local** machine needed **67–76 ms**; the machine already in the room saw the same connection ~20–50 ms after the other side came up. The **mechanism behind the ~10.2 s is still unexplained**, and these runs cover only a self-hosted LAN bootstrap — not the public DHT.
+**Where does a slow join actually wait?** `compare-join-timing.ps1` only tells you *that* a join was slow, not *which stage* blocked. Start both sides with `HECATE_P2P_DIAG=1` (`scripts\start-detached.ps1 -Diag` sets it for you) and split the join into four stages:
+
+| stage | instrumented events | what it measures |
+|---|---|---|
+| ① DHT query | `dht-announce` / `dht-lookupAndUnannounce` / `dht-findPeer` begin→end | how long the DHT lookups took |
+| ② discovery | `peer-discovered` (taken from hyperswarm's `_handlePeer` — hyperswarm emits no `peer-add`) | the peer was found in the routing table |
+| ③ connect | `dht-connect-begin` → `dht-connect-open` / `-error` / `-close` | socket open; `dht.connect` returns a duplex stream, not a Promise |
+| ④ established | `peer-connected` | the only signal that counts as "connected" |
+
+```powershell
+# one log file per side; the script subtracts timestamps within that single file
+pwsh -File scripts\join-stage-timing.ps1 -LogFile D:\hecate-logs\sub-g1.log -Label 'G1 remote (joiner)'
+```
+
+The instrumentation is **off by default** (`HECATE_P2P_DIAG=1` turns it on) and it only **observes** the existing flow — it never consumes the hyperswarm / dht-rpc streams. Attaching to a query's `data` event or calling `query.finished()` puts the stream into flowing mode and **breaks peer discovery** (measured: 46 s with zero peers found), so only the `end` event is observed.
+
+Metric: the evidence report uses the log's `sinceStart` (room-start → peer-connected); the script's `[总]` line is room ready → peer connected. The two differ by the ~8–10 ms between `room-start` and `room ready`.
+
+**Scope of the evidence:** the LAN bootstrap path is verified as a **same-machine 30-instance mesh** (9/9 assertions, `evidence/mesh30-lan-bootstrap-report.json`) and as a **two-machine run** (`evidence/cross-machine-join-report.json`). An earlier two-machine series (r3–r7, no instrumentation) showed the joining side on the **remote** machine consistently needing **~10.2 s** (10199 / 10181 / 10174 ms) while the joining side on the **local** machine needed **67–76 ms**. **That rule was withdrawn**: an instrumented 16-round retest (g1–g8, h1–h8) shows the slow side is **whichever side started first**, not a property of the machine — with the start order swapped (batch h) the slow side moves to the other machine.
+
+With the staged timing in place, the 10-second class of wait lands in **stage ① DHT query** in **13 of the 16 rounds**: on the side that started first `findPeer` took **6035–6091 ms** and `announce` **3027–6090 ms**, while stage ③ socket open took only **26–48 ms** and stage ② discovery→connect **23–52 ms**. The side that started second joined in **78–977 ms** in all 16 rounds. In the remaining **3 rounds (g1, g6, h1)** stage ① was fast (findPeer 20–49 ms, announce 21–36 ms), yet the first-started side still reported the connection only after **6677–11235 ms** and produced no discovery/connect record of its own — that part of the wait sits on the **passive accept path, which the current instrumentation does not cover**. The **reason** for the long `findPeer` / `announce` is **not established** (not confirmed at the hyperdht / dht-rpc source level), and the historical ~10.2 s rounds were **not reproduced** under instrumentation (there the slow side was the *second* starter), so the equivalence is an inference only. These runs cover only a self-hosted LAN bootstrap — not the public DHT.
 
 ### Two necessary conditions for direct LAN connections
 
@@ -348,6 +370,8 @@ Note: Chromium's fake camera (`--use-fake-device-for-media-stream`) reports a tr
 
 ### Verification evidence files (`evidence/`)
 
+The `sha256` column is the hash of the file **as stored in git** (LF). A Windows checkout with `core.autocrlf=true` rewrites text files to CRLF, so compare with `git cat-file blob HEAD:evidence/<file>` rather than with the checkout copy.
+
 | File | Content | sha256 |
 | --- | --- | --- |
 | `evidence/cam-real-sub.webm` | Raw stream received via P2P from the real camera (68 fragments / 1,564,909 B) | `98b5a3e38cfd33f603355ec050bb0c0410a48dde1cdf7e79381fbfa4495f8a2f` |
@@ -361,7 +385,7 @@ Note: Chromium's fake camera (`--use-fake-device-for-media-stream`) reports a tr
 | `evidence/mesh-recovery-keepalive-off-report.json` | Same scenario with keep alive **disabled** (room `meshrec30off#k9`) — 57/57 assertions pass, and the bootstrap-watermark pattern is still present (the attribution evidence) | `78b7ffe0d0b72ce0e7c991658257592c328bc07861140e9b8772ed65243f1345` |
 | `evidence/candidate-exchange-report.json` | Candidate-exchange A/B control report (rooms `cand30-on#k9` / `cand30-off#k9`, same seed 20261224) — 17/17 assertions pass | `da01668e59ae1738cf91d5a0955dab20b7614ed16c2a60eda39f01f5d62e63b0` |
 | `evidence/mesh30-lan-bootstrap-report.json` | 30-peer mesh through the **LAN** bootstrap address `192.168.3.52:49737` (room `lanchk30#k9`) — 9/9 assertions pass, 29/29 coverage, 29/29 content match. Scope: still **one machine** (same IP/NAT); it proves the LAN bootstrap path works, **not** the cross-machine speed-up | `169086b2e19b5016db236d65e4ad1e3c7d37b93d3ea3a55f288df15df84490b6` |
-| `evidence/cross-machine-join-report.json` | **Cross-machine** join timing report (local 192.168.3.52 / remote 192.168.3.2, same LAN, self-hosted isolated bootstrap node) — 5 runs (r3–r7), `p2p peer connected` on both ends every time; joining side on the remote machine ≈ 10.2 s (10199 / 10181 / 10174 ms), on the local machine 67 / 76 ms. Scope: **not across NAT**; the mechanism behind the ~10.2 s is **unexplained**; the **public DHT is not covered** | `eb4aa0e10e191ebe138a562aae5410850cb35d5eae573be7469ce9095da20293` |
+| `evidence/cross-machine-join-report.json` | **Cross-machine** join timing report (local 192.168.3.52 / remote 192.168.3.2, same LAN, self-hosted isolated bootstrap node) — part 1: 5 uninstrumented runs (r3–r7); part 2 (`stage2Instrumented`): 16 instrumented runs (g1–g8, h1–h8) with the join split into ① DHT query / ② discovery / ③ connect / ④ established. The ~10 s waits land in stage ① in **13 of 16 rounds** (`findPeer` ms=6035–6091, `announce` ms=3027–6090); stage ③ socket open is only 26–48 ms; the second starter joins in 78–977 ms in 16/16 rounds. The slow side is **whichever side started first** — the earlier "remote machine is slow" rule is listed under `withdrawn`. In the other **3 rounds (g1, g6, h1)** stage ① was fast yet the first-started side still reported the connection only after 6677–11235 ms, with no discovery/connect record of its own (passive accept path, not covered by the instrumentation). Scope: **not across NAT**; the *reason* for the long `findPeer` / `announce` is **not established**; the historical ~10.2 s rounds were **not reproduced** under instrumentation; the **public DHT is not covered** | `cf80d63962f7d925b4b7df3361baaf4417c64313b25f44adb81684ffdf94419a` |
 
 The two `.webm` files are byte-level evidence (compare with the peer via `sha256sum`); the two `.png` files are reference material only and were **not verified pixel by pixel**. The positive evidence for playback capability is the `client>> playback … err=0` line in the subscriber's log.
 

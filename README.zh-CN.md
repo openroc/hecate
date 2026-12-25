@@ -57,6 +57,7 @@ eslint.config.js           ESLint 10 flat config
 src/main/                  主进程（CommonJS）：窗口、IPC、P2P 直播
 src/main/p2p.js            P2P 传输层：topic 房间、长度前缀帧协议、hyperswarm 广播
 src/main/p2p-hub.js        P2P 中枢：房间管理、WebM 分帧、订阅者转发、迟到补发
+src/main/p2p-diag.js       加入过程分阶段计时插桩（HECATE_P2P_DIAG=1 才打开，默认关闭）
 src/main/webm.js           WebM 分帧器：定位 Cluster 边界、关键帧，切初始化段
 src/preload/preload.js     preload（CommonJS，仅依赖 electron）
 src/renderer/              Vue 渲染层
@@ -64,6 +65,7 @@ public/                    静态资源（favicon）
 scripts/                   dev-electron.js / install-electron.js
 scripts/dht-node.js        自建 DHT 引导节点（局域网内做 peer 发现）
 scripts/start-detached.ps1 脱离当前会话启动 hecate-app（SSH 会话结束后进程仍存活）
+scripts/join-stage-timing.ps1 从插桩日志里把加入耗时拆成 ① DHT 查询 / ② 发现 / ③ 建连 / ④ 连接建立
 scripts/p2p-test.js        P2P 收发验证 CLI（pub/sub）
 scripts/p2p-relay-test.js  转发链确定性测试（内存管道连 pub→mid→leaf，不依赖网络）
 scripts/p2p-mesh-test.js    同机 N peer 组网测试（拓扑/覆盖率/连续性/帧层故障注入，9 组硬断言）
@@ -233,6 +235,7 @@ ssh winlap "powershell -NoProfile -ExecutionPolicy Bypass -File C:\Users\admin\D
 **另开一条 SSH 会话**验证（`tasklist | findstr /I hecate`）。
 `-InSession` 正好相反：窗口可见，但进程随 SSH 会话一起死。
 除非显式传 `-KillExisting`（或只停止的 `-Stop`），脚本**不会杀任何已在跑的实例**。
+加 `-Diag` 会设置 `HECATE_P2P_DIAG=1`，打开下文所说的分阶段计时插桩。
 
 手动启动则仍然用 cmd（双击不会继承环境变量）：
 
@@ -259,12 +262,49 @@ pwsh -File scripts\compare-join-timing.ps1 -Pub C:\hecate-logs\pub.log -Sub C:\h
 （实测有一轮两端都在推流）。角色已知时用 `-PubLabel` / `-SubLabel` 指定；
 标签与日志线索冲突时脚本会告警。
 
+**慢加入到底慢在哪一段？** `compare-join-timing.ps1` 只告诉你「慢」，
+不告诉你「哪一段卡住」。两端都用 `HECATE_P2P_DIAG=1` 启动
+（`scripts\start-detached.ps1 -Diag` 会自动带上），把加入过程拆成四段：
+
+| 阶段 | 插桩事件 | 测什么 |
+|---|---|---|
+| ① DHT 查询 | `dht-announce` / `dht-lookupAndUnannounce` / `dht-findPeer` 的 begin→end | DHT 查询耗时 |
+| ② 发现 | `peer-discovered`（取自 hyperswarm 的 `_handlePeer`；hyperswarm 不发 `peer-add`） | 路由表里找到了对端 |
+| ③ 建连 | `dht-connect-begin` → `dht-connect-open` / `-error` / `-close` | socket open（`dht.connect` 返回的是 duplex stream，不是 Promise） |
+| ④ 连接建立 | `peer-connected` | 唯一算「连上了」的信号 |
+
+```powershell
+# 每台机器一份日志；脚本在**同一份日志内**做时间差
+pwsh -File scripts\join-stage-timing.ps1 -LogFile D:\hecate-logs\sub-g1.log -Label 'G1 远端（加入方）'
+```
+
+插桩**默认关闭**（`HECATE_P2P_DIAG=1` 打开），而且只**旁路观察**、绝不消费
+hyperswarm / dht-rpc 的数据流：挂到 query 的 `data` 事件、或调用 `query.finished()`，
+会把流推进 flowing 模式、**直接破坏 peer 发现**（实测 46 s 一个 peer 都没发现），
+所以只挂 `end`。
+
+口径说明：证据报告里的 `peer-connected` 数值取日志的 `sinceStart`
+（room-start → peer-connected）；脚本表格里的「[总]」是 room ready → peer connected，
+两者相差约 8~10 ms（room-start 到 room ready 的间隔）。
+
 **目前的证据口径**：局域网引导路径除了用**同机 30 实例**验证通过（9/9 断言，
 见 `evidence/mesh30-lan-bootstrap-report.json`），也已用**两台机器**实测过
-（见 `evidence/cross-machine-join-report.json`）：在自建的**隔离**引导节点下，
-**远端**机器作为加入方稳定需要 **~10.2 秒**（三轮 10199 / 10181 / 10174 ms），
-而**本机**作为加入方只需 **67–76 ms**；已经在房间里的一方在对端上线后 ~20–50 ms 看到同一条连接。
-**~10.2 秒背后的机制目前仍未解释**，且这些轮次只覆盖自建的局域网引导节点，**不覆盖公网 DHT**。
+（见 `evidence/cross-machine-join-report.json`）。早先那批无插桩的跨机轮次（r3~r7）
+显示：**远端**机器作为加入方稳定需要 **~10.2 秒**（三轮 10199 / 10181 / 10174 ms），
+而**本机**作为加入方只需 **67–76 ms**。**这条规律已被撤回**：带插桩的 16 轮复测
+（g1~g8、h1~h8）显示，慢的那一端是**先启动的那一端**，与「在哪台机器」无关——
+把启动顺序换过来（h 批次）后，慢的一端就跟着换到另一台机器。
+
+分阶段计时显示，10 秒级等待在 **16 轮中的 13 轮**落在**阶段① DHT 查询**：
+先启动的一端 `findPeer` 实测 **6035~6091 ms**、`announce` **3027~6090 ms**，
+而阶段③ socket open 只有 **26~48 ms**，阶段②发现→建连 **23~52 ms**；
+后启动的一端 16/16 轮都在 **78~977 ms** 内连上。
+剩下 **3 轮（g1、g6、h1）阶段①很快**（findPeer 20~49 ms、announce 21~36 ms），
+但先启动的那一端仍然到 **6677~11235 ms** 才报出连接、且自己没有任何发现/建连记录——
+这段等待落在**被动侧的接入路径上，现有插桩没有事件覆盖**。
+`findPeer` / `announce` **为什么**这么久**尚未坐实**（hyperdht / dht-rpc 源码层未确认），
+而且历史上的 ~10.2 秒慢轮**没有在插桩下复现**（那次慢的是**后启动**的一端），
+两者是否等价只是推断。这些轮次只覆盖自建的局域网引导节点，**不覆盖公网 DHT**。
 
 ### 局域网直连的两个必要条件
 
@@ -436,6 +476,9 @@ node scripts\p2p-test.js --role sub --room demo --dht-port 49739 --firewalled tr
 
 ### 验证证据文件（`evidence/`）
 
+`sha256` 一列是文件**在 git 里存下来的样子**（LF）的哈希。Windows 上 `core.autocrlf=true` 的 checkout
+会把文本文件改写成 CRLF，所以要比对请用 `git cat-file blob HEAD:evidence/<file>`，不要直接拿 checkout 出来的副本算。
+
 | 文件 | 内容 | sha256 |
 | --- | --- | --- |
 | `evidence/cam-real-sub.webm` | 真摄像头经 P2P 收到的原始流（68 片 / 1,564,909 B） | `98b5a3e38cfd33f603355ec050bb0c0410a48dde1cdf7e79381fbfa4495f8a2f` |
@@ -449,7 +492,7 @@ node scripts\p2p-test.js --role sub --room demo --dht-port 49739 --firewalled tr
 | `evidence/mesh-recovery-keepalive-off-report.json` | 同一场景、**关掉保活**（房间 `meshrec30off#k9`）——57/57 断言全过，且 bootstrap 水位线模式照样出现（这就是归因证据） | `78b7ffe0d0b72ce0e7c991658257592c328bc07861140e9b8772ed65243f1345` |
 | `evidence/candidate-exchange-report.json` | 候选交换 A/B 对照报告（房间 `cand30-on#k9` / `cand30-off#k9`，同种子 20261224）——17/17 断言全过 | `da01668e59ae1738cf91d5a0955dab20b7614ed16c2a60eda39f01f5d62e63b0` |
 | `evidence/mesh30-lan-bootstrap-report.json` | 30 peer 走**局域网**引导地址 `192.168.3.52:49737` 的组网报告（房间 `lanchk30#k9`）——9/9 断言全过，覆盖率 29/29、内容一致 29/29。口径：仍是**同机**（同一 IP/NAT），证明的是「局域网引导这条路能跑通」，**不是**跨机提速幅度 | `169086b2e19b5016db236d65e4ad1e3c7d37b93d3ea3a55f288df15df84490b6` |
-| `evidence/cross-machine-join-report.json` | **跨机**加入耗时报告（本机 192.168.3.52 / 远端 192.168.3.2，同一局域网，自建隔离引导节点）——5 轮（r3~r7）两端均 `p2p peer connected`；加入方在远端 ≈ 10.2 s（10199 / 10181 / 10174 ms），在本机 67 / 76 ms。口径：**不跨 NAT**；~10.2 s 的机制**未解释**；**未覆盖公网 DHT**；「远端实例随 SSH 会话被杀」是**强证据推断**、尚未坐实 | `eb4aa0e10e191ebe138a562aae5410850cb35d5eae573be7469ce9095da20293` |
+| `evidence/cross-machine-join-report.json` | **跨机**加入耗时报告（本机 192.168.3.52 / 远端 192.168.3.2，同一局域网，自建隔离引导节点）——第一部分：5 轮无插桩（r3~r7）；第二部分（`stage2Instrumented`）：16 轮带插桩（g1~g8、h1~h8），把加入拆成 ① DHT 查询 / ② 发现 / ③ 建连 / ④ 连接建立。10 秒级等待在 **16 轮中的 13 轮**落在阶段①（`findPeer` ms=6035~6091、`announce` ms=3027~6090），阶段③ socket open 只有 26~48 ms；后启动的一端 16/16 轮都在 78~977 ms。慢的一端是**先启动的一端**——「远端机器慢」那条规律已列入 `withdrawn`。另 **3 轮（g1、g6、h1）阶段①很快**，但先启动的一端仍迟 6677~11235 ms 且自己无发现/建连记录（被动侧接入路径，插桩未覆盖）。口径：**不跨 NAT**；`findPeer` / `announce` 慢的**成因未坐实**；历史 ~10.2 秒慢轮**没有在插桩下复现**；**未覆盖公网 DHT** | `cf80d63962f7d925b4b7df3361baaf4417c64313b25f44adb81684ffdf94419a` |
 
 两份 `.webm` 是字节级证据（可用 `sha256sum` 与对端比对），两份 `.png` 只作参考，**未做逐像素校验**；
 播放能力的正向证据是订阅端日志里的 `client>> playback … err=0`。

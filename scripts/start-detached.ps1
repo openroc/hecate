@@ -34,6 +34,7 @@
     -KillExisting   启动前先结束已存在的 hecate-app 进程（默认**不**杀）
     -Stop           只停止已存在的 hecate-app 进程，不启动
     -InSession      用 Start-Process 在当前会话启动（窗口可见，但会随 SSH 会话一起结束）
+    -Diag           打开 P2P 诊断插桩（HECATE_P2P_DIAG=1），日志里会有分阶段耗时
 
   重要：SSH 会话结束后应用应当仍然存活。
     本脚本只能看到「同一条会话内」还活着；真正的存活验证要**另开一条 SSH**：
@@ -50,7 +51,8 @@ param(
     [int]$VerifySeconds = 12,
     [switch]$KillExisting,
     [switch]$Stop,
-    [switch]$InSession
+    [switch]$InSession,
+    [switch]$Diag
 )
 
 $ErrorActionPreference = 'Stop'
@@ -116,6 +118,7 @@ if ($Bootstrap) { $envs['HECATE_DHT_BOOTSTRAP'] = $Bootstrap }
 if ($DhtPort -gt 0) { $envs['HECATE_DHT_PORT'] = [string]$DhtPort }
 if ($LogFile) { $envs['HECATE_LOG_FILE'] = $LogFile }
 $envs['HECATE_DHT_FIREWALLED'] = '0'
+if ($Diag) { $envs['HECATE_P2P_DIAG'] = '1' }
 
 Write-Output "应用：$app"
 Write-Output "模式：$Mode    房间：$Room"

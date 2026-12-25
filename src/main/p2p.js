@@ -51,6 +51,8 @@ const { EventEmitter } = require('events')
 const Hyperswarm = require('hyperswarm')
 const HyperDHT = require('hyperdht')
 
+const { diagEnabled, installDhtDiagnostics, installSwarmDiagnostics, RoomDiag, fmtAddr } = require('./p2p-diag')
+
 /** 帧类型 */
 const FRAME_MEDIA = 0x01
 const FRAME_REQ = 0x02
@@ -212,6 +214,8 @@ class P2PRoom extends EventEmitter {
    *        主播侧提供「init 段 + 关键帧尾巴」的回调（中继没有这个能力，会把请求往上游转）
    * @param {number} [opts.keepaliveIntervalMs] 保活间隔（默认 3000）
    * @param {number} [opts.peerTimeoutMs] 保活超时（默认 15000）
+   * @param {object} [opts.logger] 日志器（诊断插桩用）
+   * @param {boolean} [opts.diag] 是否开启诊断插桩（默认看 HECATE_P2P_DIAG）
    */
   constructor(roomId, opts = {}) {
     super()
@@ -241,6 +245,11 @@ class P2PRoom extends EventEmitter {
      * 默认开启；测试里可以显式关掉做对照。
      */
     this.candidateExchange = opts.candidateExchange !== false
+    /** 诊断插桩（默认关闭，HECATE_P2P_DIAG=1 打开） */
+    this.diag = opts.diag !== undefined ? !!opts.diag : diagEnabled()
+    this.logger = opts.logger || { info: () => {}, warn: () => {}, debug: () => {}, error: () => {} }
+    /** 房间级诊断（发现 -> 建连的间隔） */
+    this.roomDiag = this.diag ? new RoomDiag(this.roomId, this.logger) : null
     /** 候选池：publicKey(hex) -> 候选条目（TTL 内有效） */
     this.candidates = new Map()
     /** publicKey(hex) -> conn：判断「这个候选是不是已经连上了」 */
@@ -378,6 +387,13 @@ class P2PRoom extends EventEmitter {
 
   /** 加入 topic，开始发现 peer */
   async start() {
+    if (this.diag) {
+      this.logger.info(
+        `p2p diag room-start room=${this.roomId} role=${this.role}` +
+          ` bootstrap=${this.bootstrap.length ? this.bootstrap.map((b) => `${b.host}:${b.port}`).join(',') : 'public'}` +
+          ` port=${this.dhtPort || 'auto'} firewalled=${this.firewalled}`
+      )
+    }
     if (!this.dht) {
       const dhtOpts = {
         firewalled: this.firewalled,
@@ -392,10 +408,43 @@ class P2PRoom extends EventEmitter {
         this.emit('nat-update', { host, port })
       )
     }
+    // 诊断插桩：给（可能是共享的）DHT 装上分阶段计时，幂等
+    if (this.diag) installDhtDiagnostics(this.dht, this.logger)
     await this._joinTopic()
     this.emit('ready', this)
     this._startDiscovery()
+    if (this.diag && this.roomDiag) this.roomDiag.startHeartbeat(() => this._diagState())
     return this
+  }
+
+  /** 诊断用：当前 DHT / swarm 的状态快照 */
+  _diagState() {
+    const dht = this.dht
+    let remoteAddress = '-'
+    let punches = 0
+    let queries = 0
+    let bootstrapped = false
+    let dhtPeers = 0
+    try {
+      if (dht) {
+        bootstrapped = !!dht.bootstrapped
+        const ra = dht.remoteAddress ? dht.remoteAddress() : null
+        remoteAddress = ra ? fmtAddr(ra) : '-'
+        punches = dht.stats && dht.stats.punches ? dht.stats.punches : 0
+        queries = dht.stats && dht.stats.queries ? dht.stats.queries : 0
+        dhtPeers = dht.nodes ? dht.nodes.length : 0
+      }
+    } catch {
+      /* ignore */
+    }
+    return {
+      bootstrapped,
+      swarmPeers: this.swarm ? this.swarm.peers.size : 0,
+      dhtPeers,
+      remoteAddress,
+      punches,
+      queries
+    }
   }
 
   /** 建立 swarm 并加入 topic（start 用；恢复时复用同一个 swarm 重新 join） */
@@ -406,7 +455,16 @@ class P2PRoom extends EventEmitter {
     this.swarm.on('peer-add', (peer) => this.emit('peer-add', peer))
     this.swarm.on('peer-remove', (peer) => this.emit('peer-remove', peer))
 
+    // 诊断插桩：「发现时刻」只能从 hyperswarm 的 _handlePeer 取
+    // （hyperswarm 并不 emit 'peer-add'，那个事件永远不触发）
+    if (this.diag) installSwarmDiagnostics(this.swarm, this.roomDiag)
+
+    const tJoin = Date.now()
+    if (this.diag) this.logger.info(`p2p diag swarm-join-begin room=${this.roomId}`)
     await this.swarm.join(this.topic)
+    if (this.diag) {
+      this.logger.info(`p2p diag swarm-join-done room=${this.roomId} ms=${Date.now() - tJoin}`)
+    }
     this.swarm.flush()
   }
 
@@ -1074,6 +1132,11 @@ class P2PRoom extends EventEmitter {
     const peer = this._attach(conn, peerInfo)
     // 连接建立了：候选池里如果有它，说明这个候选已经变成真实 peer 了
     if (peer) this._noteCandidateConnected(peer.pk)
+    // 「建连」时刻：从「发现」到「连接建立」这一段的耗时就是诊断重点
+    if (this.diag && this.roomDiag) {
+      const pk = peer && peer.pk ? Buffer.from(peer.pk).toString('hex') : null
+      this.roomDiag.noteConnected(pk)
+    }
   }
 
   /**
@@ -1828,6 +1891,7 @@ class P2PRoom extends EventEmitter {
   /** 离开 topic 并释放资源 */
   async stop() {
     this._closed = true
+    if (this.roomDiag) this.roomDiag.stopHeartbeat()
     // 先撤候选池（在 swarm 还活着的时候撤，撤干净 hypersarm 就不会再去重试这些候选）
     this._clearCandidates()
     if (this.discoveryTimer) {
