@@ -153,6 +153,8 @@ pwsh -File scripts\start-lan-bootstrap.ps1
 # -> bootstrap node up: 192.168.3.52:49737
 ```
 
+**Only one machine has to host the bootstrap node**, and **both** machines must point `HECATE_DHT_BOOTSTRAP` at that *same* address — two separate bootstrap nodes are two separate DHT islands and will never find each other. The second machine only needs the packaged app (no Node.js, no repo). The script also needs `scripts\dht-node.js` and the repo's `node_modules` next to it; copying only the `.ps1` prints an explicit message instead of failing with "UDP not listening".
+
 Firewall — elevated PowerShell, on the bootstrap host:
 
 ```powershell

@@ -47,3 +47,7 @@ test/mp4-list/
 
 # Electron 45 冒烟验证临时目录
 .smoke/
+
+# 自建 DHT 引导节点的运行日志（start-lan-bootstrap.ps1 生成）
+scripts/dht-node.out.log
+scripts/dht-node.err.log

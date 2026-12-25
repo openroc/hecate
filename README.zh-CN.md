@@ -193,6 +193,12 @@ pwsh -File scripts\start-lan-bootstrap.ps1
 # -> 引导节点已启动：192.168.3.52:49737
 ```
 
+**引导节点只需要在一台机器上跑**，而且**两台机器必须把 `HECATE_DHT_BOOTSTRAP` 指向同一个地址**——
+各跑各的会落进两个互不相通的 DHT 孤岛，反而永远发现不了对方。
+另一台机器只要有打包好的应用就行（不需要 Node.js、不需要本仓库）。
+另外脚本依赖同目录下的 `scripts\dht-node.js` 和仓库根的 `node_modules`；
+只把 `.ps1` 单独拷过去会直接给出明确提示，而不是只报一句「UDP 未监听」。
+
 防火墙——管理员 PowerShell，在**引导节点那台**执行一次：
 
 ```powershell
