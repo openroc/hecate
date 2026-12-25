@@ -8,7 +8,6 @@
 // 用法：node scripts\text-contrast-pixels.js <port> <selector> [selector...]
 // 例：node scripts\text-contrast-pixels.js 9461 ".home-note" ".field-hint"
 const http = require('http')
-const fs = require('fs')
 const zlib = require('zlib')
 const WebSocket = require('ws')
 
