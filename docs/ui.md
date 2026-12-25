@@ -120,7 +120,19 @@ Five values were corrected because the scripts said so:
 
 The light placeholder is worth a note: the light theme never had a placeholder rule of its own (it used the browser default), and the first round of the theme work gave it `var(--faint)` = `#9a9aa4`, which was *worse* than the browser default — hence the dedicated `--placeholder` variable and the value above. Two further dark values were raised for the same reason: `--accent-desc-ink` (the primary role-card description) is `rgba(255,255,255,0.92)` in dark instead of the light theme's `0.82` (4.72:1 on the accent), and `--seg-on-bg` was moved from `#313644` to `#454e63` so the selected segment separates from its track (1.30:1 → 1.89:1, with the selected label at 6.98:1). The status bar got its own `--statusbar-ink` variable because its 11.5 px type is the smallest in the app.
 
-A vision pass over the dark screenshots was run several times; it kept pointing at the smallest grey text (the status bar, the placeholders, the note under the cards), and every one of those was raised afterwards. The final pass reported all of them readable.
+A vision pass over the dark screenshots was run several times; it kept pointing at the smallest grey text (the status bar, the placeholders, the note under the cards), and every one of those was raised afterwards. The vision model's ratio estimates disagreed with the computed styles (it called a 6.71:1 placeholder "below 4.5:1"), so the last word went to a **pixel-level** measurement instead: `scripts/text-contrast-pixels.js` screenshots the window, measures each element's box, and compares the most common colour in that box (the background) with the most extreme one (the text strokes) — the ratio of the pixels that are actually on screen.
+
+| Element | Light | Dark |
+| --- | --- | --- |
+| `.home-note` (12 px) | — | 4.97:1 |
+| `.statusbar` (11.5 px) | — | 7.46:1 |
+| `.theme-now` (11.5 px) | 5.11:1 | 5.51:1 |
+| `.input` placeholder (14 px) | 4.61:1 | 6.71:1 |
+| `.seg-btn` not selected (12.5 px) | 4.64:1 | 4.93:1 |
+| `.seg-btn` selected (12.5 px) | 18.04:1 | 7.63:1 |
+| `.role-card.is-primary .role-desc` (12.5 px) | — | 4.72:1 |
+
+Every measured value is at or above the AA threshold of 4.5:1. The light theme's `.theme-now` was the one element that failed (2.79:1) — it is a line this change introduced — and was moved from `--faint` to `--muted`.
 
 Measured with the CDP sequence `scripts/theme-check.json` on a fresh profile:
 

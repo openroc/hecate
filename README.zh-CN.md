@@ -172,6 +172,7 @@ scripts/ui-cdp.js               用 CDP 驱动窗口做 UI 检查（渲染文本
 scripts/pixel-probe.js          从 CDP 截图里取真实像素颜色（在进程内解码 PNG）
 scripts/contrast-check.js       两套配色的 WCAG 对比度自测（有组合不达标即非零退出）
 scripts/contrast-pairs.js       成对核对：深色下不允许有文字比浅色下更难读
+scripts/text-contrast-pixels.js 直接从渲染像素里量某个选择器的实测对比度
 scripts/i18n-check.json         语言切换的 CDP 回归序列（37 步）
 scripts/theme-check.json        主题切换的 CDP 回归序列（默认 / 深色 / 跟随系统 / 持久化）
 ```

@@ -160,6 +160,7 @@ scripts/ui-cdp.js               drive the window over CDP for UI checks (rendere
 scripts/pixel-probe.js          sample real pixel colours out of a CDP screenshot (decodes the PNG in-process)
 scripts/contrast-check.js       WCAG contrast self-test for both palettes (non-zero exit when a pair is too low)
 scripts/contrast-pairs.js       pairwise check: no text may be harder to read in dark than in light
+scripts/text-contrast-pixels.js measure the rendered contrast of a selector straight from the pixels
 scripts/i18n-check.json         CDP regression sequence for the language switch (37 steps)
 scripts/theme-check.json        CDP regression sequence for the theme switch (default / dark / follow system / persist)
 ```
