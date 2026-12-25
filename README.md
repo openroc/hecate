@@ -158,6 +158,8 @@ scripts/p2p-mesh-recovery-test.js  same-machine N-peer dropout / re-mesh test (r
 scripts/settings-priority.js    settings-priority self-test (20 assertions: default / empty-overrides-config / settings-first / external-first)
 scripts/ui-cdp.js               drive the window over CDP for UI checks (rendered text / click / fill / geometry / screenshot)
 scripts/pixel-probe.js          sample real pixel colours out of a CDP screenshot (decodes the PNG in-process)
+scripts/contrast-check.js       WCAG contrast self-test for both palettes (non-zero exit when a pair is too low)
+scripts/contrast-pairs.js       pairwise check: no text may be harder to read in dark than in light
 scripts/i18n-check.json         CDP regression sequence for the language switch (37 steps)
 scripts/theme-check.json        CDP regression sequence for the theme switch (default / dark / follow system / persist)
 ```

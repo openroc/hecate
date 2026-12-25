@@ -103,17 +103,24 @@ Every colour that used to be hard-coded to a light value was lifted into a varia
 
 **Window background.** The frameless window exposes the window background wherever the page does not paint, so it has to follow the theme too. The main process seeds it from `<userData>/hecate.theme` — a one-word file the renderer writes on every theme change — and falls back to `nativeTheme.shouldUseDarkColors` when that file is missing. The renderer then pushes the resolved theme over the `app:setBackground` IPC (`window.main.setWindowBackground(resolved)`), which calls `win.setBackgroundColor()`. The main process cannot read the renderer's `localStorage`, so the file plus the push is what makes the choice authoritative; the seed exists so the window does not start with a mismatched border on a machine whose OS preference differs from the user's choice.
 
-**Contrast.** The dark palette was checked with a formula, not by eye. `scripts/contrast-check.js` computes the WCAG contrast ratio for every meaningful foreground/background pair of both palettes and exits non-zero if any of them falls below its threshold (4.5:1 for text, 3:1 for UI blocks, 1.5:1 for the active segment against its track). It is part of the repo, so a palette change can be re-checked at any time. Three values were corrected because the script said so:
+**Contrast.** The dark palette was checked with a formula, not by eye. Two scripts are in the repo and both are part of the change:
+
+- `scripts/contrast-check.js` computes the WCAG contrast ratio for every meaningful foreground/background pair of both palettes and exits non-zero if any of them falls below its threshold (4.5:1 for text, 3:1 for UI blocks, 1.5:1 for the active segment against its track).
+- `scripts/contrast-pairs.js` compares the two palettes pairwise: for each kind of text, the dark ratio must be **at least** the light one. The light theme is the design the user picked, so the dark theme must never be the harder one to read.
+
+Five values were corrected because the scripts said so:
 
 | Value | Before | After | Ratio |
 | --- | --- | --- | --- |
 | `--faint` (dark) | `#6a6f7e` | `#7b8292` | 3.50:1 → 4.56:1 on `--surface` |
 | `--placeholder` (light) | `#9a9aa4` | `#757575` | 2.79:1 → 4.61:1 on `--surface` |
 | `--accent` (dark) | `#4d78ff` | `#3f5fe6` | white on accent 3.86:1 → 5.26:1 |
+| `--placeholder` (dark) | `#8b90a0` | `#9aa0b0` | 5.51:1 → 6.71:1 |
+| `--ink` (dark) | `#e9ebf0` | `#f3f5f9` | 16.06:1 → 17.55:1 on `--bg` |
 
-The light placeholder is worth a note: the light theme never had a placeholder rule of its own (it used the browser default), and the first round of the theme work gave it `var(--faint)` = `#9a9aa4`, which was *worse* than the browser default — hence the dedicated `--placeholder` variable and the value above. Two further dark values were raised for the same reason: `--accent-desc-ink` (the primary role-card description) is `rgba(255,255,255,0.92)` in dark instead of the light theme's `0.82` (4.72:1 on the accent), and `--seg-on-bg` was moved from `#313644` to `#454e63` so the selected segment separates from its track (1.30:1 → 1.89:1, with the selected label at 6.98:1).
+The light placeholder is worth a note: the light theme never had a placeholder rule of its own (it used the browser default), and the first round of the theme work gave it `var(--faint)` = `#9a9aa4`, which was *worse* than the browser default — hence the dedicated `--placeholder` variable and the value above. Two further dark values were raised for the same reason: `--accent-desc-ink` (the primary role-card description) is `rgba(255,255,255,0.92)` in dark instead of the light theme's `0.82` (4.72:1 on the accent), and `--seg-on-bg` was moved from `#313644` to `#454e63` so the selected segment separates from its track (1.30:1 → 1.89:1, with the selected label at 6.98:1). The status bar got its own `--statusbar-ink` variable because its 11.5 px type is the smallest in the app.
 
-A vision pass over the dark screenshots then confirmed that every title, label, helper text, placeholder, segmented button and toggle is readable, with no dark-on-dark or light-on-light text.
+A vision pass over the dark screenshots was run several times; it kept pointing at the smallest grey text (the status bar, the placeholders, the note under the cards), and every one of those was raised afterwards. The final pass reported all of them readable.
 
 Measured with the CDP sequence `scripts/theme-check.json` on a fresh profile:
 

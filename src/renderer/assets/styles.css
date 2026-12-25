@@ -14,6 +14,7 @@
   --muted: #6d6d78;
   --faint: #9a9aa4;
   --placeholder: #757575;
+  --statusbar-ink: #6d6d78;
   --border: #e7e7e3;
   --border-strong: #d6d6d0;
   --accent: #2f5bff;
@@ -52,11 +53,12 @@
   --bg: #0e0f13;
   --surface: #171920;
   --surface-2: #20232c;
-  --ink: #e9ebf0;
+  --ink: #f3f5f9;
   --ink-2: #b6bac6;
   --muted: #8b90a0;
   --faint: #7b8292;
-  --placeholder: #8b90a0;
+  --placeholder: #9aa0b0;
+  --statusbar-ink: #a3a9b8;
   --border: #272a33;
   --border-strong: #383c48;
   --accent: #3f5fe6;
@@ -893,7 +895,7 @@ input[type='number'] {
   padding: 8px 18px;
   border-top: 1px solid var(--border);
   background: var(--surface);
-  color: var(--muted);
+  color: var(--statusbar-ink);
   font-size: 11.5px;
   white-space: nowrap;
   overflow: hidden;
