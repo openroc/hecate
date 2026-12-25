@@ -1,0 +1,153 @@
+{
+  "meta": {
+    "generatedAt": "2026-12-25T02:25:00.000Z",
+    "generatedAtLocal": "2026-12-25T10:25:00.000+08:00",
+    "scope": "跨机实测：两台 Windows（192.168.3.52 本机 / 192.168.3.2 远端，winlap），同一局域网，非跨 NAT",
+    "roomIds": {
+      "r3": "c4d5e6f708192a3b4c5d6e7f8091a2b3",
+      "r4": "d5e6f708192a3b4c5d6e7f8091a2b3c4",
+      "r5": "e6f708192a3b4c5d6e7f8091a2b3c4d5",
+      "r6": "f708192a3b4c5d6e7f8091a2b3c4d5e6",
+      "r7": "a1b2c3d4e5f60718293a4b5c6d7e8f9"
+    },
+    "bootstrap": {
+      "r3_r6": "192.168.3.52:49755",
+      "r7": "192.168.3.52:49761",
+      "isolation": "自建引导节点（scripts/dht-node.js，bootstrap:[] 与公网 DHT 隔离）"
+    },
+    "method": {
+      "oneInstancePerMachine": true,
+      "uniqueLogPerRun": true,
+      "joinTimeDefinition": "同一份日志内 p2p room ready -> p2p peer connected；不跨文件相减",
+      "successCriterion": "两端日志都出现 p2p peer connected",
+      "clockSkewSeconds": 5.977,
+      "clockSkewEvidence": "R6：本地 09:56:29.857 / 远端 09:56:23.880，同一条连接的同一时刻"
+    }
+  },
+  "rounds": [
+    {
+      "id": "r3",
+      "topology": "两端都自动开播（两端都有 p2p publish 行）",
+      "local": {
+        "role": "joiner",
+        "roomReady": "09:49:53.365",
+        "peerConnected": "09:49:53.432",
+        "joinMs": 67
+      },
+      "remote": {
+        "role": "already-up",
+        "roomReady": "09:49:21.539",
+        "peerConnected": "09:49:47.382",
+        "joinMs": 25843,
+        "note": "绝大部分是在等本机上线；本机上线后远端 ~22 ms 就看到同一连接"
+      },
+      "bilateral": true
+    },
+    {
+      "id": "r4",
+      "topology": "本机开播 + 远端只加入收流",
+      "local": {
+        "role": "already-up",
+        "roomReady": "09:52:32.786",
+        "peerConnected": "09:53:13.888",
+        "joinMs": 41102,
+        "note": "其中约 25 秒是人工错开启动的等待时间，不是加入延迟"
+      },
+      "remote": {
+        "role": "joiner",
+        "roomReady": "09:52:57.693",
+        "peerConnected": "09:53:07.892",
+        "joinMs": 10199
+      },
+      "bilateral": true,
+      "media": "本机 publish -> 1 peer(s)；远端出现 p2p stream reset: 重建 MediaSource"
+    },
+    {
+      "id": "r5",
+      "topology": "远端开播 + 本机只加入收流（角色与脚本默认标注相反）",
+      "local": {
+        "role": "joiner",
+        "roomReady": "09:54:29.012",
+        "peerConnected": "09:54:29.088",
+        "joinMs": 76
+      },
+      "remote": {
+        "role": "already-up",
+        "roomReady": "09:54:00.050",
+        "peerConnected": "09:54:23.044",
+        "joinMs": 22994,
+        "note": "绝大部分是在等本机上线"
+      },
+      "bilateral": true,
+      "media": "远端 publish -> 1 peer(s)；本机出现 p2p stream reset: 重建 MediaSource"
+    },
+    {
+      "id": "r6",
+      "topology": "本机开播 + 远端只加入收流（复核 r4）",
+      "local": {
+        "role": "already-up",
+        "roomReady": "09:55:41.357",
+        "peerConnected": "09:56:29.857",
+        "joinMs": 48500
+      },
+      "remote": {
+        "role": "joiner",
+        "roomReady": "09:56:13.699",
+        "peerConnected": "09:56:23.880",
+        "joinMs": 10181
+      },
+      "bilateral": true
+    },
+    {
+      "id": "r7",
+      "topology": "本机开播 + 远端只加入收流；两端都用 scripts/start-detached.ps1（脱离 SSH 会话）启动",
+      "local": {
+        "role": "already-up",
+        "roomReady": "10:14:17.281",
+        "peerConnected": "10:15:12.841",
+        "joinMs": 55560
+      },
+      "remote": {
+        "role": "joiner",
+        "roomReady": "10:14:56.636",
+        "peerConnected": "10:15:06.810",
+        "joinMs": 10174
+      },
+      "bilateral": true,
+      "survivalCheck": "启动用的 SSH 会话结束后，另开一条 SSH：tasklist 仍有 5 个 hecate-app.exe（session Services）"
+    }
+  ],
+  "headline": {
+    "joinerOnRemoteMachineMs": [10199, 10181, 10174],
+    "joinerOnLocalMachineMs": [67, 76],
+    "summary": "跨机首连：加入方在远端机器时稳定 ~10.2 s（三轮 10199/10181/10174 ms）；加入方在本机时亚秒级（67/76 ms）。已在房间里的一方在对端上线后 ~20~50 ms 内看到同一条连接。"
+  },
+  "rootCause": {
+    "finding": "此前跨机复测失败的主因，**强证据推断**为：远端实例随 SSH 会话结束被杀，而不是 DHT 收敛慢（尚未坐实，坐实需查远端 Windows 应用程序事件日志）",
+    "confidence": "inference-strong-not-confirmed",
+    "evidence": [
+      "轮次1：远端启动 09:14:53，日志最后一行 09:14:55.397（1.5 s 后停）",
+      "轮次2：远端启动 09:31:35，日志最后一行 09:31:36.780（1.5 s 后停）；之后远端没有 hecate-app 进程",
+      "轮次2 本机 09:35:38.397 的 peer connected 是连上了 DHT 中继节点：13 s 后 connection reset by peer，远端日志无任何连接记录",
+      "改用 Win32_Process.Create（WMI，父进程 WmiPrvSE）后，远端实例在 SSH 会话结束后仍然存活并持续 publish"
+    ],
+    "secondaryFinding": "旧的引导节点 192.168.3.52:49737 已被公网 DHT 污染（closestNodes=20 且全为公网 IP）；49745 / 49755 / 49761 才是真隔离节点（closestNodes 只含自己）"
+  },
+  "verified": [
+    "两端都出现 p2p peer connected（r3~r7）",
+    "媒体跨机送达（开播端 publish -> 1 peer(s)，接收端 p2p stream reset: 重建 MediaSource）",
+    "脱离 SSH 会话启动后实例存活（新 SSH 会话 tasklist 验证）",
+    "局域网自建引导节点上的跨机发现链路可用"
+  ],
+  "unverified": [
+    "「远端实例随 SSH 会话被杀」是强证据推断，尚未坐实（坐实需查远端 Windows 应用程序事件日志）",
+    "跨机加入 ~10.2 s 的具体机制（假设：hyperdht 连接建立走中继/LAN 短路分支；需把引导节点放到第三台机器才能区分）",
+    "hyperswarm 的 10 分钟刷新周期与本现象的关系（本轮没有跑满一个周期）",
+    "HECATE_DHT_HOST 的行为",
+    "NSIS 安装流程、安装包签名、远端 app.asar 哈希",
+    "公网 DHT 下的跨机表现（本轮全部用隔离引导节点）"
+  ],
+  "withdrawn": [
+    "「285.8 s 归因于局域网引导节点」——该轮 sub.log 被两个实例共写，数据不可用，结论已撤回"
+  ]
+}

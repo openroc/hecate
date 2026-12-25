@@ -63,6 +63,7 @@ src/renderer/              Vue 渲染层
 public/                    静态资源（favicon）
 scripts/                   dev-electron.js / install-electron.js
 scripts/dht-node.js        自建 DHT 引导节点（局域网内做 peer 发现）
+scripts/start-detached.ps1 脱离当前会话启动 hecate-app（SSH 会话结束后进程仍存活）
 scripts/p2p-test.js        P2P 收发验证 CLI（pub/sub）
 scripts/p2p-relay-test.js  转发链确定性测试（内存管道连 pub→mid→leaf，不依赖网络）
 scripts/p2p-mesh-test.js    同机 N peer 组网测试（拓扑/覆盖率/连续性/帧层故障注入，9 组硬断言）
@@ -183,9 +184,10 @@ topic  = sha256(密钥 + '\0' + 名称)
 
 #### 同一局域网的两台 Windows 机器：在局域网里跑引导节点
 
-跨网首次加入要**几分钟**（实测：同一局域网的两台机器首次加入也是分钟级）——
-公网 DHT 的查找是多跳路径，那次实测解析耗时是分钟级。让**两台机器都指向局域网内的一个引导节点**，
-这条路径就没了。
+跨网首次加入要**几分钟**：公网 DHT 的查找是多跳路径。
+（此前那次「同一局域网两台机器也是分钟级」的观测，后来被**强证据推断**为：远端实例随 SSH 会话一起被杀
+（尚未坐实，坐实需查远端 Windows 应用程序事件日志），因此并不是对公网 DHT 路径的干净测量。）
+让**两台机器都指向局域网内的一个引导节点**，这条多跳路径就没了。
 
 ```powershell
 # 在充当引导节点的机器上（需要 Node.js + 本仓库）
@@ -211,7 +213,28 @@ New-NetFirewallRule -DisplayName 'hecate DHT bootstrap UDP 49737' -Direction Inb
 New-NetFirewallRule -DisplayName 'hecate-app inbound UDP' -Direction Inbound -Protocol UDP -Program "$env:LOCALAPPDATA\Programs\hecate-app\hecate-app.exe" -Action Allow -Profile Private
 ```
 
-两台机器都**从 cmd 重新启动应用**（双击不会继承环境变量）：
+两台机器都要把应用启动起来。**凡是 SSH 上去的机器，用 `scripts\start-detached.ps1` 启动**——
+作为 SSH 会话子进程启动的 GUI 应用，会在**会话结束时被一起杀掉**。
+实测：远端日志在启动后 1.5~2.2 秒就断了，之后进程也不见了，
+现象上看起来完全像「对面机器连不上」（本机那侧于是连到了 DHT 中继节点，而不是真正的 peer）。
+
+```powershell
+# 充当引导节点那台机器（有仓库即可）
+pwsh -File scripts\start-detached.ps1 -Room <room> -Bootstrap 192.168.3.52:49737 `
+  -DhtPort 49738 -LogFile C:\hecate-logs\pub.log -Mode pub
+
+# 第二台机器（只需要打包好的应用；把 .ps1 拷到 win-unpacked 旁边即可）
+scp scripts\start-detached.ps1 winlap:C:/Users/admin/Desktop/
+ssh winlap "powershell -NoProfile -ExecutionPolicy Bypass -File C:\Users\admin\Desktop\start-detached.ps1 -Room <room> -Bootstrap 192.168.3.52:49737 -DhtPort 49739 -LogFile D:\hecate-logs\sub.log -Mode viewer"
+```
+
+`-Mode pub` 开播并自动推流，`-Mode viewer` 只加入房间收流。脚本通过 WMI
+（`Win32_Process.Create`）创建进程，所以应用能在 SSH 会话结束后继续存活——
+**另开一条 SSH 会话**验证（`tasklist | findstr /I hecate`）。
+`-InSession` 正好相反：窗口可见，但进程随 SSH 会话一起死。
+除非显式传 `-KillExisting`（或只停止的 `-Stop`），脚本**不会杀任何已在跑的实例**。
+
+手动启动则仍然用 cmd（双击不会继承环境变量）：
 
 ```cmd
 set HECATE_DHT_BOOTSTRAP=192.168.3.52:49737
@@ -223,15 +246,25 @@ start "" "%LOCALAPPDATA%\Programs\hecate-app\hecate-app.exe"
 然后测加入耗时（脚本在**同一份日志内**做时间差，两台机器的时钟偏差不会污染结果）：
 
 ```powershell
-pwsh -File scripts\compare-join-timing.ps1 -Pub C:\hecate-logs\pub.log -Sub C:\hecate-logs\sub.log
+pwsh -File scripts\compare-join-timing.ps1 -Pub C:\hecate-logs\pub.log -Sub C:\hecate-logs\sub.log `
+  -PubLabel '主播机 (pub)' -SubLabel '观众机 (viewer)'
 ```
 
-输出给出每台机器的 `room ready` → `peer connected` 并自动判定：
-**< 1 秒** = 局域网引导已生效；1–5 秒 = 可接受；**> 5 秒** = 发现仍在走公网 DHT。
+输出给出每台机器的 `room ready` → `peer connected`，并**只按耗时**判定：
+**< 1 秒** = 亚秒级；1–5 秒 = 可接受；5–15 秒 = 偏慢（需要进一步定位）；**> 15 秒** = 明显偏慢。
+判定文案刻意**不点原因**——即使走局域网引导，加入也可能要 ~10 秒。
 
-**目前的证据口径**：局域网引导路径已用**同机 30 实例**验证通过（9/9 断言，
-见 `evidence/mesh30-lan-bootstrap-report.json`）；**跨机**的提速幅度**尚未实测**，
-需要上面这次两机复测。
+标签**默认是中性**的（「机器 A」/「机器 B」）：脚本**拒绝猜**谁是主播，
+因为两端都可能在推流，日志里唯一的线索（`p2p publish` 行）此时并不管用
+（实测有一轮两端都在推流）。角色已知时用 `-PubLabel` / `-SubLabel` 指定；
+标签与日志线索冲突时脚本会告警。
+
+**目前的证据口径**：局域网引导路径除了用**同机 30 实例**验证通过（9/9 断言，
+见 `evidence/mesh30-lan-bootstrap-report.json`），也已用**两台机器**实测过
+（见 `evidence/cross-machine-join-report.json`）：在自建的**隔离**引导节点下，
+**远端**机器作为加入方稳定需要 **~10.2 秒**（三轮 10199 / 10181 / 10174 ms），
+而**本机**作为加入方只需 **67–76 ms**；已经在房间里的一方在对端上线后 ~20–50 ms 看到同一条连接。
+**~10.2 秒背后的机制目前仍未解释**，且这些轮次只覆盖自建的局域网引导节点，**不覆盖公网 DHT**。
 
 ### 局域网直连的两个必要条件
 
@@ -416,6 +449,7 @@ node scripts\p2p-test.js --role sub --room demo --dht-port 49739 --firewalled tr
 | `evidence/mesh-recovery-keepalive-off-report.json` | 同一场景、**关掉保活**（房间 `meshrec30off#k9`）——57/57 断言全过，且 bootstrap 水位线模式照样出现（这就是归因证据） | `78b7ffe0d0b72ce0e7c991658257592c328bc07861140e9b8772ed65243f1345` |
 | `evidence/candidate-exchange-report.json` | 候选交换 A/B 对照报告（房间 `cand30-on#k9` / `cand30-off#k9`，同种子 20261224）——17/17 断言全过 | `da01668e59ae1738cf91d5a0955dab20b7614ed16c2a60eda39f01f5d62e63b0` |
 | `evidence/mesh30-lan-bootstrap-report.json` | 30 peer 走**局域网**引导地址 `192.168.3.52:49737` 的组网报告（房间 `lanchk30#k9`）——9/9 断言全过，覆盖率 29/29、内容一致 29/29。口径：仍是**同机**（同一 IP/NAT），证明的是「局域网引导这条路能跑通」，**不是**跨机提速幅度 | `169086b2e19b5016db236d65e4ad1e3c7d37b93d3ea3a55f288df15df84490b6` |
+| `evidence/cross-machine-join-report.json` | **跨机**加入耗时报告（本机 192.168.3.52 / 远端 192.168.3.2，同一局域网，自建隔离引导节点）——5 轮（r3~r7）两端均 `p2p peer connected`；加入方在远端 ≈ 10.2 s（10199 / 10181 / 10174 ms），在本机 67 / 76 ms。口径：**不跨 NAT**；~10.2 s 的机制**未解释**；**未覆盖公网 DHT**；「远端实例随 SSH 会话被杀」是**强证据推断**、尚未坐实 | `eb4aa0e10e191ebe138a562aae5410850cb35d5eae573be7469ce9095da20293` |
 
 两份 `.webm` 是字节级证据（可用 `sha256sum` 与对端比对），两份 `.png` 只作参考，**未做逐像素校验**；
 播放能力的正向证据是订阅端日志里的 `client>> playback … err=0`。

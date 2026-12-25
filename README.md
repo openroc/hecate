@@ -60,6 +60,7 @@ src/renderer/              Vue renderer
 public/                    static assets (favicon)
 scripts/                   dev-electron.js / install-electron.js
 scripts/dht-node.js        self-hosted DHT bootstrap node (for peer discovery inside a LAN)
+scripts/start-detached.ps1 launch hecate-app detached from the current session (survives an SSH session ending)
 scripts/p2p-test.js        P2P send/receive verification CLI (pub/sub)
 scripts/p2p-relay-test.js  deterministic relay-chain test (in-memory pipes wiring pub→mid→leaf, no network)
 scripts/p2p-mesh-test.js    same-machine N-peer mesh test (topology / coverage / continuity / frame-layer fault injection, 9 hard assertions)
@@ -145,7 +146,7 @@ If you want to run a self-hosted bootstrap node inside your LAN (`scripts/dht-no
 
 #### Two Windows machines on the same LAN: run the bootstrap node in the LAN
 
-A first join across the internet costs **minutes** (observed on a two-machine run in the same LAN): the public-DHT lookup is a multi-hop path, and in that run it took minutes to resolve. Pointing **both** machines at a bootstrap node inside the LAN removes that path.
+A first join across the internet costs **minutes**: the public-DHT lookup is a multi-hop path. (The earlier minutes-level two-machine observation was later traced to the remote instance being **killed together with its SSH session** — a strong inference, not yet confirmed via the remote Windows Application event log — so it was not a clean measurement of the public-DHT path.) Pointing **both** machines at a bootstrap node inside the LAN removes that multi-hop path.
 
 ```powershell
 # on the machine that hosts the bootstrap node (needs Node.js + this repo)
@@ -167,7 +168,21 @@ and on **both** machines (peer-to-peer connections use random high UDP ports, so
 New-NetFirewallRule -DisplayName 'hecate-app inbound UDP' -Direction Inbound -Protocol UDP -Program "$env:LOCALAPPDATA\Programs\hecate-app\hecate-app.exe" -Action Allow -Profile Private
 ```
 
-Relaunch the app **from cmd** on both machines (double-clicking does not inherit the environment variables):
+Start the app on both machines. **When a machine is reached over SSH, start it with `scripts\start-detached.ps1`** — a GUI app launched as a child of the SSH session is **killed when that session ends**. Measured: the remote log stopped 1.5–2.2 s after startup and the process was gone afterwards, which looked exactly like "the other machine never connects" (the local side then connected to the DHT relay node instead of to a peer).
+
+```powershell
+# machine hosting the bootstrap node (repo checkout)
+pwsh -File scripts\start-detached.ps1 -Room <room> -Bootstrap 192.168.3.52:49737 `
+  -DhtPort 49738 -LogFile C:\hecate-logs\pub.log -Mode pub
+
+# second machine (packaged app is enough; copy the .ps1 next to win-unpacked\)
+scp scripts\start-detached.ps1 winlap:C:/Users/admin/Desktop/
+ssh winlap "powershell -NoProfile -ExecutionPolicy Bypass -File C:\Users\admin\Desktop\start-detached.ps1 -Room <room> -Bootstrap 192.168.3.52:49737 -DhtPort 49739 -LogFile D:\hecate-logs\sub.log -Mode viewer"
+```
+
+`-Mode pub` opens the broadcast and auto-publishes, `-Mode viewer` only joins the room and receives. The script creates the process through WMI (`Win32_Process.Create`), so the app survives the SSH session — verify that from a **second** SSH session (`tasklist | findstr /I hecate`). `-InSession` is the opposite: a visible window, but the process dies with the SSH session. The script never kills a running instance unless you pass `-KillExisting` (or `-Stop` to only stop).
+
+Starting the app by hand instead? Use cmd (double-clicking does not inherit the environment variables):
 
 ```cmd
 set HECATE_DHT_BOOTSTRAP=192.168.3.52:49737
@@ -179,12 +194,15 @@ start "" "%LOCALAPPDATA%\Programs\hecate-app\hecate-app.exe"
 Then measure the join time (the script subtracts timestamps **within one log file**, so a clock offset between the two machines cannot contaminate the result):
 
 ```powershell
-pwsh -File scripts\compare-join-timing.ps1 -Pub C:\hecate-logs\pub.log -Sub C:\hecate-logs\sub.log
+pwsh -File scripts\compare-join-timing.ps1 -Pub C:\hecate-logs\pub.log -Sub C:\hecate-logs\sub.log `
+  -PubLabel 'publisher (pub)' -SubLabel 'viewer (sub)'
 ```
 
-It prints `room ready` → `peer connected` for each machine and classifies the result: **< 1 s** = the LAN bootstrap is in effect, 1–5 s = acceptable, **> 5 s** = discovery is still going through the public DHT.
+It prints `room ready` → `peer connected` for each machine and classifies the **duration only**: **< 1 s** = sub-second, 1–5 s = acceptable, 5–15 s = slow (worth digging into), **> 15 s** = clearly slow. The classification deliberately does not name a cause — with a LAN bootstrap the join can still take ~10 s.
 
-**Scope of the evidence so far:** the LAN bootstrap path is verified as a **same-machine 30-instance mesh** (9/9 assertions, `evidence/mesh30-lan-bootstrap-report.json`). The **cross-machine** speed-up is **not yet measured** — it needs the two-machine run described above.
+The labels are **neutral by default** ("machine A" / "machine B"): the script refuses to guess who is broadcasting, because both ends may publish and the only hint in the log (`p2p publish` lines) is inconclusive then. Pass `-PubLabel` / `-SubLabel` when the roles are known; the script warns when a label contradicts the log.
+
+**Scope of the evidence:** the LAN bootstrap path is verified as a **same-machine 30-instance mesh** (9/9 assertions, `evidence/mesh30-lan-bootstrap-report.json`) and as a **two-machine run** (`evidence/cross-machine-join-report.json`): with a self-hosted, isolated bootstrap node, the joining side on the **remote** machine consistently needed **~10.2 s** (10199 / 10181 / 10174 ms over three runs) while the joining side on the **local** machine needed **67–76 ms**; the machine already in the room saw the same connection ~20–50 ms after the other side came up. The **mechanism behind the ~10.2 s is still unexplained**, and these runs cover only a self-hosted LAN bootstrap — not the public DHT.
 
 ### Two necessary conditions for direct LAN connections
 
@@ -343,6 +361,7 @@ Note: Chromium's fake camera (`--use-fake-device-for-media-stream`) reports a tr
 | `evidence/mesh-recovery-keepalive-off-report.json` | Same scenario with keep alive **disabled** (room `meshrec30off#k9`) — 57/57 assertions pass, and the bootstrap-watermark pattern is still present (the attribution evidence) | `78b7ffe0d0b72ce0e7c991658257592c328bc07861140e9b8772ed65243f1345` |
 | `evidence/candidate-exchange-report.json` | Candidate-exchange A/B control report (rooms `cand30-on#k9` / `cand30-off#k9`, same seed 20261224) — 17/17 assertions pass | `da01668e59ae1738cf91d5a0955dab20b7614ed16c2a60eda39f01f5d62e63b0` |
 | `evidence/mesh30-lan-bootstrap-report.json` | 30-peer mesh through the **LAN** bootstrap address `192.168.3.52:49737` (room `lanchk30#k9`) — 9/9 assertions pass, 29/29 coverage, 29/29 content match. Scope: still **one machine** (same IP/NAT); it proves the LAN bootstrap path works, **not** the cross-machine speed-up | `169086b2e19b5016db236d65e4ad1e3c7d37b93d3ea3a55f288df15df84490b6` |
+| `evidence/cross-machine-join-report.json` | **Cross-machine** join timing report (local 192.168.3.52 / remote 192.168.3.2, same LAN, self-hosted isolated bootstrap node) — 5 runs (r3–r7), `p2p peer connected` on both ends every time; joining side on the remote machine ≈ 10.2 s (10199 / 10181 / 10174 ms), on the local machine 67 / 76 ms. Scope: **not across NAT**; the mechanism behind the ~10.2 s is **unexplained**; the **public DHT is not covered** | `eb4aa0e10e191ebe138a562aae5410850cb35d5eae573be7469ce9095da20293` |
 
 The two `.webm` files are byte-level evidence (compare with the peer via `sha256sum`); the two `.png` files are reference material only and were **not verified pixel by pixel**. The positive evidence for playback capability is the `client>> playback … err=0` line in the subscriber's log.
 
