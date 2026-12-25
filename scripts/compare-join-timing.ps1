@@ -7,6 +7,8 @@
   口径说明：
     - 加入耗时 = **同一份日志内** `p2p room ready`（topic 就绪）到
       `p2p peer connected`（发现并连上对方）的时间差。
+    - room ready 取**最后一次**、peer connected 取其后的**第一条**：
+      日志若是多次运行追加的，取第一条会拿旧数据误判成「慢」。
     - 刻意**不跨文件相减**：两台机器的系统时钟可能有偏差，
       跨机相减会把时钟误差算进结果里。
     - 数据层耗时（选上游 + 补发 + bootstrap）另有硬上限
@@ -28,8 +30,10 @@ function Get-JoinTiming {
         return
     }
 
-    $ready = $null
-    $connected = $null
+    # 收集所有事件，最后再定位：
+    # room ready 取**最后一次**（日志可能是多次运行追加的，取第一条会拿旧数据误判），
+    # peer connected 取那之后的**第一条**。
+    $events = @()
     $errors = @()
     $nat = @()
 
@@ -38,14 +42,34 @@ function Get-JoinTiming {
         $ts = [datetime]::ParseExact($Matches.ts, 'yyyy-MM-ddTHH:mm:ss.fff', $null)
         $text = $line -replace '^\[[^\]]+\]\s*\[[A-Z]+\]\s*\S+\s*-\s*', ''
 
-        if ($ready -eq $null -and $text -match 'p2p room ready') { $ready = $ts }
-        if ($connected -eq $null -and $text -match 'p2p peer connected') { $connected = $ts }
+        $events += [pscustomobject]@{ Time = $ts; Text = $text }
         if ($text -match 'p2p (conn error|room start failed)') { $errors += $text }
         if ($text -match 'p2p nat-update') { $nat += $text }
     }
 
+    $ready = $null
+    $connected = $null
+    $roomCount = 0
+    foreach ($e in $events) {
+        if ($e.Text -match 'p2p room ready') {
+            $ready = $e.Time
+            $roomCount += 1
+        }
+    }
+    if ($ready) {
+        foreach ($e in ($events | Sort-Object Time)) {
+            if ($e.Text -match 'p2p peer connected' -and $e.Time -ge $ready) {
+                $connected = $e.Time
+                break
+            }
+        }
+    }
+
     Write-Output "=== $Label ==="
     Write-Output "  日志：$Path"
+    if ($roomCount -gt 1) {
+        Write-Output "  注意：日志里出现 $roomCount 次 room ready，取的是**最后一次**（旧数据不会污染结果）"
+    }
     if ($ready) { Write-Output "  room ready      : $($ready.ToString('HH:mm:ss.fff'))" } else { Write-Output '  room ready      : (无)' }
     if ($connected) { Write-Output "  peer connected  : $($connected.ToString('HH:mm:ss.fff'))" } else { Write-Output '  peer connected  : (无)' }
 

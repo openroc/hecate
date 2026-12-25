@@ -145,7 +145,7 @@ If you want to run a self-hosted bootstrap node inside your LAN (`scripts/dht-no
 
 #### Two Windows machines on the same LAN: run the bootstrap node in the LAN
 
-A first join across the internet costs **minutes** (observed on a two-machine run in the same LAN): the public DHT lookup is a multi-hop path, and each hop crosses an ocean. Pointing **both** machines at a bootstrap node inside the LAN removes that path.
+A first join across the internet costs **minutes** (observed on a two-machine run in the same LAN): the public-DHT lookup is a multi-hop path, and in that run it took minutes to resolve. Pointing **both** machines at a bootstrap node inside the LAN removes that path.
 
 ```powershell
 # on the machine that hosts the bootstrap node (needs Node.js + this repo)

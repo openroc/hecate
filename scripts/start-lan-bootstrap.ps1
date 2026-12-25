@@ -41,12 +41,21 @@ if (-not $Address) {
     $Address = $addr.IPAddress
 }
 
-# 端口已被占用 = 引导节点已在跑，直接把地址报出来
+# 端口已被占用：只有占用者确实是 dht-node.js 才算「已在跑」，
+# 否则可能是别的程序占了这个端口，直接报出来而不是假装引导节点可用。
 $existing = Get-NetUDPEndpoint -LocalPort $Port -ErrorAction SilentlyContinue
 if ($existing) {
-    Write-Output "引导节点已在运行：$Address`:$Port (pid=$($existing[0].OwningProcess))"
-    Write-Output "对端配置：set HECATE_DHT_BOOTSTRAP=$Address`:$Port"
-    exit 0
+    $ownerPid = $existing[0].OwningProcess
+    $cmd = (Get-CimInstance Win32_Process -Filter "ProcessId=$ownerPid" -ErrorAction SilentlyContinue).CommandLine
+    if ($cmd -and $cmd -match 'dht-node\.js') {
+        Write-Output "引导节点已在运行：$Address`:$Port (pid=$ownerPid)"
+        Write-Output "对端配置：set HECATE_DHT_BOOTSTRAP=$Address`:$Port"
+        exit 0
+    }
+    Write-Output "端口 $Port 已被其它程序占用（pid=$ownerPid），不是 dht-node.js："
+    Write-Output "  $cmd"
+    Write-Output "请先结束该进程，或用 -Port 指定另一个端口。"
+    exit 1
 }
 
 $root = Split-Path -Parent $PSScriptRoot
