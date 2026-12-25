@@ -453,6 +453,98 @@ ipcMain.handle('app:clipboardWrite', (event, payload) => {
 })
 
 // ---------------------------------------------------------------------------
+// IPC：窗口控制（无边框窗口，自绘最小化 / 最大化 / 关闭 + 自绘缩放边）
+// ---------------------------------------------------------------------------
+
+/** 缩放拖动中的状态：{ winId, edge, start, cursor } */
+let resizeState = null
+
+ipcMain.handle('win:minimize', (event) => {
+    const win = BrowserWindow.fromWebContents(event.sender)
+    if (!win) return { ok: false }
+    win.minimize()
+    return { ok: true }
+})
+
+ipcMain.handle('win:toggle-maximize', (event) => {
+    const win = BrowserWindow.fromWebContents(event.sender)
+    if (!win) return { ok: false }
+    if (win.isMaximized()) win.unmaximize()
+    else win.maximize()
+    return { ok: true, isMaximized: win.isMaximized() }
+})
+
+ipcMain.handle('win:close', (event) => {
+    const win = BrowserWindow.fromWebContents(event.sender)
+    if (!win) return { ok: false }
+    win.close()
+    return { ok: true }
+})
+
+ipcMain.handle('win:state', (event) => {
+    const win = BrowserWindow.fromWebContents(event.sender)
+    if (!win) return { ok: true, isMaximized: false }
+    return { ok: true, isMaximized: win.isMaximized() }
+})
+
+/**
+ * 开始缩放：记下窗口初始位置与光标位置。
+ * 之后每次 mousemove 用「光标位移」去改窗口 bounds。
+ */
+ipcMain.handle('win:resize-start', (event, payload) => {
+    const win = BrowserWindow.fromWebContents(event.sender)
+    if (!win || win.isMaximized()) return { ok: false }
+    const edge = String((payload && payload.edge) || '')
+    if (!edge) return { ok: false }
+    resizeState = {
+        winId: win.id,
+        edge,
+        start: win.getBounds(),
+        cursor: { x: Number(payload.x) || 0, y: Number(payload.y) || 0 },
+    }
+    return { ok: true }
+})
+
+ipcMain.handle('win:resize-move', (event, payload) => {
+    if (!resizeState) return { ok: false }
+    const win = BrowserWindow.fromId(resizeState.winId)
+    if (!win || win.isDestroyed()) return { ok: false }
+    const cx = Number(payload && payload.x)
+    const cy = Number(payload && payload.y)
+    if (!Number.isFinite(cx) || !Number.isFinite(cy)) return { ok: false }
+
+    const dx = cx - resizeState.cursor.x
+    const dy = cy - resizeState.cursor.y
+    const b = resizeState.start
+    const minW = win.getMinimumSize()[0] || 960
+    const minH = win.getMinimumSize()[1] || 600
+
+    let x = b.x
+    let y = b.y
+    let width = b.width
+    let height = b.height
+
+    if (resizeState.edge.includes('e')) width = Math.max(minW, b.width + dx)
+    if (resizeState.edge.includes('s')) height = Math.max(minH, b.height + dy)
+    if (resizeState.edge.includes('w')) {
+        width = Math.max(minW, b.width - dx)
+        x = b.x + (b.width - width)
+    }
+    if (resizeState.edge.includes('n')) {
+        height = Math.max(minH, b.height - dy)
+        y = b.y + (b.height - height)
+    }
+
+    win.setBounds({ x, y, width, height })
+    return { ok: true }
+})
+
+ipcMain.handle('win:resize-end', () => {
+    resizeState = null
+    return { ok: true }
+})
+
+// ---------------------------------------------------------------------------
 // 窗口
 // ---------------------------------------------------------------------------
 
@@ -469,12 +561,39 @@ function resolvePreloadPath() {
   return path.join(__dirname, '..', 'preload', 'preload.js')
 }
 
+/**
+ * 应用图标。
+ * 打包后 exe 自带图标（electron-builder 用 build/icon.ico）；
+ * 这里只在开发态（源码目录跑 electron .）显式指定窗口图标。
+ */
+function resolveWindowIcon() {
+    const icon = path.join(__dirname, '..', '..', 'build', 'icon.png')
+    try {
+        if (fs.existsSync(icon)) return icon
+    } catch (err) {
+        /* 读不到就用默认图标 */
+    }
+    return undefined
+}
+
 async function createWindow() {
   const isDev = !app.isPackaged
 
   const win = new BrowserWindow({
     width: 1200,
     height: 900,
+    minWidth: 960,
+    minHeight: 600,
+    // 无边框窗口：去掉系统标题栏与窗口边框，界面自己画标题栏
+    //（顶栏右侧是最小化 / 最大化 / 关闭）。
+    // 代价是 Windows 不再提供原生缩放边框，所以渲染层画了 8 条自绘缩放边
+    //（见 App.vue 的 .rz-* 与主进程的 win:resize-* IPC）。
+    frame: false,
+    // Windows 11 会给无边框窗口画圆角与阴影，这里关掉，做到真正贴边无框
+    roundedCorners: false,
+    backgroundColor: '#fbfbfa',
+    icon: resolveWindowIcon(),
+    show: false,
     webPreferences: {
       nodeIntegration: false,
       contextIsolation: true,
@@ -492,6 +611,20 @@ async function createWindow() {
       ],
     },
   })
+
+  win.once('ready-to-show', () => {
+    win.show()
+  })
+
+  // 最大化 / 还原状态变化时通知渲染层（按钮图标要跟着换）
+  const pushWindowState = () => {
+    if (win.isDestroyed()) return
+    win.webContents.send('WINDOW_STATE', { isMaximized: win.isMaximized() })
+  }
+  win.on('maximize', pushWindowState)
+  win.on('unmaximize', pushWindowState)
+  win.on('enter-full-screen', pushWindowState)
+  win.on('leave-full-screen', pushWindowState)
 
   // 渲染层 console 转发到主进程日志，便于无 DevTools 时排查
   win.webContents.on('console-message', (...args) => {

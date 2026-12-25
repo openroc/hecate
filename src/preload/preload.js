@@ -35,7 +35,19 @@ const autoBroadcast = readArg('--hecate-auto-broadcast=', '0') === '1'
 const mediaListeners = new Map()
 /** 已注册的「流重置」回调（bootstrap 兜底包到达时，渲染层要重建 MediaSource） */
 const resetListeners = new Map()
+/** 已注册的窗口状态回调（最大化 / 还原） */
+const windowStateListeners = new Map()
 let listenerSeq = 0
+
+ipcRenderer.on('WINDOW_STATE', (_event, payload) => {
+    for (const cb of windowStateListeners.values()) {
+        try {
+            cb({ isMaximized: !!(payload && payload.isMaximized) })
+        } catch (err) {
+            console.warn('window state listener failed', err)
+        }
+    }
+})
 
 ipcRenderer.on('P2P_MEDIA', (_event, payload) => {
   if (!payload || !payload.data) return
@@ -92,6 +104,35 @@ contextBridge.exposeInMainWorld('main', {
   appRelaunch: () => ipcRenderer.invoke('app:relaunch'),
   /** 写剪贴板 */
   clipboardWrite: (text) => ipcRenderer.invoke('app:clipboardWrite', { text }),
+  // ------------------------------------------------------------------
+  // 窗口控制（无边框窗口：自绘最小化 / 最大化 / 关闭 + 自绘缩放边）
+  // ------------------------------------------------------------------
+  /** 最小化 */
+  winMinimize: () => ipcRenderer.invoke('win:minimize'),
+  /** 最大化 / 还原切换 */
+  winToggleMaximize: () => ipcRenderer.invoke('win:toggle-maximize'),
+  /** 关闭 */
+  winClose: () => ipcRenderer.invoke('win:close'),
+  /** 当前窗口状态（isMaximized） */
+  winState: () => ipcRenderer.invoke('win:state'),
+  /** 开始缩放：{ edge, x, y }（edge: n/s/e/w/ne/nw/se/sw，x/y 是屏幕坐标） */
+  winResizeStart: (payload) => ipcRenderer.invoke('win:resize-start', payload),
+  /** 缩放中：{ x, y } 屏幕坐标 */
+  winResizeMove: (payload) => ipcRenderer.invoke('win:resize-move', payload),
+  /** 结束缩放 */
+  winResizeEnd: () => ipcRenderer.invoke('win:resize-end'),
+  /** 注册窗口状态回调（最大化 / 还原）；返回 id，用 winOffState(id) 注销 */
+  winOnState: (cb) => {
+    const id = ++listenerSeq
+    windowStateListeners.set(id, cb)
+    return id
+  },
+  /** 取消窗口状态回调 */
+  winOffState: (id) => {
+    if (id === undefined || id === null) windowStateListeners.clear()
+    else windowStateListeners.delete(id)
+    return true
+  },
   /** 注册远端媒体回调；返回一个 id，用 p2pOffMedia(id) 精确注销 */
   p2pOnMedia: (cb) => {
     const id = ++listenerSeq

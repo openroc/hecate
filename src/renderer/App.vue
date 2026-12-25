@@ -1,10 +1,9 @@
 <template>
   <div class="app">
     <!-- ------------------------------------------------------------ 顶栏 -->
-    <header class="topbar">
-      <div class="brand">
-        <span class="brand-mark"></span>
-        <span>hecate</span>
+    <header class="topbar" @dblclick="onWinToggleMaximize">
+      <div class="brand" title="hecate">
+        <img class="brand-icon" :src="brandIcon" alt="hecate" />
       </div>
 
       <div class="topbar-spacer"></div>
@@ -27,6 +26,24 @@
       >
         <AppIcon name="sliders" />
       </button>
+
+      <!-- 窗口控制（自绘，窗口本身无边框） -->
+      <div class="win-ctrl">
+        <button type="button" class="win-btn" title="最小化" @click="onWinMinimize">
+          <AppIcon name="win-min" size="sm" />
+        </button>
+        <button
+          type="button"
+          class="win-btn"
+          :title="winMaximized ? '还原' : '最大化'"
+          @click="onWinToggleMaximize"
+        >
+          <AppIcon :name="winMaximized ? 'win-restore' : 'win-max'" size="sm" />
+        </button>
+        <button type="button" class="win-btn is-close" title="关闭" @click="onWinClose">
+          <AppIcon name="close" size="sm" />
+        </button>
+      </div>
     </header>
 
     <!-- ------------------------------------------------------------ 主体 -->
@@ -120,26 +137,23 @@
           </button>
 
           <template v-if="!watching">
-            <div class="input-row" style="flex:1">
-              <div class="field">
-                <label class="field-label" for="hecate-join-room">房间码</label>
-                <input
-                  id="hecate-join-room"
-                  v-model="joinInput"
-                  class="input mono"
-                  type="text"
-                  placeholder="A3F9C2"
-                  autocomplete="off"
-                  spellcheck="false"
-                  @keyup.enter="doJoin"
-                />
-              </div>
+            <div class="join-row">
+              <label class="join-label" for="hecate-join-room">房间码</label>
+              <input
+                id="hecate-join-room"
+                v-model="joinInput"
+                class="input mono join-input"
+                type="text"
+                placeholder="A3F9C2"
+                autocomplete="off"
+                spellcheck="false"
+                @keyup.enter="doJoin"
+              />
+              <button type="button" class="btn btn-primary join-btn" @click="doJoin">
+                <AppIcon name="eye" size="sm" />
+                <span>加入</span>
+              </button>
             </div>
-
-            <button type="button" class="btn btn-primary" @click="doJoin">
-              <AppIcon name="eye" size="sm" />
-              <span>加入</span>
-            </button>
           </template>
 
           <template v-else>
@@ -319,6 +333,19 @@
       <AppIcon :name="toast.kind === 'error' ? 'alert' : 'check'" size="sm" />
       <span>{{ toast.text }}</span>
     </div>
+
+    <!-- ------------------------------------------------- 自绘缩放边（无边框窗口） -->
+    <!--
+      Windows 的无边框窗口没有系统缩放边框，这里自己画 8 条边：
+      按下后由主进程按光标位移改窗口 bounds（见 win:resize-* IPC）。
+    -->
+    <div
+      v-for="edge in resizeEdges"
+      :key="edge"
+      class="rz"
+      :class="`rz-${edge}`"
+      @mousedown="startResize($event, edge)"
+    ></div>
   </div>
 </template>
 
@@ -326,6 +353,7 @@
 
 import AppIcon from './components/AppIcon.vue'
 import BroadcastVideo from './components/BroadcastVideo.vue'
+import brandIcon from './assets/hecate-icon.svg'
 import { randomRoomCode, normalizeRoomInput, roomLink } from './lib/roomcode.js'
 
 /** 视图状态机：同一时间只能有一种身份 */
@@ -462,7 +490,47 @@ export default {
       this.transportKind = v || 'none'
     },
     // =============================================================
-    // 最大化
+    // 窗口控制（自绘标题栏按钮 + 自绘缩放边）
+    // =============================================================
+    //
+    async onWinMinimize() {
+      const m = window.main || {}
+      if (m.winMinimize) await m.winMinimize()
+    },
+    async onWinToggleMaximize() {
+      const m = window.main || {}
+      if (!m.winToggleMaximize) return
+      const res = await m.winToggleMaximize()
+      if (res && typeof res.isMaximized === 'boolean') this.winMaximized = res.isMaximized
+    },
+    async onWinClose() {
+      const m = window.main || {}
+      if (m.winClose) await m.winClose()
+    },
+    /**
+     * 自绘缩放边：按下时记住光标位置，之后每次移动把屏幕坐标发给主进程，
+     * 由主进程按位移改窗口 bounds（Windows 无边框窗口没有系统缩放边框）。
+     */
+    startResize(ev, edge) {
+      const m = window.main || {}
+      if (!m.winResizeStart || this.winMaximized) return
+      ev.preventDefault()
+      m.winResizeStart({ edge, x: ev.screenX, y: ev.screenY })
+      window.addEventListener('mousemove', this.onResizeMove)
+      window.addEventListener('mouseup', this.onResizeEnd)
+    },
+    onResizeMove(ev) {
+      const m = window.main || {}
+      if (m.winResizeMove) m.winResizeMove({ x: ev.screenX, y: ev.screenY })
+    },
+    onResizeEnd() {
+      window.removeEventListener('mousemove', this.onResizeMove)
+      window.removeEventListener('mouseup', this.onResizeEnd)
+      const m = window.main || {}
+      if (m.winResizeEnd) m.winResizeEnd()
+    },
+    // =============================================================
+    // 最大化（页内视频）
     // =============================================================
     //
     toggleMax() {
@@ -625,6 +693,15 @@ export default {
   //
   data() {
     return {
+      /** 左上角品牌图标（Vite 打包后的 SVG 地址） */
+      brandIcon,
+      /** 窗口是否已最大化（自绘按钮的图标要跟着换） */
+      winMaximized: false,
+      /** 窗口状态监听器的 id（卸载时要注销） */
+      winStateListenerId: null,
+      /** 自绘缩放边的方向集合 */
+      resizeEdges: ['n', 's', 'e', 'w', 'ne', 'nw', 'se', 'sw'],
+
       /** 当前视图：home / publish / watch */
       view: VIEW_HOME,
       /** 设置浮层是否展开（不影响房间组件，房间会继续跑） */
@@ -750,6 +827,18 @@ export default {
     //
     this.runAutomation()
     //
+    // 窗口状态（最大化 / 还原）：主进程推过来，按钮图标跟着换
+    const m = window.main || {}
+    if (m.winOnState) {
+      this.winStateListenerId = m.winOnState((state) => {
+        this.winMaximized = !!(state && state.isMaximized)
+      })
+      if (m.winState) {
+        const res = await m.winState()
+        if (res && typeof res.isMaximized === 'boolean') this.winMaximized = res.isMaximized
+      }
+    }
+    //
     // bootstrap 信息：先取一次，之后每 3 秒刷新（DHT 是加入房间才懒创建的）
     this.refreshBootstrapInfo()
     this.bootstrapTimer = setInterval(this.refreshBootstrapInfo, 3000)
@@ -758,6 +847,11 @@ export default {
     this.roomTimer = setInterval(this.refreshRoomState, 2000)
   },
   beforeUnmount() {
+    const m = window.main || {}
+    if (this.winStateListenerId && m.winOffState) m.winOffState(this.winStateListenerId)
+    this.winStateListenerId = null
+    window.removeEventListener('mousemove', this.onResizeMove)
+    window.removeEventListener('mouseup', this.onResizeEnd)
     if (this.bootstrapTimer) {
       clearInterval(this.bootstrapTimer)
       this.bootstrapTimer = null

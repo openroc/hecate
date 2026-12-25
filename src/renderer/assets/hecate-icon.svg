@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-label="hecate">
+  <!--
+    hecate 应用图标。
+    设计：圆角方块徽章 + 蓝色渐变（沿用界面强调色 #2f5bff），
+    中间是「广播信号」标记（一个点 + 两道弧），对应直播/推流。
+    同一份 SVG 有两个用途：
+      1. 渲染层左上角的品牌图标（Vite 直接打包这张 SVG）；
+      2. 生成 build/icon.png / build/icon.ico（见 scripts/make-icon.js），
+         供窗口图标和安装包 exe 图标使用。
+  -->
+  <defs>
+    <linearGradient id="hecateBg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#5b81ff"/>
+      <stop offset="1" stop-color="#1d3ccc"/>
+    </linearGradient>
+  </defs>
+  <rect x="16" y="16" width="480" height="480" rx="112" fill="url(#hecateBg)"/>
+  <g fill="none" stroke="#ffffff" stroke-width="34" stroke-linecap="round">
+    <path d="M123.6 226.6 A 168 168 0 0 1 388.4 226.6"/>
+    <path d="M177.2 268.4 A 100 100 0 0 1 334.8 268.4"/>
+  </g>
+  <circle cx="256" cy="336" r="32" fill="#ffffff"/>
+</svg>

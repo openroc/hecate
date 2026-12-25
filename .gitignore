@@ -28,6 +28,8 @@ pnpm-debug.log*
 # 打包输出目录（每次打包换一个目录；见 README「打包」一节）
 /dist_electron_*
 
+/release
+
 # VSCode 本地历史
 .history/
 

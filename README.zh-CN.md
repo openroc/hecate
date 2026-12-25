@@ -62,6 +62,29 @@ npm run lint      # eslint（flat config）
 单一蓝色强调 `#2f5bff`、描边 `#e7e7e3`、无阴影、圆角 10/14px。
 图标是内联 SVG（`src/renderer/components/AppIcon.vue`），打包版不依赖图标字体或 CDN。
 
+**无边框窗口与窗口按钮**：原生标题栏和系统窗框被去掉（`frame: false`、`roundedCorners: false`），
+所以顶栏就是标题栏。顶栏是拖拽区（`-webkit-app-region: drag`），里面的可交互元素
+（`button`、`input`、状态胶囊、窗口按钮）都用 `no-drag` 退回去。
+「设置」右侧是三个自绘窗口按钮：最小化 / 最大化·还原 / 关闭，关闭按钮悬停变红（同 Windows 习惯）。
+按钮状态由主进程推送的 `WINDOW_STATE` 事件驱动（`maximize` / `unmaximize` /
+`enter-full-screen` / `leave-full-screen`），不做轮询；双击顶栏可以切换最大化。
+
+无边框窗口没有系统缩放边框，所以渲染层自己画了 8 条缩放边
+（`.rz`：n/s/e/w/ne/nw/se/sw）。按住边会把光标位置发给主进程，
+主进程按光标位移调 `win.setBounds()`，并按最小尺寸（960×600）夹住。
+打包版实测：东边 +120px 拖动，视口从 1200 变成 1320；再往回拖 600px，
+正好停在 960 的下限。
+
+打包版实测：OS 窗口没有系统菜单（`WS_SYSMENU` 未设置），客户区也没有可见描边——
+顶栏从窗口第一个像素就开始，外面只剩 Windows 常规的投影。
+
+**应用图标**：左上角显示的是应用图标，不再是文字。
+设计只有一个来源：`src/renderer/assets/hecate-icon.svg`（512×512：圆角方块徽章 +
+蓝色渐变 `#5b81ff → #1d3ccc`，中间是白色的广播标记——一个圆点加两道弧）。
+`scripts/make-icon.js` 用 Electron 自带的 Chromium 渲染这张 SVG，产出
+`build/icon.png`（512×512）、多尺寸 `build/icon.ico`（16/32/48/64/128/256，手写 ICO 容器）
+和 `public/favicon.ico`。打包后 exe 通过 `build.win.icon` 取图标；开发态窗口图标指向 `build/icon.png`。
+
 **视频最大化**：舞台工具条上的按钮在「常规 / 最大化」之间切换。
 最大化**隐藏房间头部**，让画面吃掉剩余空间；**刻意不用** `position: fixed`，
 这样顶栏和 *结束并返回* / *离开直播间* 按钮始终可点。
@@ -126,6 +149,13 @@ npm run dist:dir  # 只出免安装目录，便于验证打包内容
 正在运行的实例会占住上一个目录，electron-builder 会因 EBUSY 失败。
 这些目录都在 git 忽略列表里（`/dist_electron_*`）。
 
+`build/` 下的图标文件是入库的，新克隆的仓库可以直接打包；
+只有改了设计源才需要重新生成：
+
+```powershell
+npx electron scripts/make-icon.js   # -> build/icon.png + build/icon.ico + public/favicon.ico
+```
+
 ## 目录结构
 
 ```
@@ -144,9 +174,12 @@ src/renderer/App.vue       视图状态机（首页 / 创建 / 加入）+ 设置
 src/renderer/components/AppIcon.vue         内联 SVG 图标集（离线，不依赖图标字体 / CDN）
 src/renderer/components/BroadcastVideo.vue  视频舞台（主播预览 / 观众播放）
 src/renderer/assets/styles.css              设计系统（「A 极简白」）
+src/renderer/assets/hecate-icon.svg        应用图标（唯一设计源，渲染层与打包 exe 共用）
 src/renderer/lib/roomcode.js                6 位房间码（Crockford base32）与归一化
 public/                    静态资源（favicon）
+build/                     生成的应用图标（icon.png 512x512 / icon.ico 多尺寸），入库
 scripts/                   dev-electron.js / install-electron.js
+scripts/make-icon.js       渲染 SVG 应用图标 -> build/icon.png + build/icon.ico + public/favicon.ico
 scripts/dht-node.js        自建 DHT 引导节点（局域网内做 peer 发现）
 scripts/start-detached.ps1 脱离当前会话启动 hecate-app（SSH 会话结束后进程仍存活）
 scripts/join-stage-timing.ps1 从插桩日志里把加入耗时拆成 ① DHT 查询 / ② 发现 / ③ 建连 / ④ 连接建立

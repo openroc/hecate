@@ -53,6 +53,14 @@ The settings overlay is a **floating layer inside the page body** (`position: ab
 
 **Look and feel**: the "A minimal white" design was chosen by the user. Background `#fbfbfa`, surfaces `#ffffff`, text `#16161a`, a single blue accent `#2f5bff`, hairline borders `#e7e7e3`, no shadows, 10/14 px radii. Icons are inline SVG (`src/renderer/components/AppIcon.vue`) so the packaged app needs neither an icon font nor a CDN.
 
+**Frameless window and window controls**: the native title bar and the OS frame are gone (`frame: false`, `roundedCorners: false`), so the top bar *is* the title bar. It is a drag region (`-webkit-app-region: drag`); every interactive element inside it (`button`, `input`, the status pill, the window buttons) opts back out with `no-drag`. To the right of *Settings* sit three self-drawn window buttons — minimize / maximize-restore / close — and the close button turns red on hover, as on Windows. Their state comes from `WINDOW_STATE` events pushed by the main process (`maximize` / `unmaximize` / `enter-full-screen` / `leave-full-screen`), not from polling, and double-clicking the top bar toggles maximize.
+
+A frameless window has no system resize frame, so the renderer draws its own 8 resize edges (`.rz` for n/s/e/w/ne/nw/se/sw). Pressing an edge forwards the cursor position to the main process, which shifts `win.setBounds()` by the cursor delta and clamps to the minimum size (960×600). Measured on the packaged build: dragging the east edge +120 px grew the viewport from 1200 to 1320, and dragging it back by 600 px clamped at exactly 960.
+
+Measured on the packaged build: the OS window has no system menu (`WS_SYSMENU` absent), and the client area carries no visible border — the top bar starts at the very first pixel of the window; only the standard Windows drop shadow remains around it.
+
+**Application icon**: the top-left corner shows the app icon instead of a wordmark. There is a single design source, `src/renderer/assets/hecate-icon.svg` (512×512: a rounded-square badge with a blue gradient `#5b81ff → #1d3ccc` and a white broadcast mark — a dot plus two arcs). `scripts/make-icon.js` renders that SVG with Electron's own Chromium and writes `build/icon.png` (512×512), a multi-size `build/icon.ico` (16/32/48/64/128/256, hand-written ICO container) and `public/favicon.ico`. The packaged exe takes the icon from `build.win.icon`; in development the window icon points at `build/icon.png`.
+
 **Maximizing the video**: the stage-bar button switches the room between normal and maximized. Maximizing **hides the room header** and lets the stage take the remaining space — it deliberately does **not** use `position: fixed`, so the top bar and the *End & return* / *Leave room* buttons stay reachable. Measured on the packaged build (viewport 1184×827): `.room-head` goes from `h=37` to `display:none`, `.stage` grows from `640` to `703` px, `.topbar` stays at `h=57`, and the viewer's playback position keeps advancing (`t=67.43`).
 
 **Room codes**: 6 characters from Crockford base32 (`0123456789ABCDEFGHJKMNPQRSTVWXYZ` — no `I`/`L`/`O`/`U`), generated with `crypto.getRandomValues`. 32⁶ ≈ 1.07 billion combinations. `normalizeRoomInput()` strips whitespace and a `hecate://` prefix, upper-cases 6-character codes, and leaves other lengths alone (so older room names such as `r1` still work). The `#secret` suffix is never case-folded. Publisher and viewer call the same function, so a hand-typed `audpbg` matches `HECATE_ROOM_ID=audpbg`.
@@ -101,6 +109,12 @@ npm run dist:dir  # unpacked directory only, handy for inspecting the packaged o
 
 Each packaging run should use its own output directory (`--config.directories.output=dist_electron_<n>`), because a running instance holds the previous directory open and `electron-builder` fails with `EBUSY`. The directories are git-ignored (`/dist_electron_*`).
 
+The icon files under `build/` are committed, so a fresh clone can package right away. Re-generate them only when the design source changes:
+
+```powershell
+npx electron scripts/make-icon.js   # -> build/icon.png + build/icon.ico + public/favicon.ico
+```
+
 ## Directory layout
 
 ```
@@ -119,9 +133,12 @@ src/renderer/App.vue       view state machine (home / publish / watch) + the set
 src/renderer/components/AppIcon.vue       inline SVG icon set (offline, no icon font / CDN)
 src/renderer/components/BroadcastVideo.vue  the video stage (publisher preview / viewer playback)
 src/renderer/assets/styles.css            the design system ("A minimal white")
+src/renderer/assets/hecate-icon.svg      the application icon (one design source, shared by the renderer and the packaged exe)
 src/renderer/lib/roomcode.js              6-character room codes (Crockford base32) + normalization
 public/                    static assets (favicon)
+build/                     generated application icon (icon.png 512x512 / icon.ico multi-size), committed
 scripts/                   dev-electron.js / install-electron.js
+scripts/make-icon.js       render the SVG application icon -> build/icon.png + build/icon.ico + public/favicon.ico
 scripts/dht-node.js        self-hosted DHT bootstrap node (for peer discovery inside a LAN)
 scripts/start-detached.ps1 launch hecate-app detached from the current session (survives an SSH session ending)
 scripts/join-stage-timing.ps1 split a join into ① DHT query / ② discovery / ③ connect / ④ established from an instrumented log

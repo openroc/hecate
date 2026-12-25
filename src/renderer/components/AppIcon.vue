@@ -89,6 +89,13 @@ const PATHS = {
   // 音量关闭
   'volume-off':
     '<path d="M11 5 6 9H2v6h4l5 4V5z"/><path d="M22 9l-6 6M16 9l6 6"/>',
+  // 窗口：最小化
+  'win-min': '<path d="M5 12h14"/>',
+  // 窗口：最大化
+  'win-max': '<rect x="5" y="5" width="14" height="14" rx="1.6"/>',
+  // 窗口：还原
+  'win-restore':
+    '<rect x="4" y="8" width="12" height="12" rx="1.6"/><path d="M8 8V5.6A1.6 1.6 0 0 1 9.6 4H18.4A1.6 1.6 0 0 1 20 5.6v8.8A1.6 1.6 0 0 1 18.4 16H16"/>',
 }
 
 export default {
