@@ -16,11 +16,36 @@
 //
 
 const HyperDHT = require('hyperdht')
+const dns = require('dns').promises
+const net = require('net')
 
-const { P2PRoom } = require('./p2p')
+const { P2PRoom, publicBootstrapNodes } = require('./p2p')
 const { WebMFramer } = require('./webm')
 
 const noop = () => {}
+
+/** 去掉 `ip@hostname` 里的 @hostname 部分，只留 IP（或原样的主机名） */
+function stripAt(host) {
+  const s = String(host || '')
+  const at = s.indexOf('@')
+  return at >= 0 ? s.slice(0, at) : s
+}
+
+/**
+ * 主机名 -> IP。
+ * 已经是 IP 就原样返回；解析失败时回退到原字符串（不返回空、不抛错）。
+ */
+async function resolveIp(host) {
+  const s = stripAt(host)
+  if (!s) return ''
+  if (net.isIP(s)) return s
+  try {
+    const res = await dns.lookup(s)
+    return res && res.address ? res.address : s
+  } catch {
+    return s
+  }
+}
 
 /** roomId -> { room:P2PRoom, framer:WebMFramer, subscribers:Set<webContents> } */
 class P2PHub {
@@ -226,6 +251,77 @@ class P2PHub {
       `p2p publish room=${roomId} ${buf.byteLength} B seq=${res.seq} -> ${res.sent} peer(s)`
     )
     return res
+  }
+
+  /**
+   * 当前使用的 bootstrap 信息（给 UI 显示）。
+   *
+   * 两种模式：
+   *  - custom：设置了 HECATE_DHT_BOOTSTRAP，用的是自建引导节点；
+   *  - public：没设置，用的是 hyperdht 内置的公网引导节点。
+   *
+   * live 部分是**运行态**（DHT 是懒创建的：加入房间才会建），
+   * 没有 DHT 时 live = null，UI 应该显示「未启动」而不是「连上了」。
+   *
+   * 注意区分两类节点：
+   *  - configured：本机配置要用的引导节点（公网 3 个 / 自建 N 个）；
+   *  - live.connected：DHT 路由表里实际连上的节点（不一定是引导节点）。
+   */
+  async bootstrapInfo() {
+    const custom = this.bootstrap.length > 0
+    const raw = custom
+      ? this.bootstrap.map((b) => ({ host: b.host, hostname: '', port: b.port }))
+      : publicBootstrapNodes()
+
+    const configured = await Promise.all(
+      raw.map(async (n) => ({
+        ip: await resolveIp(n.host),
+        host: stripAt(n.host),
+        hostname: n.hostname || '',
+        port: n.port,
+      }))
+    )
+
+    let live = null
+    const dht = this.dht
+    if (dht) {
+      let connected
+      try {
+        connected = typeof dht.toArray === 'function' ? dht.toArray() : []
+      } catch {
+        connected = []
+      }
+      live = {
+        bootstrapped: !!dht.bootstrapped,
+        firewalled: !!dht.firewalled,
+        local: this._localAddress(dht),
+        connected: connected.slice(0, 8).map((n) => ({
+          ip: stripAt(n.host),
+          port: n.port,
+        })),
+      }
+    }
+
+    return {
+      mode: custom ? 'custom' : 'public',
+      configured,
+      live,
+    }
+  }
+
+  /** 本机 DHT 对外地址：优先 NAT 探测结果，退回 socket 的远端地址 */
+  _localAddress(dht) {
+    try {
+      if (dht.host && dht.port && dht.host !== '0.0.0.0') {
+        return { ip: dht.host, port: dht.port }
+      }
+      const ra = typeof dht.remoteAddress === 'function' ? dht.remoteAddress() : null
+      if (ra && ra.address) return { ip: ra.address, port: ra.port }
+    } catch {
+      /* ignore */
+    }
+    if (dht.port) return { ip: '', port: dht.port }
+    return null
   }
 
   /** 房间诊断信息 */

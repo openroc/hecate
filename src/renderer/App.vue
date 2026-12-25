@@ -2,6 +2,11 @@
 
   <div class="container">
     <div class="row">
+      <div class="col-12 small text-secondary" id="hecate-bootstrap-info">
+        {{ bootstrapText }}
+      </div>
+    </div>
+    <div class="row">
       <div class="input-group mb-3">
         <span class="input-group-text" id="hecate-room-id">hecate://</span>
         <input type="text" class="form-control" placeholder="" aria-label="roomid" aria-describedby="hecate-room-id"
@@ -97,6 +102,25 @@ export default {
       console.log(data)
       this.$emit('BROADCAST_DATA', data)
     },
+    /** 拉取当前 bootstrap（公网/自建）及其 IP */
+    async refreshBootstrapInfo() {
+      const m = window.main || {}
+      if (!m.p2pBootstrapInfo) {
+        this.bootstrapError = '当前版本不支持 p2pBootstrapInfo'
+        return
+      }
+      try {
+        const res = await m.p2pBootstrapInfo()
+        if (!res || res.ok === false) {
+          this.bootstrapError = (res && res.error) || 'unknown error'
+          return
+        }
+        this.bootstrapError = ''
+        this.bootstrapInfo = res
+      } catch (e) {
+        this.bootstrapError = (e && e.message) || String(e)
+      }
+    },
     test(){
       console.log('===test')
     },
@@ -131,15 +155,62 @@ export default {
       broadcastRoomId: "",
       isRoomJoined: false,
 
+      /** 引导节点信息（公网 / 自建 + IP），由主进程提供 */
+      bootstrapInfo: null,
+      bootstrapError: "",
+      bootstrapTimer: null,
+
     }
   },
-  mounted() {
+  computed: {
+    /** 顶部那行「当前 bootstrap 的 IP」 */
+    bootstrapText() {
+      const info = this.bootstrapInfo
+      if (!info) {
+        return this.bootstrapError
+          ? `Bootstrap：读取失败（${this.bootstrapError}）`
+          : 'Bootstrap：读取中…'
+      }
+      const modeText = info.mode === 'custom' ? '自建' : '公网'
+      const nodes = (info.configured || []).map((n) => `${n.ip}:${n.port}`)
+      const parts = [`Bootstrap（${modeText}）：${nodes.length ? nodes.join('，') : '未配置'}`]
+
+      const live = info.live
+      if (!live) {
+        // DHT 是懒创建的：没加入房间时根本没起来，这时不能说「连上了」
+        parts.push('· DHT 未启动（加入房间后启动）')
+        return parts.join(' ')
+      }
+      const local = live.local ? `${live.local.ip || '?'}:${live.local.port}` : '未知'
+      parts.push(`· 本机 ${local}`)
+      parts.push(live.bootstrapped ? '· 已连上引导节点' : '· 正在引导…')
+      if (live.firewalled) parts.push('· firewalled')
+      const connected = live.connected || []
+      if (connected.length) {
+        const shown = connected.slice(0, 3).map((n) => `${n.ip}:${n.port}`).join('，')
+        const more = connected.length > 3 ? '，…' : ''
+        parts.push(`· 路由表 ${connected.length} 节点：${shown}${more}`)
+      }
+      return parts.join(' ')
+    },
+  },
+  async mounted() {
     //
     this.$refs.bvServer.setServerMode()
     this.$refs.bvClient.setClientMode()
     //
     console.log('app mounted');
     this.runAutomation()
+    //
+    // bootstrap 信息：先取一次，之后每 3 秒刷新（DHT 是加入房间才懒创建的）
+    this.refreshBootstrapInfo()
+    this.bootstrapTimer = setInterval(this.refreshBootstrapInfo, 3000)
+  },
+  beforeUnmount() {
+    if (this.bootstrapTimer) {
+      clearInterval(this.bootstrapTimer)
+      this.bootstrapTimer = null
+    }
   },
 }
 </script>

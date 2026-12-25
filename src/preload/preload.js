@@ -77,6 +77,8 @@ contextBridge.exposeInMainWorld('main', {
   p2pPublish: (roomId, data) => ipcRenderer.invoke('p2p:publish', { roomId, data }),
   /** 房间诊断信息（NAT 地址、peer 数、framer 状态等） */
   p2pDiagnostics: (roomId) => ipcRenderer.invoke('p2p:diagnostics', { roomId }),
+  /** 当前使用的 bootstrap（公网/自建）及其 IP，供界面显示 */
+  p2pBootstrapInfo: () => ipcRenderer.invoke('p2p:bootstrapInfo'),
   /** 注册远端媒体回调；返回后可用 p2pOffMedia 取消全部 */
   p2pOnMedia: (cb) => {
     mediaListeners.add(cb)

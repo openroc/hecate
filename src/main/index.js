@@ -330,6 +330,17 @@ ipcMain.handle('p2p:diagnostics', (event, payload) => {
   return { ok: true, diagnostics: hub.diagnostics(roomId) }
 })
 
+// 当前使用的 bootstrap（公网 / 自建）及其 IP，供界面显示
+ipcMain.handle('p2p:bootstrapInfo', async () => {
+  try {
+    const info = await hub.bootstrapInfo()
+    return { ok: true, ...info }
+  } catch (err) {
+    logger.error(`p2p bootstrapInfo failed: ${err.message}`)
+    return { ok: false, error: err.message }
+  }
+})
+
 // ---------------------------------------------------------------------------
 // 窗口
 // ---------------------------------------------------------------------------

@@ -146,6 +146,22 @@ Note: hyperdht's built-in list uses the `IP@host:port` form. dht-rpc (`node_modu
 
 If you want to run a self-hosted bootstrap node inside your LAN (`scripts/dht-node.js`), set `HECATE_DHT_BOOTSTRAP=192.168.3.52:49737` explicitly (comma-separated for several).
 
+#### The UI shows which bootstrap nodes are in use
+
+The top row of the app window prints the current bootstrap state. The row is rendered with Chinese labels (the UI strings are not localized yet), e.g.
+
+```
+Bootstrap（公网）：88.99.3.86:49737，142.93.90.113:49737，138.68.147.8:49737 · 本机 111.197.252.228:14023 · 已连上引导节点 · 路由表 8 节点：…
+```
+
+- `Bootstrap（公网）` / `Bootstrap（自建）` — **公网 (public)** means `HECATE_DHT_BOOTSTRAP` is unset and hyperdht's built-in nodes are used; **自建 (self-hosted)** means the variable is set and those addresses are used instead. The public IPs are read from `hyperdht/lib/constants` at runtime, not hard-coded in the app.
+- The address list is the **configured** bootstrap nodes. A self-hosted entry given as a hostname is resolved to an IP in the main process (`dns.lookup`); if resolution fails the raw string is shown instead of a blank.
+- `本机 <ip>:<port>` (local) — this node's own DHT address. `已连上引导节点` (connected to bootstrap) only appears once the DHT has actually bootstrapped.
+- `路由表 N 节点` (routing table N nodes) — the DHT routing table (`dht.toArray()`), which is **not** the bootstrap set: these are the nodes currently known to the DHT.
+- Before joining a room the DHT is not created yet (it is lazy), so the row reads `Bootstrap（公网）：… · DHT 未启动（加入房间后启动）` — it shows the configured nodes without claiming a connection.
+
+The row refreshes every 3 s via the `p2p:bootstrapInfo` IPC call (`P2PHub.bootstrapInfo()` in `src/main/p2p-hub.js`).
+
 #### Two Windows machines on the same LAN: run the bootstrap node in the LAN
 
 A first join across the internet costs **minutes**: the public-DHT lookup is a multi-hop path. (The earlier minutes-level two-machine observation was later traced to the remote instance being **killed together with its SSH session** — a strong inference, not yet confirmed via the remote Windows Application event log — so it was not a clean measurement of the public-DHT path.) Pointing **both** machines at a bootstrap node inside the LAN removes that multi-hop path.

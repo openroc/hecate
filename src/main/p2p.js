@@ -197,6 +197,38 @@ function parseBootstrap(str) {
   return out
 }
 
+/**
+ * 取出 hyperdht 内置的**公网**引导节点。
+ *
+ * hyperdht 的 BOOTSTRAP_NODES 格式是 `ip@hostname:port`
+ * （例：`88.99.3.86@node1.hyperdht.org:49737`），
+ * dht-rpc 的 parseNode 只按 ':' 切，所以 host 里会带着 `@hostname`，
+ * 这里统一拆干净：host = IP 部分，hostname = 域名部分。
+ *
+ * 注意：`hyperdht/lib/constants` 是包内部路径（hyperdht 没有 exports 字段，
+ * 且 files 里含 `lib/**.js`，所以能被打包进 asar），但仍然加 try/catch 兜底。
+ *
+ * @returns {Array<{host:string, hostname:string, port:number}>}
+ */
+function publicBootstrapNodes() {
+  let list
+  try {
+    const { BOOTSTRAP_NODES } = require('hyperdht/lib/constants')
+    list = Array.isArray(BOOTSTRAP_NODES) ? BOOTSTRAP_NODES : []
+  } catch {
+    return []
+  }
+  return list.map((raw) => {
+    const s = String(raw)
+    const at = s.indexOf('@')
+    const colon = s.lastIndexOf(':')
+    const host = at >= 0 ? s.slice(0, at) : s.slice(0, colon)
+    const hostname = at >= 0 ? s.slice(at + 1, colon) : ''
+    const port = Number.parseInt(s.slice(colon + 1), 10)
+    return { host, hostname, port }
+  })
+}
+
 /** 连接建立顺序计数器：序号相同的时候用它决定「谁更像上游」 */
 let connOrder = 0
 
@@ -1951,6 +1983,7 @@ module.exports = {
   topicForRoom,
   splitRoomCode,
   parseBootstrap,
+  publicBootstrapNodes,
   FRAME_MEDIA,
   FRAME_REQ,
   FRAME_STATE,
