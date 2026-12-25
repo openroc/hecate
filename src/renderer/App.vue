@@ -221,12 +221,12 @@
               <span class="setting-name">{{ t('setting.lang.name') }}</span>
             </div>
             <p class="setting-desc">{{ t('setting.lang.desc') }}</p>
-            <div class="lang-seg" role="group">
+            <div class="seg" role="group">
               <button
                 v-for="item in langs"
                 :key="item.code"
                 type="button"
-                class="lang-seg-btn"
+                class="seg-btn"
                 :class="{ 'is-on': lang === item.code }"
                 :aria-pressed="lang === item.code ? 'true' : 'false'"
                 @click="setLanguage(item.code)"
@@ -234,6 +234,29 @@
                 {{ item.label }}
               </button>
             </div>
+          </div>
+
+          <!-- 主题（浅色 / 深色 / 跟随系统，立即生效，不需要重启） -->
+          <div class="setting-card">
+            <div class="setting-card-head">
+              <AppIcon name="theme" size="sm" />
+              <span class="setting-name">{{ t('theme.name') }}</span>
+            </div>
+            <p class="setting-desc">{{ t('theme.desc') }}</p>
+            <div class="seg" role="group">
+              <button
+                v-for="item in themes"
+                :key="item.code"
+                type="button"
+                class="seg-btn"
+                :class="{ 'is-on': theme === item.code }"
+                :aria-pressed="theme === item.code ? 'true' : 'false'"
+                @click="setThemePref(item.code)"
+              >
+                {{ t(item.labelKey) }}
+              </button>
+            </div>
+            <p class="theme-now">{{ t('theme.now', { mode: t('theme.' + themeResolved) }) }}</p>
           </div>
 
           <!-- 引导节点 -->
@@ -379,6 +402,7 @@ import BroadcastVideo from './components/BroadcastVideo.vue'
 import brandIcon from './assets/hecate-icon.svg'
 import { randomRoomCode, normalizeRoomInput, roomLink } from './lib/roomcode.js'
 import { t, setLang, currentLang, translateErrors, LANGS } from './lib/i18n.js'
+import { THEMES, setTheme, currentTheme, resolvedTheme } from './lib/theme.js'
 
 /** 视图状态机：同一时间只能有一种身份 */
 const VIEW_HOME = 'home'
@@ -397,6 +421,10 @@ export default {
     /** 切换界面语言：立即生效并持久化 */
     setLanguage(code) {
       setLang(code)
+    },
+    /** 切换主题（浅色 / 深色 / 跟随系统）：立即生效并持久化 */
+    setThemePref(code) {
+      setTheme(code)
     },
     // =============================================================
     // 首页 / 视图切换
@@ -730,6 +758,8 @@ export default {
       brandIcon,
       /** 可选语言列表 */
       langs: LANGS,
+      /** 可选主题列表（浅色 / 深色 / 跟随系统） */
+      themes: THEMES,
       /** 窗口是否已最大化（自绘按钮的图标要跟着换） */
       winMaximized: false,
       /** 窗口状态监听器的 id（卸载时要注销） */
@@ -792,6 +822,14 @@ export default {
     /** 当前界面语言（响应式：切换后所有依赖它的文案都会重算） */
     lang() {
       return currentLang()
+    },
+    /** 用户选的主题（响应式） */
+    theme() {
+      return currentTheme()
+    },
+    /** 实际生效的主题（'light' | 'dark'；跟随系统时随系统变化） */
+    themeResolved() {
+      return resolvedTheme()
     },
     /** 当前 bootstrap 模式 */
     bootstrapMode() {

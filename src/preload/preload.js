@@ -104,6 +104,8 @@ contextBridge.exposeInMainWorld('main', {
   appRelaunch: () => ipcRenderer.invoke('app:relaunch'),
   /** 写剪贴板 */
   clipboardWrite: (text) => ipcRenderer.invoke('app:clipboardWrite', { text }),
+  /** 设置窗口底色（跟随界面主题：无边框窗口缩放时不露白底） */
+  setWindowBackground: (theme) => ipcRenderer.invoke('app:setBackground', { theme }),
   // ------------------------------------------------------------------
   // 窗口控制（无边框窗口：自绘最小化 / 最大化 / 关闭 + 自绘缩放边）
   // ------------------------------------------------------------------

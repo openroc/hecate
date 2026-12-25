@@ -56,7 +56,7 @@ let CONFIG_FILE = {}
     }
 })()
 
-const { app, ipcMain, globalShortcut, BrowserWindow, clipboard } = require('electron')
+const { app, ipcMain, globalShortcut, BrowserWindow, clipboard, nativeTheme } = require('electron')
 
 const { logger, setLoggerLevel } = require('./log')
 const { addShortKeys } = require('./misc')
@@ -442,6 +442,15 @@ ipcMain.handle('app:relaunch', () => {
 })
 
 /** 写剪贴板（复制房间链接用） */
+ipcMain.handle('app:setBackground', (event, payload) => {
+  const theme = payload && payload.theme
+  if (theme !== 'light' && theme !== 'dark') return false
+  const win = BrowserWindow.fromWebContents(event.sender)
+  if (!win || win.isDestroyed()) return false
+  win.setBackgroundColor(theme === 'dark' ? '#0e0f13' : '#fbfbfa')
+  return true
+})
+
 ipcMain.handle('app:clipboardWrite', (event, payload) => {
     try {
         const text = String((payload && payload.text) || '')
@@ -592,7 +601,9 @@ async function createWindow() {
     frame: false,
     // Windows 11 会给无边框窗口画圆角与阴影，这里关掉，做到真正贴边无框
     roundedCorners: false,
-    backgroundColor: '#fbfbfa',
+    // 窗口底色：先按系统主题给一个初值，渲染层起来后会用界面主题覆盖
+    // （界面主题存在渲染层 localStorage 里，主进程看不到）。
+    backgroundColor: nativeTheme.shouldUseDarkColors ? '#0e0f13' : '#fbfbfa',
     icon: resolveWindowIcon(),
     show: false,
     webPreferences: {

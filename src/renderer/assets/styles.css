@@ -13,6 +13,7 @@
   --ink-2: #4b4b55;
   --muted: #6d6d78;
   --faint: #9a9aa4;
+  --placeholder: #757575;
   --border: #e7e7e3;
   --border-strong: #d6d6d0;
   --accent: #2f5bff;
@@ -24,6 +25,18 @@
   --warning-soft: #fdf4e6;
   --danger: #c33b3b;
   --danger-soft: #fdeeee;
+  --danger-border: #eccaca;
+  --danger-hover: #fbe3e3;
+  --danger-ink: #ffffff;
+  --accent-hover: #2449db;
+  --accent-strong: #23408f;
+  --accent-desc-ink: rgba(255, 255, 255, 0.82);
+  --success-border: #cfe6dc;
+  --warning-border: #f0dfc2;
+  --knob: #ffffff;
+  --seg-on-bg: #ffffff;
+  --toast-bg: #16161a;
+  --toast-ink: #ffffff;
   --radius: 10px;
   --radius-lg: 14px;
   --shadow: none;
@@ -31,6 +44,42 @@
     'Hiragino Sans GB', 'Microsoft YaHei', Roboto, Helvetica, Arial, sans-serif;
   --mono: ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas,
     'Liberation Mono', monospace;
+}
+
+/* 深色主题：只覆盖设计系统的变量，下面的规则一行都不用改。
+   主题值写在 <html data-theme="..."> 上，由 lib/theme.js 维护。 */
+:root[data-theme='dark'] {
+  --bg: #0e0f13;
+  --surface: #171920;
+  --surface-2: #20232c;
+  --ink: #e9ebf0;
+  --ink-2: #b6bac6;
+  --muted: #8b90a0;
+  --faint: #7b8292;
+  --placeholder: #8b90a0;
+  --border: #272a33;
+  --border-strong: #383c48;
+  --accent: #3f5fe6;
+  --accent-ink: #ffffff;
+  --accent-soft: #1a2138;
+  --accent-hover: #3657d8;
+  --accent-strong: #a9bfff;
+  --accent-desc-ink: rgba(255, 255, 255, 0.92);
+  --success: #4ec79a;
+  --success-soft: #10261d;
+  --success-border: #1d3d31;
+  --warning: #e2a95c;
+  --warning-soft: #2a2114;
+  --warning-border: #3c2f18;
+  --danger: #f07171;
+  --danger-soft: #2b1618;
+  --danger-border: #4a2224;
+  --danger-hover: #3a1c1e;
+  --danger-ink: #2a1112;
+  --knob: #e9ebf0;
+  --seg-on-bg: #454e63;
+  --toast-bg: #2b2e36;
+  --toast-ink: #f2f3f6;
 }
 
 * {
@@ -182,13 +231,13 @@ input[type='number'] {
 }
 
 .status-pill.is-live {
-  border-color: #cfe6dc;
+  border-color: var(--success-border);
   background: var(--success-soft);
   color: var(--success);
 }
 
 .status-pill.is-warn {
-  border-color: #f0dfc2;
+  border-color: var(--warning-border);
   background: var(--warning-soft);
   color: var(--warning);
 }
@@ -226,18 +275,18 @@ input[type='number'] {
 }
 
 .btn-primary:hover:not(:disabled) {
-  background: #2449db;
-  border-color: #2449db;
+  background: var(--accent-hover);
+  border-color: var(--accent-hover);
 }
 
 .btn-danger {
   color: var(--danger);
-  border-color: #eccaca;
+  border-color: var(--danger-border);
   background: var(--danger-soft);
 }
 
 .btn-danger:hover:not(:disabled) {
-  background: #fbe3e3;
+  background: var(--danger-hover);
 }
 
 .btn-ghost {
@@ -336,7 +385,7 @@ input[type='number'] {
 }
 
 .role-card.is-primary:hover {
-  background: #2449db;
+  background: var(--accent-hover);
 }
 
 .role-ico {
@@ -369,7 +418,7 @@ input[type='number'] {
 }
 
 .role-card.is-primary .role-desc {
-  color: rgba(255, 255, 255, 0.82);
+  color: var(--accent-desc-ink);
 }
 
 .home-note {
@@ -583,6 +632,10 @@ input[type='number'] {
   border-color: var(--accent);
 }
 
+.input::placeholder {
+  color: var(--placeholder);
+}
+
 .input.mono {
   font-family: var(--mono);
   letter-spacing: 0.1em;
@@ -712,7 +765,7 @@ input[type='number'] {
   width: 16px;
   height: 16px;
   border-radius: 50%;
-  background: var(--surface);
+  background: var(--knob);
   border: 1px solid var(--border-strong);
   transition: transform 0.14s ease;
 }
@@ -727,8 +780,8 @@ input[type='number'] {
   border-color: var(--accent);
 }
 
-/* 语言选择（分段按钮组） */
-.lang-seg {
+/* 分段按钮组：界面语言与主题共用 */
+.seg {
   display: inline-flex;
   gap: 4px;
   padding: 3px;
@@ -737,7 +790,7 @@ input[type='number'] {
   background: var(--surface-2);
 }
 
-.lang-seg-btn {
+.seg-btn {
   border: 1px solid transparent;
   background: transparent;
   border-radius: calc(var(--radius) - 3px);
@@ -748,14 +801,21 @@ input[type='number'] {
   transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
 }
 
-.lang-seg-btn:hover {
+.seg-btn:hover {
   color: var(--ink-2);
 }
 
-.lang-seg-btn.is-on {
-  background: var(--surface);
+.seg-btn.is-on {
+  background: var(--seg-on-bg);
   border-color: var(--border-strong);
   color: var(--ink);
+}
+
+/* 主题卡片下的一行提示：当前实际生效的是浅色还是深色 */
+.theme-now {
+  margin: 10px 0 0;
+  font-size: 11.5px;
+  color: var(--faint);
 }
 
 .effective {
@@ -798,7 +858,7 @@ input[type='number'] {
 
 .notice.is-info {
   background: var(--accent-soft);
-  color: #23408f;
+  color: var(--accent-strong);
 }
 
 .notice.is-warn {
@@ -866,14 +926,15 @@ input[type='number'] {
   gap: 9px;
   padding: 9px 15px;
   border-radius: var(--radius);
-  background: var(--ink);
-  color: #fff;
+  background: var(--toast-bg);
+  color: var(--toast-ink);
   font-size: 12.5px;
   max-width: 80vw;
 }
 
 .toast.is-error {
   background: var(--danger);
+  color: var(--danger-ink);
 }
 
 /* ---------------------------------------------------------------- 缩放边 */

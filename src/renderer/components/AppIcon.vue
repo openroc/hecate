@@ -66,6 +66,9 @@ const PATHS = {
   // 链接
   link:
     '<path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7"/><path d="M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7"/>',
+  // 主题（半明半暗的圆）
+  theme:
+    '<circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 1 0 18z" fill="currentColor" stroke="none"/>',
   // 对勾
   check: '<path d="M20 6 9 17l-5-5"/>',
   // 关闭

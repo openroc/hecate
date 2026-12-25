@@ -1,0 +1,46 @@
+[
+  { "dump": ".app" },
+  {
+    "eval": "JSON.stringify({ theme: document.documentElement.getAttribute('data-theme'), stored: localStorage.getItem('hecate.theme'), prefersDark: window.matchMedia('(prefers-color-scheme: dark)').matches, bg: getComputedStyle(document.body).backgroundColor, ink: getComputedStyle(document.body).color })"
+  },
+  { "clickSel": ".topbar .btn-icon" },
+  { "dump": ".settings" },
+  { "clickText": "Dark" },
+  { "wait": 300 },
+  {
+    "eval": "JSON.stringify({ theme: document.documentElement.getAttribute('data-theme'), stored: localStorage.getItem('hecate.theme'), colorScheme: document.documentElement.style.colorScheme, bodyBg: getComputedStyle(document.body).backgroundColor, bodyInk: getComputedStyle(document.body).color, topbarBg: getComputedStyle(document.querySelector('.topbar')).backgroundColor, cardBg: getComputedStyle(document.querySelector('.setting-card')).backgroundColor, segOnBg: getComputedStyle(document.querySelector('.seg-btn.is-on')).backgroundColor, hint: (document.querySelector('.theme-now') || {}).innerText })"
+  },
+  { "clickText": "Follow system" },
+  { "wait": 300 },
+  {
+    "eval": "JSON.stringify({ theme: document.documentElement.getAttribute('data-theme'), stored: localStorage.getItem('hecate.theme'), hint: (document.querySelector('.theme-now') || {}).innerText })"
+  },
+  { "emulateMedia": { "colorScheme": "dark" } },
+  { "wait": 400 },
+  {
+    "eval": "JSON.stringify({ theme: document.documentElement.getAttribute('data-theme'), prefersDark: window.matchMedia('(prefers-color-scheme: dark)').matches, bodyBg: getComputedStyle(document.body).backgroundColor, hint: (document.querySelector('.theme-now') || {}).innerText })"
+  },
+  { "emulateMedia": { "colorScheme": "light" } },
+  { "wait": 400 },
+  {
+    "eval": "JSON.stringify({ theme: document.documentElement.getAttribute('data-theme'), prefersDark: window.matchMedia('(prefers-color-scheme: dark)').matches, bodyBg: getComputedStyle(document.body).backgroundColor })"
+  },
+  { "clickText": "Light" },
+  { "wait": 300 },
+  {
+    "eval": "JSON.stringify({ theme: document.documentElement.getAttribute('data-theme'), stored: localStorage.getItem('hecate.theme'), bodyBg: getComputedStyle(document.body).backgroundColor, cardBg: getComputedStyle(document.querySelector('.setting-card')).backgroundColor })"
+  },
+  { "eval": "setTimeout(function () { location.reload(); }, 0)" },
+  { "wait": 2500 },
+  {
+    "eval": "JSON.stringify({ theme: document.documentElement.getAttribute('data-theme'), stored: localStorage.getItem('hecate.theme'), bodyBg: getComputedStyle(document.body).backgroundColor })"
+  },
+  { "clickSel": ".topbar .btn-icon" },
+  { "dump": ".settings" },
+  { "clickSel": ".settings-actions .btn:last-child" },
+  { "dump": ".app" },
+  { "clickSel": ".topbar .btn-icon" },
+  { "clickText": "中文" },
+  { "wait": 300 },
+  { "dump": ".settings" }
+]

@@ -17,6 +17,7 @@ hyperswarm peer 连接上，不经过任何 http/flv 服务。载荷格式沿用
 - **迟到入网** —— 中途进房的观众从最近一个含关键帧的 Cluster 起播。
 - **观众互转** —— 观众之间互相转发，主播不是唯一数据源。
 - **中英界面** —— 在设置浮层里切换，立即生效。
+- **明暗主题** —— 浅色 / 深色，或跟随系统，在设置浮层里切换，立即生效。
 - **无边框原生窗口** —— 自绘标题栏、拖拽区、缩放边，以及最小化 / 最大化 / 关闭。
 
 ## 环境要求
@@ -62,7 +63,7 @@ npm run lint      # eslint（flat config）
 | **首页** | 两张角色卡：*创建直播间* / *加入直播间*，外加一句「同一时间只能处于一种身份」 |
 | **创建直播间** | 房间码、复制邀请链接、已连接 peer 数、本地摄像头预览、*开始直播* / *停止直播* 与 *结束并返回* |
 | **加入直播间** | 房间码输入框，随后是远端画面 + *静音* / *离开直播间*，以及实时状态行 |
-| **设置浮层** | 引导节点、本机 DHT 端口、firewalled 开关、界面语言、当前生效值及其来源，*保存* / *重启应用生效* |
+| **设置浮层** | 引导节点、本机 DHT 端口、firewalled 开关、界面语言、界面主题、当前生效值及其来源，*保存* / *重启应用生效* |
 
 设置浮层是**页面内的浮层**，不是第四个视图：打开它不会卸载房间组件，也不会打断正在进行的推流。
 
@@ -93,13 +94,19 @@ npm run lint      # eslint（flat config）
 | 本机 DHT 端口 | `HECATE_DHT_PORT` | 留空 = 自动 |
 | 声明本机被防火墙挡住 | `HECATE_DHT_FIREWALLED` | 关闭 |
 | 界面语言 | — | 英文 |
+| 界面主题 | — | 浅色 |
 
 取值只在一处解析（`src/main/settings.js` 的 `resolveSettings()`），从高到低：**external**（启动时注入的环境变量）
 → **settings**（设置页保存过的值，显式留空也算保存过）→ **config**（同目录的 `hecate.config.json`）→ **default**（内置默认值）。
 每项都会标出自己的来源。
 
-DHT 相关设置**重启后生效**（DHT 是进程内懒创建的共享单例）；界面语言**立即生效**，存在渲染层的
-`localStorage`（`hecate.lang`）。
+DHT 相关设置**重启后生效**（DHT 是进程内懒创建的共享单例）；界面语言与主题**立即生效**，存在渲染层的
+`localStorage`（`hecate.lang`、`hecate.theme`）。
+
+### 主题
+
+界面默认**浅色**。在设置浮层里可以切到**深色**，或选**跟随系统**——跟随系统会实时跟随操作系统的明暗设置。
+选择会被记住，切换立即生效，不需要重启，也不会打断正在进行的推流或播放。细节见 [docs/ui.zh-CN.md](docs/ui.zh-CN.md)。
 
 ### 状态行
 
@@ -148,6 +155,7 @@ src/renderer/assets/styles.css              设计系统（「A 极简白」）
 src/renderer/assets/hecate-icon.svg        应用图标（唯一设计源，渲染层与打包 exe 共用）
 src/renderer/lib/roomcode.js                6 位房间码（Crockford base32）与归一化
 src/renderer/lib/i18n.js                 界面词典（en / zh）与响应式语言状态
+src/renderer/lib/theme.js                浅色 / 深色 / 跟随系统主题与响应式主题状态
 public/                    静态资源（favicon）
 build/                     生成的应用图标（icon.png 512x512 / icon.ico 多尺寸），入库
 scripts/                   dev-electron.js / install-electron.js
@@ -161,7 +169,9 @@ scripts/p2p-mesh-test.js    同机 N peer 组网测试（拓扑/覆盖率/连续
 scripts/p2p-mesh-recovery-test.js  同机 N peer 掉线/重新组网测试（随机掉线、重新入网、追平、树重建，57 组硬断言）
 scripts/settings-priority.js    设置优先级自测（20 条断言：默认 / 留空覆盖配置 / 设置页优先 / 外部变量优先）
 scripts/ui-cdp.js               用 CDP 驱动窗口做 UI 检查（渲染文本 / 点击 / 填值 / 几何 / 截图）
+scripts/pixel-probe.js          从 CDP 截图里取真实像素颜色（在进程内解码 PNG）
 scripts/i18n-check.json         语言切换的 CDP 回归序列（37 步）
+scripts/theme-check.json        主题切换的 CDP 回归序列（默认 / 深色 / 跟随系统 / 持久化）
 ```
 
 ## 文档
@@ -170,9 +180,10 @@ README 只讲这是什么、怎么用；内部实现与开发过程都放在 [`d
 
 | 文档 | English | 内容 |
 | --- | --- | --- |
-| [界面实现细节](docs/ui.zh-CN.md) | [English](docs/ui.md) | 无边框窗口、图标生成链路、设置解析点、i18n 层、状态机 |
+| [界面实现细节](docs/ui.zh-CN.md) | [English](docs/ui.md) | 无边框窗口、图标生成链路、设置解析点、i18n 层、明暗主题、状态机 |
 | [P2P 直播链路与转发](docs/protocol.zh-CN.md) | [English](docs/protocol.md) | 帧格式、转发树、房间鉴权、WebM 分帧器 |
 | [DHT 引导节点](docs/dht-bootstrap.zh-CN.md) | [English](docs/dht-bootstrap.md) | 公网与自建引导、局域网直连、加入过程计时 |
+| [关键帧、Cluster 与媒体缓存](docs/keyframes-and-cache.zh-CN.md) | [English](docs/keyframes-and-cache.md) | 实测 GOP、Cluster 与关键帧的区别、迟到补发的起点、缓存窗口与等待时间去向 |
 | [配置与验证脚本](docs/configuration.zh-CN.md) | [English](docs/configuration.md) | 环境变量、配置文件、自动化钩子、不开 GUI 的验证 |
 | [验证结论（2026-12-24）](docs/verification.zh-CN.md) | [English](docs/verification.md) | 跨机实测、30 peer 组网、掉线/恢复、候选储备、证据 sha256 |
 | [排错与已知限制](docs/troubleshooting.zh-CN.md) | [English](docs/troubleshooting.md) | 实际遇到过的故障与仍未验证的部分 |

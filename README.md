@@ -14,6 +14,7 @@ A prototype of the hecate live-streaming app. The 2022 prototype ran on vue-cli 
 - **Late join** — a viewer arriving mid-stream starts at the most recent keyframe cluster.
 - **Viewer-to-viewer relaying** — viewers relay to each other, so the publisher is not the only source.
 - **English / Chinese interface** — switchable in the settings overlay, applied immediately.
+- **Light / dark theme** — or follow the system setting; switchable in the settings overlay, applied immediately.
 - **Frameless native window** — custom title bar, drag region, self-drawn resize edges, minimize / maximize / close.
 
 ## Requirements
@@ -59,7 +60,7 @@ npm run lint      # eslint (flat config)
 | **home** | Two role cards: *Create a room* / *Join a room*, plus a one-line note that only one role can be active at a time |
 | **publish** | The room code, a copy-invite-link button, the connected-peer count, the local camera preview, *Start streaming* / *Stop streaming* and *End and return* |
 | **watch** | The room-code input, then the remote stream with *Mute* / *Leave room*, plus the live status line |
-| **settings overlay** | Bootstrap nodes, local DHT port, the "behind a firewall" switch, the interface language, the currently effective values with their source, and *Save* / *Restart to apply* |
+| **settings overlay** | Bootstrap nodes, local DHT port, the "behind a firewall" switch, the interface language, the theme, the currently effective values with their source, and *Save* / *Restart to apply* |
 
 The settings overlay is a floating layer inside the page body, not a fourth view — opening it never unmounts the room and never interrupts the running stream.
 
@@ -88,10 +89,15 @@ Six characters from Crockford base32 (`0123456789ABCDEFGHJKMNPQRSTVWXYZ` — no 
 | Local DHT port | `HECATE_DHT_PORT` | empty = auto |
 | "Behind a firewall" | `HECATE_DHT_FIREWALLED` | off |
 | Interface language | — | English |
+| Interface theme | — | Light |
 
 Values are resolved in exactly one place (`resolveSettings()` in `src/main/settings.js`), highest rank first: **external** (environment variables injected at launch) → **settings** (saved in the overlay; an explicitly empty value counts as saved) → **config** (`hecate.config.json` next to the app) → **default**. Every item shows where its effective value comes from.
 
-The DHT settings **apply after a restart** (the DHT is a lazily created, process-wide singleton); the interface language applies **immediately** and is stored in the renderer's `localStorage` (`hecate.lang`).
+The DHT settings **apply after a restart** (the DHT is a lazily created, process-wide singleton); the interface language and the theme apply **immediately** and are stored in the renderer's `localStorage` (`hecate.lang`, `hecate.theme`).
+
+### Theme
+
+The interface ships **light**. In the settings overlay you can switch to **Dark**, or to **Follow system**, which follows the operating system's light/dark setting live. The choice is remembered and applies immediately — no restart, and a running stream or playback is not interrupted. Details: [docs/ui.md](docs/ui.md).
 
 ### Viewer status line
 
@@ -137,6 +143,7 @@ src/renderer/assets/styles.css            the design system ("A minimal white")
 src/renderer/assets/hecate-icon.svg      the application icon (one design source, shared by the renderer and the packaged exe)
 src/renderer/lib/roomcode.js              6-character room codes (Crockford base32) + normalization
 src/renderer/lib/i18n.js                 interface dictionary (en / zh) + the reactive language state
+src/renderer/lib/theme.js                light / dark / follow-system theme + the reactive theme state
 public/                    static assets (favicon)
 build/                     generated application icon (icon.png 512x512 / icon.ico multi-size), committed
 scripts/                   dev-electron.js / install-electron.js
@@ -150,7 +157,9 @@ scripts/p2p-mesh-test.js    same-machine N-peer mesh test (topology / coverage /
 scripts/p2p-mesh-recovery-test.js  same-machine N-peer dropout / re-mesh test (random outages, re-join, catch-up, tree rebuild, 27 hard assertions)
 scripts/settings-priority.js    settings-priority self-test (20 assertions: default / empty-overrides-config / settings-first / external-first)
 scripts/ui-cdp.js               drive the window over CDP for UI checks (rendered text / click / fill / geometry / screenshot)
+scripts/pixel-probe.js          sample real pixel colours out of a CDP screenshot (decodes the PNG in-process)
 scripts/i18n-check.json         CDP regression sequence for the language switch (37 steps)
+scripts/theme-check.json        CDP regression sequence for the theme switch (default / dark / follow system / persist)
 ```
 
 ## Documentation
@@ -159,9 +168,10 @@ The README covers what the app is and how to use it. Everything about the intern
 
 | Document | 中文 | What it covers |
 | --- | --- | --- |
-| [UI implementation details](docs/ui.md) | [中文](docs/ui.zh-CN.md) | Frameless window, icon pipeline, settings resolution, i18n layer, status state machine |
+| [UI implementation details](docs/ui.md) | [中文](docs/ui.zh-CN.md) | Frameless window, icon pipeline, settings resolution, i18n layer, light/dark theme, status state machine |
 | [P2P live pipeline and relaying](docs/protocol.md) | [中文](docs/protocol.zh-CN.md) | Frame layout, relay tree, room authentication, WebM framer |
 | [DHT bootstrap nodes](docs/dht-bootstrap.md) | [中文](docs/dht-bootstrap.zh-CN.md) | Public vs self-hosted bootstrap, LAN fast path, join-stage timing |
+| [Keyframes, clusters and the media cache](docs/keyframes-and-cache.md) | [中文](docs/keyframes-and-cache.zh-CN.md) | Measured GOP, cluster vs keyframe, late-join tail, cache window and what shortens the wait |
 | [Configuration and tooling](docs/configuration.md) | [中文](docs/configuration.zh-CN.md) | Environment variables, config file, automation hooks, GUI-less checks |
 | [Verification results (2026-12-24)](docs/verification.md) | [中文](docs/verification.zh-CN.md) | Cross-machine runs, 30-peer mesh, dropout/recovery, candidate reserve, evidence hashes |
 | [Troubleshooting and known limitations](docs/troubleshooting.md) | [中文](docs/troubleshooting.zh-CN.md) | Failure modes seen in practice and what is still unverified |

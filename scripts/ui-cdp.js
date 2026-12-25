@@ -174,6 +174,16 @@ async function main() {
         return file
     }
 
+    // 模拟系统偏好（prefers-color-scheme），用来验证「跟随系统」这一档
+    const emulateMedia = async (spec) => {
+        const features = []
+        if (spec && spec.colorScheme) {
+            features.push({ name: 'prefers-color-scheme', value: spec.colorScheme })
+        }
+        await send('Emulation.setEmulatedMedia', { features })
+        console.log(`[emulateMedia] prefers-color-scheme = ${(spec && spec.colorScheme) || 'reset'}`)
+    }
+
     await send('Page.enable')
     await send('Runtime.enable')
 
@@ -185,6 +195,7 @@ async function main() {
         else if (step.fill) await fill(step.fill.selector, step.fill.value)
         else if (step.wait) await sleep(step.wait)
         else if (step.shot) await shot(step.shot)
+        else if (step.emulateMedia) await emulateMedia(step.emulateMedia)
         else if (step.eval) console.log('[eval]', await evaluate(step.eval))
     }
 

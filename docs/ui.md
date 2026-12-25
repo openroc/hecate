@@ -1,6 +1,6 @@
 # UI implementation details
 
-Implementation and measurement notes behind the interface described in the README: the frameless window, the icon pipeline, the settings resolution point, the i18n layer and the viewer status state machine.
+Implementation and measurement notes behind the interface described in the README: the frameless window, the icon pipeline, the settings resolution point, the i18n layer, the light/dark theme and the viewer status state machine.
 
 > Docs index: [docs/README.md](README.md) · 中文: [docs/README.zh-CN.md](README.zh-CN.md)
 
@@ -13,11 +13,11 @@ The window is a **three-state machine** (`home` → `publish` | `watch`) plus a 
 | **home** | Two role cards: *Create a room* / *Join a room*, plus a one-line note that only one role can be active at a time |
 | **publish** | The room code, a copy-invite-link button, the connected-peer count, the local camera preview, *Start/Stop streaming* and *End and return* |
 | **watch** | The room-code input, then the remote stream with *Mute* / *Leave room*, plus the live status line |
-| **settings overlay** | Bootstrap nodes, local DHT port, the "behind a firewall" switch, the interface-language switch, the currently effective values with their source, and *Save* / *Restart to apply* |
+| **settings overlay** | Bootstrap nodes, local DHT port, the "behind a firewall" switch, the interface-language switch, the theme switch, the currently effective values with their source, and *Save* / *Restart to apply* |
 
 The settings overlay is a **floating layer inside the page body** (`position: absolute`, `z-index: 30`) rather than a fourth view — a fourth view would unmount the room component and tear down the P2P link and the running broadcast. Verified: with the overlay open, playback keeps advancing (`t=112.56 → 119.29` over 6 s).
 
-**Look and feel**: the "A minimal white" design was chosen by the user. Background `#fbfbfa`, surfaces `#ffffff`, text `#16161a`, a single blue accent `#2f5bff`, hairline borders `#e7e7e3`, no shadows, 10/14 px radii. Icons are inline SVG (`src/renderer/components/AppIcon.vue`) so the packaged app needs neither an icon font nor a CDN.
+**Look and feel**: the "A minimal white" design was chosen by the user. Background `#fbfbfa`, surfaces `#ffffff`, text `#16161a`, a single blue accent `#2f5bff`, hairline borders `#e7e7e3`, no shadows, 10/14 px radii. Icons are inline SVG (`src/renderer/components/AppIcon.vue`) so the packaged app needs neither an icon font nor a CDN. A dark palette over the same design system was added later — see [Theme](#theme).
 
 **Frameless window and window controls**: the native title bar and the OS frame are gone (`frame: false`, `roundedCorners: false`), so the top bar *is* the title bar. It is a drag region (`-webkit-app-region: drag`); every interactive element inside it (`button`, `input`, the status pill, the window buttons) opts back out with `no-drag`. To the right of *Settings* sit three self-drawn window buttons — minimize / maximize-restore / close — and the close button turns red on hover, as on Windows. Their state comes from `WINDOW_STATE` events pushed by the main process (`maximize` / `unmaximize` / `enter-full-screen` / `leave-full-screen`), not from polling, and double-clicking the top bar toggles maximize.
 
@@ -43,6 +43,7 @@ Settings live in `<userData>/hecate.settings.json` (the userData dir is used bec
 | Local DHT port | `HECATE_DHT_PORT` | empty = auto |
 | "Behind a firewall" | `HECATE_DHT_FIREWALLED` | off |
 | Interface language | — (renderer `localStorage`, see below) | English |
+| Interface theme | — (renderer `localStorage`, see below) | Light |
 
 **Resolution order** (highest wins), resolved in exactly one place (`resolveSettings()` in `src/main/settings.js`), so the values the settings page displays and the values the process actually runs on can never disagree:
 
@@ -72,6 +73,60 @@ The interface ships in **English by default** and can be switched between **Engl
 The dictionary lives in `src/renderer/lib/i18n.js` — a hand-written `en` / `zh` dictionary plus a reactive `lang` state, so `{{ t('key') }}` inside a template re-renders as soon as the language changes. No third-party i18n dependency was added, to keep the Electron package small and the build configuration-free.
 
 Validation errors raised by the main process used to be Chinese sentences. They are now structured `{ code, value }` records (`err.bootstrapHostMissing`, `err.bootstrapPortInvalid`, `err.dhtPortInvalid`), translated by the renderer in the active language; the same failure therefore reads `Bootstrap node "abc:99999" has an invalid port` in English and `引导节点「abc:99999」的端口无效` in Chinese. Errors coming from the system (a failed write, for instance) are still shown verbatim.
+
+### Theme
+
+The interface ships with a **light** theme (the original "A minimal white" look) and can be switched to a **dark** theme or to **follow the system** from the settings overlay (*Theme*). Like the language, the switch applies **immediately** — no restart, and the room component is never unmounted, so a running broadcast or playback is unaffected.
+
+| Aspect | Behaviour |
+| --- | --- |
+| Options | `light` / `dark` / `system` |
+| Default | `light` — the interface keeps the current white appearance for anyone who has not chosen otherwise |
+| Storage | The renderer `localStorage` key `hecate.theme`, holding the **preference**; the resolved theme (`light`/`dark`) is derived from it and written to `<html data-theme>` |
+| `system` | Resolved through `matchMedia('(prefers-color-scheme: dark)')`; the `change` event is subscribed, so flipping the OS theme re-themes the app right away |
+| Switching while in a room | A re-render only. The room component is **not** unmounted, so the P2P link and a running broadcast are unaffected |
+
+**One stylesheet, two palettes.** `src/renderer/assets/styles.css` keeps the whole design system in CSS custom properties. The dark theme is a single `:root[data-theme='dark']` block that overrides those variables — no second stylesheet, no duplicated rules:
+
+```
+:root[data-theme='dark'] {
+  --bg: #0e0f13;  --surface: #171920;  --surface-2: #20232c;
+  --ink: #e9ebf0; --ink-2: #b6bac6;     --muted: #8b90a0;
+  --accent: #4d78ff;  --danger: #f07171;  --success: #4ec79a;  --warning: #e2a95c;
+  ...
+}
+```
+
+Every colour that used to be hard-coded to a light value was lifted into a variable first (danger-button borders and hover, the live/warn status-pill borders, the info notice, the toast, the switch knob, the segmented-control active background), otherwise those few elements would have stayed light inside the dark theme.
+
+**First paint.** `index.html` carries a small inline script in `<head>` that writes `data-theme` before the first paint, so a dark-theme user does not get a white flash on start; it reads the same `localStorage` key and falls back to `light` on any error. The script survives the Vite build (verified in `dist/index.html`, before the CSS `<link>`).
+
+**Window background.** The frameless window exposes the window background wherever the page does not paint, so it has to follow the theme too. The main process starts it from `nativeTheme.shouldUseDarkColors ? '#0e0f13' : '#fbfbfa'`, and the renderer then pushes the resolved theme over the `app:setBackground` IPC (`window.main.setWindowBackground(resolved)`), which calls `win.setBackgroundColor()`. The main process cannot read the renderer's `localStorage`, so this push is what makes the choice authoritative.
+
+**Contrast.** The dark palette was checked with a formula, not by eye. `scripts/contrast-check.js` computes the WCAG contrast ratio for every meaningful foreground/background pair of both palettes and exits non-zero if any of them falls below its threshold (4.5:1 for text, 3:1 for UI blocks, 1.5:1 for the active segment against its track). It is part of the repo, so a palette change can be re-checked at any time. Three values were corrected because the script said so:
+
+| Value | Before | After | Ratio |
+| --- | --- | --- | --- |
+| `--faint` (dark) | `#6a6f7e` | `#7b8292` | 3.50:1 → 4.56:1 on `--surface` |
+| `--placeholder` (light) | `#9a9aa4` | `#757575` | 2.79:1 → 4.61:1 on `--surface` |
+| `--accent` (dark) | `#4d78ff` | `#3f5fe6` | white on accent 3.86:1 → 5.26:1 |
+
+The light placeholder is worth a note: the light theme never had a placeholder rule of its own (it used the browser default), and the first round of the theme work gave it `var(--faint)` = `#9a9aa4`, which was *worse* than the browser default — hence the dedicated `--placeholder` variable and the value above. Two further dark values were raised for the same reason: `--accent-desc-ink` (the primary role-card description) is `rgba(255,255,255,0.92)` in dark instead of the light theme's `0.82` (4.72:1 on the accent), and `--seg-on-bg` was moved from `#313644` to `#454e63` so the selected segment separates from its track (1.30:1 → 1.89:1, with the selected label at 6.98:1).
+
+A vision pass over the dark screenshots then confirmed that every title, label, helper text, placeholder, segmented button and toggle is readable, with no dark-on-dark or light-on-light text.
+
+Measured with the CDP sequence `scripts/theme-check.json` on a fresh profile:
+
+| Action | Result |
+| --- | --- |
+| Fresh start | `theme=light`, `stored=null`, body `rgb(251, 251, 250)` |
+| *Dark* | `theme=dark`, `stored=dark`, `colorScheme=dark`, body `rgb(14, 15, 19)`, body ink `rgb(233, 235, 240)`, top bar `rgb(23, 25, 32)`, card `rgb(23, 25, 32)`, active segment `rgb(49, 54, 68)` |
+| *Follow system* | `stored=system`, resolved `dark` while the system prefers dark |
+| System switched to light | `theme=light`, `prefersDark=false`, body `rgb(251, 251, 250)` — the `matchMedia` listener follows in real time |
+| *Light* | `stored=light`, body `rgb(251, 251, 250)`, card `rgb(255, 255, 255)` |
+| Reload | `stored=light` still applied — the choice survives a restart |
+
+Pixel sampling of the rendered screenshots (`scripts/pixel-probe.js`, decoding the PNG in-process) agrees with the computed styles: page background `rgb(251, 251, 250)` → `rgb(14, 15, 19)`, top bar `rgb(255, 255, 255)` → `rgb(23, 25, 32)`, primary role card `rgb(63, 95, 230)` in dark.
 
 ### Status semantics
 
