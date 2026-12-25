@@ -143,13 +143,17 @@ README 里描述的界面背后的实现与实测记录：无边框窗口、图�
 info 提示条、toast、开关圆钮、分段控件选中底色），否则那几处会在深色主题里仍然是浅色的。
 
 **首帧。** `index.html` 的 `<head>` 里有一段内联脚本，在第一次绘制前就把 `data-theme` 写上，
-这样深色主题的用户启动时不会闪一下白底；它读同一个 `localStorage` 键，出错就回落 `light`。
+这样页面内容第一次出现时已经是深色；它读同一个 `localStorage` 键，出错就回落 `light`。
 这段脚本在 Vite 构建后仍然保留（已在 `dist/index.html` 里确认，位于 CSS `<link>` 之前）。
+注意：这是代码顺序上的论证，**不是**逐帧录屏实测——启动过程并没有做首帧捕获。
 
 **窗口底色。** 无边框窗口在页面没画到的地方会露出窗口底色，所以它也得跟着主题走。
-主进程启动时用 `nativeTheme.shouldUseDarkColors ? '#0e0f13' : '#fbfbfa'` 定初值，
+主进程用 `<userData>/hecate.theme`（一个只存一个词的文件，渲染层每次换主题都会写）作为初值，
+读不到再退回 `nativeTheme.shouldUseDarkColors`。
 随后渲染层把解析后的主题通过 `app:setBackground` IPC 推过去（`window.main.setWindowBackground(resolved)`），
-由主进程调用 `win.setBackgroundColor()`。主进程读不到渲染层的 `localStorage`，所以这次推送才是最终依据。
+由主进程调用 `win.setBackgroundColor()`。主进程读不到渲染层的 `localStorage`，
+所以「文件 + 推送」才是最终依据；这个初值文件是为了避免在「系统偏好与用户选择不一致」的机器上，
+窗口刚起来时边框颜色对不上。
 
 **对比度。** 深色调色板是按公式算出来的，不是凭眼睛挑的。`scripts/contrast-check.js` 会把两套配色里
 每一组有意义的「前景 / 背景」组合按 WCAG 相对亮度公式算一遍，任何一组低于阈值就以非零码退出

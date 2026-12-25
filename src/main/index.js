@@ -441,16 +441,40 @@ ipcMain.handle('app:relaunch', () => {
     return { ok: true }
 })
 
-/** 写剪贴板（复制房间链接用） */
+/** 主题文件（放在 userData 下）：记录用户上次选的主题，
+ *  只用于给无边框窗口的底色定初值；真正的来源是渲染层的 localStorage。 */
+const THEME_FILE = 'hecate.theme'
+
+/** 读上次选的主题（读不到返回 null） */
+function readThemeFile() {
+  try {
+    const v = fs.readFileSync(path.join(app.getPath('userData'), THEME_FILE), 'utf8').trim()
+    return v === 'light' || v === 'dark' ? v : null
+  } catch (e) {
+    return null
+  }
+}
+
+/** 写上次选的主题（存不了也不影响窗口底色） */
+function writeThemeFile(theme) {
+  try {
+    fs.writeFileSync(path.join(app.getPath('userData'), THEME_FILE), theme)
+  } catch (e) {
+    // 忽略
+  }
+}
+
 ipcMain.handle('app:setBackground', (event, payload) => {
   const theme = payload && payload.theme
   if (theme !== 'light' && theme !== 'dark') return false
   const win = BrowserWindow.fromWebContents(event.sender)
   if (!win || win.isDestroyed()) return false
   win.setBackgroundColor(theme === 'dark' ? '#0e0f13' : '#fbfbfa')
+  writeThemeFile(theme)
   return true
 })
 
+/** 写剪贴板（复制房间链接用） */
 ipcMain.handle('app:clipboardWrite', (event, payload) => {
     try {
         const text = String((payload && payload.text) || '')
@@ -601,9 +625,11 @@ async function createWindow() {
     frame: false,
     // Windows 11 会给无边框窗口画圆角与阴影，这里关掉，做到真正贴边无框
     roundedCorners: false,
-    // 窗口底色：先按系统主题给一个初值，渲染层起来后会用界面主题覆盖
-    // （界面主题存在渲染层 localStorage 里，主进程看不到）。
-    backgroundColor: nativeTheme.shouldUseDarkColors ? '#0e0f13' : '#fbfbfa',
+    // 窗口底色：先用「上次选的主题」定初值（渲染层每次切换都会写这个文件），
+    // 读不到再按系统主题兜底；渲染层起来后还会用界面主题再覆盖一次。
+    backgroundColor: (readThemeFile() || (nativeTheme.shouldUseDarkColors ? 'dark' : 'light')) === 'dark'
+      ? '#0e0f13'
+      : '#fbfbfa',
     icon: resolveWindowIcon(),
     show: false,
     webPreferences: {
