@@ -64,10 +64,19 @@
 补充：Chromium 的假摄像头（`--use-fake-device-for-media-stream`）轨道 label 是
 `fake_device_0`、帧率 20，所以只要看到 `Full HD webcam` 就说明走的是真实设备。
 
-### 验证证据文件（`evidence/`）
+### 验证证据文件（已归档到仓库外）
+
+`evidence/` 目录已于 **2026-12-25 从仓库里移除**——里面的流文件是几 MB 的二进制，克隆时用不上。文件本身**没有改动**，
+所以下面每一个 `sha256` 仍然描述的就是那批字节。现在去哪里取：
+
+- **本机归档**（这台机器）：`H:\code\hecate-app-evidence\`——最后一次跟踪它们的提交时的完整目录，另附一份同样哈希清单的 `README.md`。
+- **从 git 历史取**（任何克隆都可以）：`ab6c126` 是最后一个跟踪 `evidence/` 的提交。`git restore --source=ab6c126 --worktree -- evidence`
+  可以把整个目录还原回（现已 gitignore 的）`evidence/`——取回 `.webm` 用这条最稳。单个文件也可以
+  `git show ab6c126:evidence/<file> > out.bin`（PowerShell 7.4+ 不会破坏字节；更老的 shell 请用 `git restore`）。
+- **重新生成**：测试脚本仍然把报告写到 `evidence/`（`--out evidence\...`）。该路径现在被 gitignore，所以重跑脚本就能在本地复现这些 JSON 报告。
 
 `sha256` 一列是文件**在 git 里存下来的样子**（LF）的哈希。Windows 上 `core.autocrlf=true` 的 checkout
-会把文本文件改写成 CRLF，所以要比对请用 `git cat-file blob HEAD:evidence/<file>`，不要直接拿 checkout 出来的副本算。
+会把文本文件改写成 CRLF，所以要比对请用 `git cat-file blob ab6c126:evidence/<file>`，不要直接拿 checkout 出来的副本算。
 
 | 文件 | 内容 | sha256 |
 | --- | --- | --- |

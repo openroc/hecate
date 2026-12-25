@@ -4,6 +4,8 @@ How long a late joiner waits for the first picture, what the "5 second" cache wi
 
 > Docs index: [docs/README.md](README.md) · 中文: [docs/README.zh-CN.md](README.zh-CN.md)
 
+> **Where the sample files are:** the `evidence/*.webm` samples measured below were removed from the repository on 2026-12-25 (multi-megabyte binaries) and archived outside it. Their bytes are unchanged, so every number in this document still holds; see [Verification results](verification.md#verification-evidence-files-archived-outside-the-repository) for the local archive path and the git command that restores them from history.
+
 ## Summary
 
 - **The cache is not on the path to the first picture.** A late joiner is served by the publisher's WebM framer (`src/main/p2p-hub.js:133-141`), not by the packet cache. The cache only answers `FILL` requests for fragments that got lost on the way.
@@ -181,7 +183,7 @@ framer.push(require('fs').readFileSync(process.argv[2]))
 console.log(framer.clusters.length, framer.lastKeyframeClusterStart(), framer.lateJoinTail().length)
 ```
 
-Samples used above: the four `evidence/*.webm` files (raw streams received over P2P, see [Verification results](verification.md)) and locally recorded Electron `MediaRecorder` captures (canvas / fake device / real camera, VP8 and VP9).
+Samples used above: the four `evidence/*.webm` files (raw streams received over P2P; archived outside the repository — see [Verification results](verification.md#verification-evidence-files-archived-outside-the-repository)) and locally recorded Electron `MediaRecorder` captures (canvas / fake device / real camera, VP8 and VP9).
 
 ## Known caveats
 

@@ -55,3 +55,7 @@ test/mp4-list/
 # 自建 DHT 引导节点的运行日志（start-lan-bootstrap.ps1 生成）
 scripts/dht-node.out.log
 scripts/dht-node.err.log
+
+# 验证证据目录（2026-12-25 起不再随仓库分发；本地归档见 docs/verification.md）
+# 测试脚本仍会把报告写到这里的 evidence/ 下（该目录被忽略，不进版本库）
+/evidence/

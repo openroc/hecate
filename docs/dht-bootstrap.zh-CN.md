@@ -148,7 +148,8 @@ hyperswarm / dht-rpc 的数据流：挂到 query 的 `data` 事件、或调用 `
 
 **目前的证据口径**：局域网引导路径除了用**同机 30 实例**验证通过（9/9 断言，
 见 `evidence/mesh30-lan-bootstrap-report.json`），也已用**两台机器**实测过
-（见 `evidence/cross-machine-join-report.json`）。早先那批无插桩的跨机轮次（r3~r7）
+（见 `evidence/cross-machine-join-report.json`；这两个报告文件自 2026-12-25 起已归档到仓库外，
+取法见[验证结论](verification.zh-CN.md#验证证据文件已归档到仓库外)）。早先那批无插桩的跨机轮次（r3~r7）
 显示：**远端**机器作为加入方稳定需要 **~10.2 秒**（三轮 10199 / 10181 / 10174 ms），
 而**本机**作为加入方只需 **67–76 ms**。**这条规律已被撤回**：带插桩的 16 轮复测
 （g1~g8、h1~h8）显示，慢的那一端是**先启动的那一端**，与「在哪台机器」无关——

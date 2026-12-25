@@ -4,6 +4,9 @@
 
 > 文档索引：[docs/README.zh-CN.md](README.zh-CN.md) · English: [docs/README.md](README.md)
 
+> **样本文件在哪：** 下面用到的 `evidence/*.webm` 样本已于 2026-12-25 从仓库里移除（几 MB 的二进制文件），归档到了仓库外。
+> 字节没有改动，所以本文的每个数字仍然成立；本地归档路径和从 git 历史还原的命令见[验证结论](verification.zh-CN.md#验证证据文件已归档到仓库外)。
+
 ## 摘要
 
 - **缓存不在「看到第一帧画面」这条路径上。** 迟到加入的观众由主播的 WebM 解析器供流（`src/main/p2p-hub.js:133-141`），不是由包缓存供流。缓存只用来回答 `FILL` 请求——补发路上丢掉的那些分片。
@@ -181,7 +184,7 @@ framer.push(require('fs').readFileSync(process.argv[2]))
 console.log(framer.clusters.length, framer.lastKeyframeClusterStart(), framer.lateJoinTail().length)
 ```
 
-上面用到的样本：四个 `evidence/*.webm`（经 P2P 收到的原始流，见[验证结果](verification.md)），以及本机用 Electron `MediaRecorder` 录的样本（canvas / 假设备 / 真摄像头，VP8 与 VP9）。
+上面用到的样本：四个 `evidence/*.webm`（经 P2P 收到的原始流；已归档到仓库外，见[验证结论](verification.zh-CN.md#验证证据文件已归档到仓库外)），以及本机用 Electron `MediaRecorder` 录的样本（canvas / 假设备 / 真摄像头，VP8 与 VP9）。
 
 ## 已知注意事项
 

@@ -56,9 +56,15 @@ With `HECATE_DHT_BOOTSTRAP` unset on both sides (hyperdht's built-in public node
 
 Note: Chromium's fake camera (`--use-fake-device-for-media-stream`) reports a track labelled `fake_device_0` at 20 fps, so seeing `Full HD webcam` means a real device was used.
 
-### Verification evidence files (`evidence/`)
+### Verification evidence files (archived outside the repository)
 
-The `sha256` column is the hash of the file **as stored in git** (LF). A Windows checkout with `core.autocrlf=true` rewrites text files to CRLF, so compare with `git cat-file blob HEAD:evidence/<file>` rather than with the checkout copy.
+The `evidence/` folder was **removed from the repository on 2026-12-25** — the streams are multi-megabyte binaries and a clone does not need them. The files themselves were **not modified**, so every `sha256` below still describes exactly those bytes. Where to get them now:
+
+- **Local archive** (this machine): `H:\code\hecate-app-evidence\` — the folder as it was at the last commit that tracked it, plus a `README.md` with the same hash list.
+- **From git history** (works in any clone): commit `ab6c126` is the last commit in which `evidence/` was tracked. `git restore --source=ab6c126 --worktree -- evidence` puts the whole folder back into the (now gitignored) `evidence/` directory — that is the safe way to recover the `.webm` files. For a single file, `git show ab6c126:evidence/<file> > out.bin` also works (PowerShell 7.4+ keeps the bytes intact; on older shells use `git restore` instead).
+- **Regenerate**: the test scripts write their reports to `evidence/` (`--out evidence\...`). That path is gitignored now, so re-running a script reproduces the JSON reports locally.
+
+The `sha256` column is the hash of the file **as stored in git** (LF). A Windows checkout with `core.autocrlf=true` rewrites text files to CRLF, so compare with `git cat-file blob ab6c126:evidence/<file>` rather than with the checkout copy.
 
 | File | Content | sha256 |
 | --- | --- | --- |
