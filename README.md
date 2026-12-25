@@ -151,12 +151,12 @@ If you want to run a self-hosted bootstrap node inside your LAN (`scripts/dht-no
 The top row of the app window prints the current bootstrap state. The row is rendered with Chinese labels (the UI strings are not localized yet), e.g.
 
 ```
-Bootstrap（公网）：88.99.3.86:49737，142.93.90.113:49737，138.68.147.8:49737 · 本机 111.197.252.228:14023 · 已连上引导节点 · 路由表 8 节点：…
+Bootstrap（公网）：88.99.3.86:49737，142.93.90.113:49737，138.68.147.8:49737 · 对外地址 111.197.252.228:14023 · 已连上引导节点 · 路由表 8 节点：…
 ```
 
 - `Bootstrap（公网）` / `Bootstrap（自建）` — **公网 (public)** means `HECATE_DHT_BOOTSTRAP` is unset and hyperdht's built-in nodes are used; **自建 (self-hosted)** means the variable is set and those addresses are used instead. The public IPs are read from `hyperdht/lib/constants` at runtime, not hard-coded in the app.
 - The address list is the **configured** bootstrap nodes. A self-hosted entry given as a hostname is resolved to an IP in the main process (`dns.lookup`); if resolution fails the raw string is shown instead of a blank.
-- `本机 <ip>:<port>` (local) — this node's own DHT address. `已连上引导节点` (connected to bootstrap) only appears once the DHT has actually bootstrapped.
+- `对外地址 <ip>:<port>` (external address) — the address the DHT publishes for this node. Inside a LAN that is the machine's own IP; in public-DHT mode it is the NAT-mapped public endpoint discovered by `nat-update` (e.g. `111.197.252.228:14023`), so it is **not** necessarily the machine's LAN IP. `已连上引导节点` (connected to bootstrap) only appears once the DHT has actually bootstrapped.
 - `路由表 N 节点` (routing table N nodes) — the DHT routing table (`dht.toArray()`), which is **not** the bootstrap set: these are the nodes currently known to the DHT.
 - Before joining a room the DHT is not created yet (it is lazy), so the row reads `Bootstrap（公网）：… · DHT 未启动（加入房间后启动）` — it shows the configured nodes without claiming a connection.
 

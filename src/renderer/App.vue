@@ -181,8 +181,10 @@ export default {
         parts.push('· DHT 未启动（加入房间后启动）')
         return parts.join(' ')
       }
+      // 这里显示的是 DHT 对外公布的地址：局域网里就是本机 IP，
+      // 公网模式下会是 NAT 探测到的公网映射地址，所以标签叫「对外地址」而不是「本机 IP」
       const local = live.local ? `${live.local.ip || '?'}:${live.local.port}` : '未知'
-      parts.push(`· 本机 ${local}`)
+      parts.push(`· 对外地址 ${local}`)
       parts.push(live.bootstrapped ? '· 已连上引导节点' : '· 正在引导…')
       if (live.firewalled) parts.push('· firewalled')
       const connected = live.connected || []
