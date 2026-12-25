@@ -143,6 +143,47 @@ Note: hyperdht's built-in list uses the `IP@host:port` form. dht-rpc (`node_modu
 
 If you want to run a self-hosted bootstrap node inside your LAN (`scripts/dht-node.js`), set `HECATE_DHT_BOOTSTRAP=192.168.3.52:49737` explicitly (comma-separated for several).
 
+#### Two Windows machines on the same LAN: run the bootstrap node in the LAN
+
+A first join across the internet costs **minutes** (observed on a two-machine run in the same LAN): the public DHT lookup is a multi-hop path, and each hop crosses an ocean. Pointing **both** machines at a bootstrap node inside the LAN removes that path.
+
+```powershell
+# on the machine that hosts the bootstrap node (needs Node.js + this repo)
+pwsh -File scripts\start-lan-bootstrap.ps1
+# -> bootstrap node up: 192.168.3.52:49737
+```
+
+Firewall — elevated PowerShell, on the bootstrap host:
+
+```powershell
+New-NetFirewallRule -DisplayName 'hecate DHT bootstrap UDP 49737' -Direction Inbound -Protocol UDP -LocalPort 49737 -Action Allow -Profile Private
+```
+
+and on **both** machines (peer-to-peer connections use random high UDP ports, so the app itself needs inbound UDP):
+
+```powershell
+New-NetFirewallRule -DisplayName 'hecate-app inbound UDP' -Direction Inbound -Protocol UDP -Program "$env:LOCALAPPDATA\Programs\hecate-app\hecate-app.exe" -Action Allow -Profile Private
+```
+
+Relaunch the app **from cmd** on both machines (double-clicking does not inherit the environment variables):
+
+```cmd
+set HECATE_DHT_BOOTSTRAP=192.168.3.52:49737
+set HECATE_DHT_PORT=49738
+set HECATE_LOG_FILE=C:\hecate-logs\pub.log
+start "" "%LOCALAPPDATA%\Programs\hecate-app\hecate-app.exe"
+```
+
+Then measure the join time (the script subtracts timestamps **within one log file**, so a clock offset between the two machines cannot contaminate the result):
+
+```powershell
+pwsh -File scripts\compare-join-timing.ps1 -Pub C:\hecate-logs\pub.log -Sub C:\hecate-logs\sub.log
+```
+
+It prints `room ready` → `peer connected` for each machine and classifies the result: **< 1 s** = the LAN bootstrap is in effect, 1–5 s = acceptable, **> 5 s** = discovery is still going through the public DHT.
+
+**Scope of the evidence so far:** the LAN bootstrap path is verified as a **same-machine 30-instance mesh** (9/9 assertions, `evidence/mesh30-lan-bootstrap-report.json`). The **cross-machine** speed-up is **not yet measured** — it needs the two-machine run described above.
+
 ### Two necessary conditions for direct LAN connections
 
 1. **`firewalled=false` must be set explicitly.** dht-rpc's IO defaults to `firewalled=true` (`node_modules/dht-rpc/lib/io.js`: `firewalled = true`, `this.firewalled = firewalled !== false`); then `dht.remoteAddress()` is always null, the peer assumes you are behind a firewall and switches to hole punching, and since a self-hosted topology has no relay available the result is `connection timed out`. This project fixes the default to `false` (direct LAN connections) in `src/main/p2p.js` / `p2p-hub.js`.
@@ -299,6 +340,7 @@ Note: Chromium's fake camera (`--use-fake-device-for-media-stream`) reports a tr
 | `evidence/mesh-recovery-report.json` | 30-peer dropout/recovery report (room `meshrec30r#k9`, keep alive on) — 57/57 assertions pass | `aa7848f125345b4616c292c0591c292508da9d86c42e1a5d37b4a63015a35fa0` |
 | `evidence/mesh-recovery-keepalive-off-report.json` | Same scenario with keep alive **disabled** (room `meshrec30off#k9`) — 57/57 assertions pass, and the bootstrap-watermark pattern is still present (the attribution evidence) | `78b7ffe0d0b72ce0e7c991658257592c328bc07861140e9b8772ed65243f1345` |
 | `evidence/candidate-exchange-report.json` | Candidate-exchange A/B control report (rooms `cand30-on#k9` / `cand30-off#k9`, same seed 20261224) — 17/17 assertions pass | `da01668e59ae1738cf91d5a0955dab20b7614ed16c2a60eda39f01f5d62e63b0` |
+| `evidence/mesh30-lan-bootstrap-report.json` | 30-peer mesh through the **LAN** bootstrap address `192.168.3.52:49737` (room `lanchk30#k9`) — 9/9 assertions pass, 29/29 coverage, 29/29 content match. Scope: still **one machine** (same IP/NAT); it proves the LAN bootstrap path works, **not** the cross-machine speed-up | `169086b2e19b5016db236d65e4ad1e3c7d37b93d3ea3a55f288df15df84490b6` |
 
 The two `.webm` files are byte-level evidence (compare with the peer via `sha256sum`); the two `.png` files are reference material only and were **not verified pixel by pixel**. The positive evidence for playback capability is the `client>> playback … err=0` line in the subscriber's log.
 

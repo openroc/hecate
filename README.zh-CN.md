@@ -181,6 +181,52 @@ topic  = sha256(密钥 + '\0' + 名称)
 局域网内想用自建引导节点（`scripts/dht-node.js`）时，再显式设置
 `HECATE_DHT_BOOTSTRAP=192.168.3.52:49737`（逗号分隔多个）。
 
+#### 同一局域网的两台 Windows 机器：在局域网里跑引导节点
+
+跨网首次加入要**几分钟**（实测：同一局域网的两台机器首次加入也是分钟级）——
+公网 DHT 的查找是多跳路径，每一跳都跨洋。让**两台机器都指向局域网内的一个引导节点**，
+这条路径就没了。
+
+```powershell
+# 在充当引导节点的机器上（需要 Node.js + 本仓库）
+pwsh -File scripts\start-lan-bootstrap.ps1
+# -> 引导节点已启动：192.168.3.52:49737
+```
+
+防火墙——管理员 PowerShell，在**引导节点那台**执行一次：
+
+```powershell
+New-NetFirewallRule -DisplayName 'hecate DHT bootstrap UDP 49737' -Direction Inbound -Protocol UDP -LocalPort 49737 -Action Allow -Profile Private
+```
+
+**两台机器各执行一次**（peer 之间直连用随机高位 UDP 端口，应用本身必须放行入站 UDP）：
+
+```powershell
+New-NetFirewallRule -DisplayName 'hecate-app inbound UDP' -Direction Inbound -Protocol UDP -Program "$env:LOCALAPPDATA\Programs\hecate-app\hecate-app.exe" -Action Allow -Profile Private
+```
+
+两台机器都**从 cmd 重新启动应用**（双击不会继承环境变量）：
+
+```cmd
+set HECATE_DHT_BOOTSTRAP=192.168.3.52:49737
+set HECATE_DHT_PORT=49738
+set HECATE_LOG_FILE=C:\hecate-logs\pub.log
+start "" "%LOCALAPPDATA%\Programs\hecate-app\hecate-app.exe"
+```
+
+然后测加入耗时（脚本在**同一份日志内**做时间差，两台机器的时钟偏差不会污染结果）：
+
+```powershell
+pwsh -File scripts\compare-join-timing.ps1 -Pub C:\hecate-logs\pub.log -Sub C:\hecate-logs\sub.log
+```
+
+输出给出每台机器的 `room ready` → `peer connected` 并自动判定：
+**< 1 秒** = 局域网引导已生效；1–5 秒 = 可接受；**> 5 秒** = 发现仍在走公网 DHT。
+
+**目前的证据口径**：局域网引导路径已用**同机 30 实例**验证通过（9/9 断言，
+见 `evidence/mesh30-lan-bootstrap-report.json`）；**跨机**的提速幅度**尚未实测**，
+需要上面这次两机复测。
+
 ### 局域网直连的两个必要条件
 
 1. **必须显式声明 `firewalled=false`**。dht-rpc 的 IO 默认就是 `firewalled=true`
@@ -363,6 +409,7 @@ node scripts\p2p-test.js --role sub --room demo --dht-port 49739 --firewalled tr
 | `evidence/mesh-recovery-report.json` | 30 peer 掉线恢复报告（房间 `meshrec30r#k9`，保活开）——57/57 断言全过 | `aa7848f125345b4616c292c0591c292508da9d86c42e1a5d37b4a63015a35fa0` |
 | `evidence/mesh-recovery-keepalive-off-report.json` | 同一场景、**关掉保活**（房间 `meshrec30off#k9`）——57/57 断言全过，且 bootstrap 水位线模式照样出现（这就是归因证据） | `78b7ffe0d0b72ce0e7c991658257592c328bc07861140e9b8772ed65243f1345` |
 | `evidence/candidate-exchange-report.json` | 候选交换 A/B 对照报告（房间 `cand30-on#k9` / `cand30-off#k9`，同种子 20261224）——17/17 断言全过 | `da01668e59ae1738cf91d5a0955dab20b7614ed16c2a60eda39f01f5d62e63b0` |
+| `evidence/mesh30-lan-bootstrap-report.json` | 30 peer 走**局域网**引导地址 `192.168.3.52:49737` 的组网报告（房间 `lanchk30#k9`）——9/9 断言全过，覆盖率 29/29、内容一致 29/29。口径：仍是**同机**（同一 IP/NAT），证明的是「局域网引导这条路能跑通」，**不是**跨机提速幅度 | `169086b2e19b5016db236d65e4ad1e3c7d37b93d3ea3a55f288df15df84490b6` |
 
 两份 `.webm` 是字节级证据（可用 `sha256sum` 与对端比对），两份 `.png` 只作参考，**未做逐像素校验**；
 播放能力的正向证据是订阅端日志里的 `client>> playback … err=0`。
