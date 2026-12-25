@@ -27,10 +27,15 @@ const autoRoomId = readArg('--hecate-room-id=', '')
 const autoJoinRoomId = readArg('--hecate-join-room-id=', '')
 const autoBroadcast = readArg('--hecate-auto-broadcast=', '0') === '1'
 
-/** 已注册的媒体回调（渲染层可以注册多个，按 roomId 自行过滤） */
-const mediaListeners = new Set()
+/**
+ * 已注册的媒体回调。
+ * 用 Map 而不是 Set：注册时返回一个 id，组件卸载时按 id 精确注销。
+ * 否则「切页面导致组件重建」会留下僵尸回调（旧组件继续收数据、内存泄漏）。
+ */
+const mediaListeners = new Map()
 /** 已注册的「流重置」回调（bootstrap 兜底包到达时，渲染层要重建 MediaSource） */
-const resetListeners = new Set()
+const resetListeners = new Map()
+let listenerSeq = 0
 
 ipcRenderer.on('P2P_MEDIA', (_event, payload) => {
   if (!payload || !payload.data) return
@@ -38,7 +43,7 @@ ipcRenderer.on('P2P_MEDIA', (_event, payload) => {
   const u8 = raw instanceof Uint8Array ? raw : new Uint8Array(raw)
   // 复制成独立 ArrayBuffer，避免把整个底层 Buffer 的内存带过去
   const ab = u8.buffer.slice(u8.byteOffset, u8.byteOffset + u8.byteLength)
-  for (const cb of mediaListeners) {
+  for (const cb of mediaListeners.values()) {
     try {
       cb({ roomId: payload.roomId, data: ab })
     } catch (err) {
@@ -48,7 +53,7 @@ ipcRenderer.on('P2P_MEDIA', (_event, payload) => {
 })
 
 ipcRenderer.on('P2P_RESET', (_event, payload) => {
-  for (const cb of resetListeners) {
+  for (const cb of resetListeners.values()) {
     try {
       cb({ roomId: payload && payload.roomId })
     } catch (err) {
@@ -79,24 +84,36 @@ contextBridge.exposeInMainWorld('main', {
   p2pDiagnostics: (roomId) => ipcRenderer.invoke('p2p:diagnostics', { roomId }),
   /** 当前使用的 bootstrap（公网/自建）及其 IP，供界面显示 */
   p2pBootstrapInfo: () => ipcRenderer.invoke('p2p:bootstrapInfo'),
-  /** 注册远端媒体回调；返回后可用 p2pOffMedia 取消全部 */
+  /** 读取设置（保存值 + 本次运行实际生效值） */
+  settingsGet: () => ipcRenderer.invoke('settings:get'),
+  /** 保存设置（保存后需重启应用才生效） */
+  settingsSave: (settings) => ipcRenderer.invoke('settings:save', { settings }),
+  /** 重启应用 */
+  appRelaunch: () => ipcRenderer.invoke('app:relaunch'),
+  /** 写剪贴板 */
+  clipboardWrite: (text) => ipcRenderer.invoke('app:clipboardWrite', { text }),
+  /** 注册远端媒体回调；返回一个 id，用 p2pOffMedia(id) 精确注销 */
   p2pOnMedia: (cb) => {
-    mediaListeners.add(cb)
-    return true
+    const id = ++listenerSeq
+    mediaListeners.set(id, cb)
+    return id
   },
-  /** 取消所有媒体回调 */
-  p2pOffMedia: () => {
-    mediaListeners.clear()
+  /** 取消媒体回调：给 id 就只取消那一个，不给就全清 */
+  p2pOffMedia: (id) => {
+    if (id === undefined || id === null) mediaListeners.clear()
+    else mediaListeners.delete(id)
     return true
   },
   /** 注册「流重置」回调：bootstrap 兜底包到达时，渲染层需要重建 MediaSource */
   p2pOnReset: (cb) => {
-    resetListeners.add(cb)
-    return true
+    const id = ++listenerSeq
+    resetListeners.set(id, cb)
+    return id
   },
-  /** 取消所有「流重置」回调 */
-  p2pOffReset: () => {
-    resetListeners.clear()
+  /** 取消「流重置」回调：给 id 就只取消那一个，不给就全清 */
+  p2pOffReset: (id) => {
+    if (id === undefined || id === null) resetListeners.clear()
+    else resetListeners.delete(id)
     return true
   },
 })

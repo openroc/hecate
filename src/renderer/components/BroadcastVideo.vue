@@ -1,32 +1,51 @@
 <template>
-    <div :id="bvid" class="broadcast-video">
+  <div :id="bvid" class="bv">
+    <!--
+      视频舞台：主播端显示本地摄像头预览，观众端显示远端流。
+      两种模式共用同一个 <video> 元素：
+        - server：srcObject = 本地 MediaStream（预览）
+        - client：src = MediaSource 的 object URL（远端流）
+    -->
+    <div class="stage" :class="{ 'is-max': maximized }">
+      <video
+        ref="video"
+        playsinline
+        autoplay
+        :muted="muted"
+        @click="toggleMute"
+        @playing="onVideoPlaying"
+      ></video>
 
-        <div class="container">
-            <div class="row">
-                <div class="col col-lg-12 autoshow">
-                    <div class="text-start">
-                        <button type="button" class="btn btn-primary" @click="openBroadcast()"
-                            :disabled="isBroadcast">开启直播</button>
-                        <button type="button" class="btn btn-primary" @click="closeBroadcast()"
-                            :disabled="!isBroadcast">关闭直播</button>
-                        <span>{{ roomId }}</span> <span>{{ status }}</span>
-                    </div>
-                </div>
-            </div>
-            <div class="row">
+      <!-- 空状态：还没开播 / 还没收到流 -->
+      <div v-if="showEmpty" class="stage-empty">
+        <AppIcon :name="mode === 'server' ? 'video-off' : 'video'" size="lg" />
+        <span>{{ emptyText }}</span>
+      </div>
 
-                <div class="col col-lg-6 dash">
-                    <video ref="video" playsinline autoplay muted></video>
-                </div>
-                <div class="col col-lg-6 dash">
-                    <div>
-
-                    </div>
-                </div>
-            </div>
-        </div>
-
+      <!-- 画面浮层工具条 -->
+      <div class="stage-bar">
+        <button
+          v-if="mode === 'client'"
+          type="button"
+          class="stage-btn"
+          :class="{ 'is-off': muted }"
+          :title="muted ? '取消静音' : '静音'"
+          @click="toggleMute"
+        >
+          <AppIcon :name="muted ? 'volume-off' : 'volume'" size="sm" />
+        </button>
+        <button
+          type="button"
+          class="stage-btn"
+          :title="maximized ? '还原' : '最大化'"
+          @click="$emit('toggle-max')"
+        >
+          <AppIcon :name="maximized ? 'minimize' : 'maximize'" size="sm" />
+        </button>
+        <span v-if="roomId" class="stage-chip">{{ roomId }}</span>
+      </div>
     </div>
+  </div>
 </template>
 
 <script>
@@ -37,13 +56,47 @@ import {
     buildWsUri,
 } from "../lib/media.js"
 
+import AppIcon from './AppIcon.vue'
+
 
 export default {
     //
     name: 'BroadcastVideo',
     //
+    components: {
+        AppIcon,
+    },
+    //
     props: {
         uid: String,
+        /**
+         * 房间模式：
+         *  - server：主播端（自己采集并推流）
+         *  - client：观众端（只收流）
+         *
+         * 以前这里是 setServerMode()/setClientMode() 两个方法在 mounted 里调用，
+         * 但现在整个应用同时只会存在一个身份（创建 / 加入互斥），
+         * 所以改成 prop，切换身份时组件会被重建，状态更干净。
+         */
+        mode: {
+            type: String,
+            default: 'server',
+        },
+        /** 房间码（父组件通过 ref 调用 setRoomId 也会同步过来） */
+        roomId: {
+            type: String,
+            default: '',
+        },
+        /** 是否静音（观众端默认不静音，主播预览必须静音避免啸叫） */
+        muted: {
+            type: Boolean,
+            default: true,
+        },
+        /** 是否处于最大化状态 */
+        maximized: {
+            type: Boolean,
+            default: false,
+        },
     },
     //
     methods: {
@@ -52,23 +105,13 @@ export default {
         // =============================================================
         //
         setRoomId(id) {
-            this.roomId = id
+            // 房间码是 prop，不能直接改；通知父组件更新
+            this.$emit('update:roomId', id)
         },
         //
         setId(id) {
             console.log('set current bv id to', id)
             this.bvid = id
-        },
-        //
-        setClientMode() {
-            console.log('set client mode')
-            this.btcss = "hidden"
-            this.mode = "client"
-        },
-        setServerMode() {
-            console.log('set server mode')
-            this.btcss = "visible"
-            this.mode = "server"
         },
         // =============================================================
         // transport (P2P 优先，WebSocket 回退)
@@ -95,6 +138,7 @@ export default {
         stopTransport() {
             this.stopP2PClient()
             this.stopWSClient()
+            this.transport = 'none'
         },
         //
         // P2P 客户端：加入 topic 房间，主进程把远端分片经 'P2P_MEDIA' 事件推回来。
@@ -106,12 +150,15 @@ export default {
                 if (res && res.ok === false) {
                     console.warn('p2p join failed', res.error)
                     self.status = 'idle'
+                    self.$emit('error', res.error)
                     return
                 }
                 console.log('p2p joined', self.roomId, JSON.stringify(res && res.diagnostics))
                 self.p2pJoined = true
+                self.$emit('joined', res && res.diagnostics)
             }).catch((e) => {
                 console.warn('p2p join error', e)
+                self.$emit('error', String((e && e.message) || e))
             })
         },
         stopP2PClient() {
@@ -179,7 +226,7 @@ export default {
         async openBroadcast() {
             console.log('openBroadcast ...')
             if (this.roomId == "") {
-                alert('empty room id, please open broadcast room firstly!')
+                this.$emit('error', '房间码为空，请先创建直播间')
                 return
             }
             if (this.mode !== "server") {
@@ -197,7 +244,7 @@ export default {
 
             if (!stream) {
                 self.status = "idle"
-                alert('无法获取摄像头/麦克风设备')
+                self.$emit('error', '无法获取摄像头/麦克风设备')
                 return
             }
 
@@ -340,7 +387,7 @@ export default {
             console.log('joinBroadcast ...')
 
             if (this.roomId == "") {
-                alert('empty room id, please input it!')
+                this.$emit('error', '房间码为空，请先输入')
                 this.isJoinRoom = false
                 return
             }
@@ -431,6 +478,8 @@ export default {
             console.log('resetMediaSource')
             self.cleanupMediaSource(false)
             self.setupMediaSource()
+            // 重建通道后回到「缓冲中」，等新的分片到达
+            self.status = 'buffering'
         },
         handleDataPushed() {
             const self = this
@@ -439,6 +488,13 @@ export default {
 
             const blobs = self.datalist
             self.datalist = []
+
+            // 只有真的收到非空媒体分片，才算「收到媒体」。
+            // （MediaSource 打开 ≠ 收到流，此前在这里之前就报「正在接收」会误报。）
+            const hasPayload = blobs.some((b) => b && b.size > 0)
+            if (hasPayload && self.status !== 'playing') {
+                self.status = 'receiving'
+            }
 
             const superBuffer = new Blob(blobs, { type: 'video/webm' })
             superBuffer.arrayBuffer().then((arraybuffer) => {
@@ -488,7 +544,9 @@ export default {
             sb.addEventListener('abort', (e) => console.warn('sourceBuffer abort', e))
 
             console.log('sourceOpen', self.mimeType, self.roomId)
-            self.status = "receiving"
+            // sourceopen 只代表 MediaSource 通道就绪，不代表收到了媒体。
+            // 真正收到媒体在 handleDataPushed()，真正开始播放由 onVideoPlaying() 判定。
+            self.status = "buffering"
 
             // 把加入房间期间已经收到的数据（含初始化段）灌进去
             self.handleDataPushed()
@@ -524,6 +582,25 @@ export default {
 
             const p = video.play()
             if (p && p.catch) p.catch((e) => console.warn('play rejected', e))
+        },
+        // =============================================================
+        // 状态语义：只有浏览器真的开始解码播放，才算「正在播放」
+        // =============================================================
+        //
+        onVideoPlaying() {
+            if (this.mode !== 'client') return
+            if (this.status === 'playing') return
+            console.log('client>> playing, status -> playing')
+            this.status = 'playing'
+        },
+        // =============================================================
+        // 静音切换
+        // =============================================================
+        //
+        toggleMute() {
+            // 主播端是本地预览，必须一直静音（否则啸叫），只有观众端能切
+            if (this.mode !== 'client') return
+            this.$emit('toggle-mute')
         },
         // =============================================================
         // stuck watch (MSE 版，不再依赖 flvPlayer)
@@ -599,16 +676,48 @@ export default {
         },
     },
     //
+    computed: {
+        /** 空状态提示 */
+        emptyText() {
+            if (this.mode === 'server') {
+                if (this.status === 'broadcasting') return ''
+                if (this.status === 'opening') return '正在启动摄像头…'
+                return '摄像头未开启'
+            }
+            if (this.status === 'receiving' || this.status === 'playing') return ''
+            if (this.status === 'joining') return '正在加入房间…'
+            if (this.status === 'buffering') return '已连接，等待直播数据…'
+            return '等待直播开始…'
+        },
+        showEmpty() {
+            if (this.mode === 'server') return this.status !== 'broadcasting'
+            return !(this.status === 'receiving' || this.status === 'playing')
+        },
+    },
+    //
+    watch: {
+        /** 父组件换了房间码时同步 */
+        roomId(v) {
+            console.log('roomId changed to', v)
+        },
+        /** 状态变化通知父组件（父组件靠它刷新状态文字，不能直接读 $refs） */
+        status(v) {
+            this.$emit('status-change', v)
+        },
+        /** 传输方式变化通知父组件 */
+        transport(v) {
+            this.$emit('transport-change', v)
+        },
+    },
+    //
     data() {
         return {
             mimeType: pickBroadcastMimeType(),
             bvid: "",
-            mode: "",
-            btcss: "visible",
             status: "idle",
             isBroadcast: false,
             count: 0,
-            roomId: "",
+            // roomId 是 prop（由父组件持有），这里不再重复声明
             stream: null,
             mediaRecorder: null,
             recorderStopping: false,
@@ -633,10 +742,16 @@ export default {
         this.setId(`bv_${this.uid}`)
         window.addEventListener('focus', this.onWindowFocus)
 
+        // 把初始状态也推给父组件（watcher 只在「变化」时触发）
+        this.$emit('status-change', this.status)
+        this.$emit('transport-change', this.transport)
+
         // 订阅远端 P2P 媒体（同一页面里主控端与客户端共用这个渲染进程，
         // 所以按 roomId 过滤）
+        //
+        // 注意：注册返回 id，卸载时按 id 注销，避免组件重建后留下僵尸回调。
         if (window.main && window.main.p2pOnMedia) {
-            window.main.p2pOnMedia((payload) => {
+            this.mediaListenerId = window.main.p2pOnMedia((payload) => {
                 const self = this
                 if (self.mode !== "client") return
                 if (!payload || payload.roomId !== self.roomId) return
@@ -649,7 +764,7 @@ export default {
         // 主播发来「init 段 + 关键帧尾巴」的兜底包时，之前那一段流要作废，
         // 否则两段流会被拼在一起，解码必然出错。
         if (window.main && window.main.p2pOnReset) {
-            window.main.p2pOnReset((payload) => {
+            this.resetListenerId = window.main.p2pOnReset((payload) => {
                 const self = this
                 if (self.mode !== "client") return
                 if (!payload || payload.roomId !== self.roomId) return
@@ -674,17 +789,23 @@ export default {
                 // ignore
             }
         }
+        // 精确注销媒体回调（否则组件重建会累积僵尸监听器）
+        if (this.mediaListenerId && window.main && window.main.p2pOffMedia) {
+            window.main.p2pOffMedia(this.mediaListenerId)
+            this.mediaListenerId = 0
+        }
+        if (this.resetListenerId && window.main && window.main.p2pOffReset) {
+            window.main.p2pOffReset(this.resetListenerId)
+            this.resetListenerId = 0
+        }
     },
 }
 </script>
 
-<!-- Add "scoped" attribute to limit CSS to this component only -->
 <style scoped>
-.dash {
-    border: 1px #ccc dashed;
-}
-
-.autoshow {
-    visibility: v-bind(btcss);
+.bv {
+    height: 100%;
+    min-height: 0;
+    display: flex;
 }
 </style>

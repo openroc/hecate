@@ -38,12 +38,68 @@ npm run start     # electron . (production mode, loads dist/index.html)
 npm run lint      # eslint (flat config)
 ```
 
+## User interface
+
+The window is a **three-state machine** (`home` → `publish` | `watch`) plus a **settings overlay**. Only one `BroadcastVideo` instance is ever mounted, so the two roles are structurally mutually exclusive: a publisher cannot be a viewer at the same time, and the app cannot sit in two rooms at once.
+
+| View | What it shows |
+| --- | --- |
+| **home** | Two role cards: *Create a room* / *Join a room*, plus a one-line note that only one role can be active at a time |
+| **publish** | The room code, a copy-invite-link button, the connected-peer count, the local camera preview, *Start/Stop stream* and *End & return* |
+| **watch** | The room-code input, then the remote stream with mute / leave, plus the live status line |
+| **settings overlay** | Bootstrap nodes, local DHT port, the "behind a firewall" switch, the currently effective values with their source, and *Save* / *Restart to apply* |
+
+The settings overlay is a **floating layer inside the page body** (`position: absolute`, `z-index: 30`) rather than a fourth view — a fourth view would unmount the room component and tear down the P2P link and the running broadcast. Verified: with the overlay open, playback keeps advancing (`t=112.56 → 119.29` over 6 s).
+
+**Look and feel**: the "A minimal white" design was chosen by the user. Background `#fbfbfa`, surfaces `#ffffff`, text `#16161a`, a single blue accent `#2f5bff`, hairline borders `#e7e7e3`, no shadows, 10/14 px radii. Icons are inline SVG (`src/renderer/components/AppIcon.vue`) so the packaged app needs neither an icon font nor a CDN.
+
+**Maximizing the video**: the stage-bar button switches the room between normal and maximized. Maximizing **hides the room header** and lets the stage take the remaining space — it deliberately does **not** use `position: fixed`, so the top bar and the *End & return* / *Leave room* buttons stay reachable. Measured on the packaged build (viewport 1184×827): `.room-head` goes from `h=37` to `display:none`, `.stage` grows from `640` to `703` px, `.topbar` stays at `h=57`, and the viewer's playback position keeps advancing (`t=67.43`).
+
+**Room codes**: 6 characters from Crockford base32 (`0123456789ABCDEFGHJKMNPQRSTVWXYZ` — no `I`/`L`/`O`/`U`), generated with `crypto.getRandomValues`. 32⁶ ≈ 1.07 billion combinations. `normalizeRoomInput()` strips whitespace and a `hecate://` prefix, upper-cases 6-character codes, and leaves other lengths alone (so older room names such as `r1` still work). The `#secret` suffix is never case-folded. Publisher and viewer call the same function, so a hand-typed `audpbg` matches `HECATE_ROOM_ID=audpbg`.
+
+### Settings
+
+Settings live in `<userData>/hecate.settings.json` (the userData dir is used because the directory next to the exe is not writable under Program Files).
+
+| Setting | Environment variable | Default |
+| --- | --- | --- |
+| Bootstrap nodes | `HECATE_DHT_BOOTSTRAP` | empty = hyperdht's built-in public nodes |
+| Local DHT port | `HECATE_DHT_PORT` | empty = auto |
+| "Behind a firewall" | `HECATE_DHT_FIREWALLED` | off |
+
+**Resolution order** (highest wins), resolved in exactly one place (`resolveSettings()` in `src/main/settings.js`), so the values the settings page displays and the values the process actually runs on can never disagree:
+
+| Rank | Source | Meaning |
+| --- | --- | --- |
+| 1 | `external` | Environment variables injected at launch — a scripted caller that asked for something explicitly should not be overridden by the GUI |
+| 2 | `settings` | Values saved in the settings page. **An explicitly empty value counts as saved** ("leave it blank = use the default public nodes"), so the check is on *key presence*, not on the value |
+| 3 | `config` | `hecate.config.json` next to the app (the old, file-only configuration path) |
+| 4 | `default` | The built-in default |
+
+Each item shows its own source in the UI (*from launch parameter* / *from the settings page* / *from hecate.config.json* / *default value*), and items overridden by launch parameters are listed explicitly.
+
+**Settings apply after a restart**, not live. The DHT is a lazily created, process-wide singleton; swapping the bootstrap nodes means replacing the whole DHT instance, and doing that during a broadcast would interrupt the room. The settings page therefore persists the values and offers a *Restart to apply* button.
+
+### Status semantics
+
+The viewer status line distinguishes three states that are easy to conflate:
+
+| State | Meaning |
+| --- | --- |
+| *Joined, waiting for stream data…* | The `MediaSource` channel is open — **this does not mean media arrived** |
+| *Media received, waiting for playback…* | At least one non-empty media fragment has been appended |
+| *Playing live* | The browser actually decoded and is playing (`<video>` fired `playing`) |
+
+Previously the status flipped to "receiving" as soon as the `MediaSource` opened, which reported a successful stream even when nothing had been received. The state machine now goes `joining → buffering → receiving → playing`, and the green indicator dot only lights up in the last two.
+
 ## Packaging
 
 ```powershell
 npm run dist      # electron-builder --win -> dist_electron/
 npm run dist:dir  # unpacked directory only, handy for inspecting the packaged output
 ```
+
+Each packaging run should use its own output directory (`--config.directories.output=dist_electron_<n>`), because a running instance holds the previous directory open and `electron-builder` fails with `EBUSY`. The directories are git-ignored (`/dist_electron_*`).
 
 ## Directory layout
 
@@ -56,8 +112,14 @@ src/main/p2p.js            P2P transport: topic rooms, length-prefixed framing, 
 src/main/p2p-hub.js        P2P hub: room management, WebM framing, subscriber forwarding, late-join backfill
 src/main/p2p-diag.js       join stage-timing instrumentation (off unless HECATE_P2P_DIAG=1)
 src/main/webm.js           WebM framer: locate Cluster boundaries and keyframes, cut the init segment
+src/main/settings.js       user settings in the userData dir: bootstrap / DHT port / firewalled, with one single resolution point
 src/preload/preload.js     preload (CommonJS, depends on electron only)
 src/renderer/              Vue renderer
+src/renderer/App.vue       view state machine (home / publish / watch) + the settings overlay
+src/renderer/components/AppIcon.vue       inline SVG icon set (offline, no icon font / CDN)
+src/renderer/components/BroadcastVideo.vue  the video stage (publisher preview / viewer playback)
+src/renderer/assets/styles.css            the design system ("A minimal white")
+src/renderer/lib/roomcode.js              6-character room codes (Crockford base32) + normalization
 public/                    static assets (favicon)
 scripts/                   dev-electron.js / install-electron.js
 scripts/dht-node.js        self-hosted DHT bootstrap node (for peer discovery inside a LAN)
@@ -67,6 +129,8 @@ scripts/p2p-test.js        P2P send/receive verification CLI (pub/sub)
 scripts/p2p-relay-test.js  deterministic relay-chain test (in-memory pipes wiring pub→mid→leaf, no network)
 scripts/p2p-mesh-test.js    same-machine N-peer mesh test (topology / coverage / continuity / frame-layer fault injection, 9 hard assertions)
 scripts/p2p-mesh-recovery-test.js  same-machine N-peer dropout / re-mesh test (random outages, re-join, catch-up, tree rebuild, 27 hard assertions)
+scripts/settings-priority.js    settings-priority self-test (20 assertions: default / empty-overrides-config / settings-first / external-first)
+scripts/ui-cdp.js               drive the window over CDP for UI checks (rendered text / click / fill / geometry / screenshot)
 ```
 
 ## Live pipeline (P2P)
@@ -274,6 +338,8 @@ So the main process re-frames on Cluster boundaries: when a new client attaches 
 | `HECATE_CONFIG` | empty | Path to a JSON config file; by default `hecate.config.json` in the app root is read |
 | `LOG_LEVEL` | debug | log4js log level |
 
+`HECATE_DHT_BOOTSTRAP`, `HECATE_DHT_PORT` and `HECATE_DHT_FIREWALLED` can also be changed from the **settings page** (so a GUI user no longer has to go through environment variables), but the priority differs: **launch environment variables > saved settings > `hecate.config.json` > default**. See the "Settings" section above.
+
 ### Config file (GUI launch scenarios)
 
 On macOS, when the GUI app is launched through `open`/`launchctl`, environment variables exported in ssh do not reach the app (the launchd session does not inherit ssh's env), so a JSON config file in the same directory is supported: `<app dir>/hecate.config.json`, with keys identical to the environment variables above and string values:
@@ -288,6 +354,7 @@ On macOS, when the GUI app is launched through `open`/`launchctl`, environment v
 ```
 
 It is read at the top of `src/main/index.js` (it must happen before `require('./log')` so the log file is picked up), and already-set environment variables take precedence — the config file never overrides them.
+Note: values saved in the **settings page do override** the same key in the config file (unless the value was explicitly given as a launch environment variable). The full priority is in the "Settings" section above.
 
 ### Automation hooks (scripted end-to-end runs)
 
@@ -872,3 +939,5 @@ disabled arm (all candidate statistics are zero).
 - A viewer joining midway starts playback from "the most recent Cluster containing a keyframe", so in extreme cases it can lag the live edge by a few seconds.
 - Only the Windows unpacked build (`--win --dir`) has been verified for packaging; the NSIS installer, code signing, and macOS/Linux packaging are unverified.
 - The remote viewer side is currently pinned to Electron 36; Electron 30 crashes on macOS 11 while loading native modules.
+- The end-to-end verification of the new UI (home / create / join / settings overlay) covered a **same-machine two-instance run** of the packaged build with Chromium's fake camera only; the cross-machine host (winlap) has not been updated with this build. The UI was checked through **DOM text and `getBoundingClientRect` geometry**, **not by pixel-level visual inspection** (no image input was available).
+- The packaged build is **unsigned** (Windows shows "Unknown publisher"), still uses the default Electron icon, and there is no NSIS `Setup-0.2.0.exe` installer yet.

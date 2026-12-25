@@ -26,6 +26,14 @@ const crypto = require('crypto')
 // 里面的键值会写进 process.env（已存在的环境变量优先，不覆盖）。
 // 必须在 require('./log') 之前执行，日志文件（HECATE_LOG_FILE）才读得到。
 // ---------------------------------------------------------------------------
+
+// 启动时**外部**注入的环境变量（脚本化 / 自动化会用到）。
+// 后面用它区分「外部显式指定」和「配置文件读进来的」，决定设置页的优先级。
+const EXTERNAL_ENV = Object.freeze({ ...process.env })
+
+/** 同目录 hecate.config.json 读出来的原始内容（设置项优先级判断要用） */
+let CONFIG_FILE = {}
+
 ;(function loadLocalConfig() {
     // 依次尝试：显式指定 → 应用根目录 → src 目录
     const candidates = [
@@ -40,6 +48,7 @@ const crypto = require('crypto')
             for (const [k, v] of Object.entries(cfg)) {
                 if (process.env[k] === undefined) process.env[k] = String(v)
             }
+            CONFIG_FILE = cfg
             return
         } catch (err) {
             // 找不到或解析失败就试下一个
@@ -47,17 +56,51 @@ const crypto = require('crypto')
     }
 })()
 
-const { app, ipcMain, globalShortcut, BrowserWindow } = require('electron')
+const { app, ipcMain, globalShortcut, BrowserWindow, clipboard } = require('electron')
 
 const { logger, setLoggerLevel } = require('./log')
 const { addShortKeys } = require('./misc')
 const { WebMFramer } = require('./webm')
 const { P2PHub } = require('./p2p-hub')
 const { parseBootstrap } = require('./p2p')
+const settingsStore = require('./settings')
 
 const WebSocket = require('ws')
 
 setLoggerLevel(process.env.LOG_LEVEL || 'debug')
+
+// ---------------------------------------------------------------------------
+// 用户设置 -> 环境变量
+//
+// 优先级（从高到低）：
+//  1. 外部注入的环境变量（脚本化启动时传的 HECATE_DHT_BOOTSTRAP 等）——
+//     这些是「调用方明确指定」的，不能被设置页覆盖；
+//  2. 设置页保存的值（userData/hecate.settings.json）——
+//     **用户显式留空也算保存过**（留空 = 用默认公网节点），
+//     所以它能覆盖下面那条旧配置文件；
+//  3. hecate.config.json（同目录配置文件，上面 loadLocalConfig 已处理）；
+//  4. 内置默认值（公网引导节点等）。
+//
+// 解析只有这一处（resolveSettings），UI 展示的「当前生效值」和真正跑起来用的
+// 值来自同一次解析，不会出现「界面显示一套、实际跑另一套」。
+//
+// 设置改动**重启后生效**（用户 2026-12-25 选定）：
+// DHT 是进程内懒创建的共享单例，换引导节点等于换一整个 DHT 实例，
+// 在直播过程中重建会打断正在进行的房间，所以不做运行期热切换。
+// ---------------------------------------------------------------------------
+const SAVED_SETTINGS = settingsStore.readSettingsFile(app)
+const CONFIG_ENV = {}
+for (const [, def] of Object.entries(settingsStore.FIELDS)) {
+    if (EXTERNAL_ENV[def.key] !== undefined) continue
+    if (CONFIG_FILE[def.key] !== undefined) CONFIG_ENV[def.key] = String(CONFIG_FILE[def.key])
+}
+const SETTINGS_RESOLUTION = settingsStore.resolveSettings({
+    saved: SAVED_SETTINGS.values,
+    present: SAVED_SETTINGS.present,
+    external: EXTERNAL_ENV,
+    config: CONFIG_ENV,
+})
+settingsStore.applyToEnv(SETTINGS_RESOLUTION, process.env)
 
 // ---------------------------------------------------------------------------
 // WebM 分帧
@@ -339,6 +382,74 @@ ipcMain.handle('p2p:bootstrapInfo', async () => {
     logger.error(`p2p bootstrapInfo failed: ${err.message}`)
     return { ok: false, error: err.message }
   }
+})
+
+// ---------------------------------------------------------------------------
+// IPC：设置页
+// ---------------------------------------------------------------------------
+
+/**
+ * 读取设置。
+ * 返回四份信息：
+ *  - saved：设置文件里保存的值（设置页表单回填用）
+ *  - effective：本次运行**实际生效**的值（可能被外部环境变量覆盖）
+ *  - source：每项的来源：external / settings / config / default
+ *  - overridden：哪些项被外部环境变量覆盖了（设置页要提示用户）
+ */
+ipcMain.handle('settings:get', () => {
+    try {
+        const saved = settingsStore.readSettings(app)
+        const { effective, source } = SETTINGS_RESOLUTION
+        const overridden = []
+        for (const name of Object.keys(settingsStore.FIELDS)) {
+            if (source[name] === 'external') overridden.push(name)
+        }
+        return {
+            ok: true,
+            saved,
+            effective,
+            source,
+            overridden,
+            file: settingsStore.settingsPath(app),
+        }
+    } catch (err) {
+        logger.error(`settings:get failed: ${err.message}`)
+        return { ok: false, error: err.message }
+    }
+})
+
+/** 保存设置（保存后重启生效） */
+ipcMain.handle('settings:save', (event, payload) => {
+    const patch = (payload && payload.settings) || {}
+    const errors = settingsStore.validateSettings(patch)
+    if (errors.length) return { ok: false, error: errors.join('；') }
+    const res = settingsStore.writeSettings(app, patch)
+    if (!res.ok) {
+        logger.error(`settings:save failed: ${res.error}`)
+        return { ok: false, error: res.error }
+    }
+    logger.info(`settings saved ${JSON.stringify(res.settings)} file=${res.file} (restart required)`)
+    return { ok: true, settings: res.settings, file: res.file, restartRequired: true }
+})
+
+/** 重启应用（设置保存后用它一键生效） */
+ipcMain.handle('app:relaunch', () => {
+    logger.info('relaunch requested from renderer')
+    app.relaunch()
+    app.exit(0)
+    return { ok: true }
+})
+
+/** 写剪贴板（复制房间链接用） */
+ipcMain.handle('app:clipboardWrite', (event, payload) => {
+    try {
+        const text = String((payload && payload.text) || '')
+        clipboard.writeText(text)
+        return { ok: true }
+    } catch (err) {
+        logger.error(`clipboardWrite failed: ${err.message}`)
+        return { ok: false, error: err.message }
+    }
 })
 
 // ---------------------------------------------------------------------------

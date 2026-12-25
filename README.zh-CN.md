@@ -41,12 +41,90 @@ npm run start     # electron . （生产模式，加载 dist/index.html）
 npm run lint      # eslint（flat config）
 ```
 
+## 界面
+
+窗口是一个**三态状态机**（`home` → `publish` | `watch`）外加一个**设置浮层**。
+任何时刻只挂载**一个** `BroadcastVideo` 实例，所以两种身份在结构上互斥：
+主播不能同时是观众，应用也不可能同时待在两个房间里。
+
+| 视图 | 内容 |
+| --- | --- |
+| **首页** | 两张角色卡：*创建直播间* / *加入直播间*，外加一句「同一时间只能处于一种身份」 |
+| **创建直播间** | 房间码、复制邀请链接、已连接 peer 数、本地摄像头预览、*开始/停止直播* 与 *结束并返回* |
+| **加入直播间** | 房间码输入框，随后是远端画面 + 静音 / 离开，以及实时状态行 |
+| **设置浮层** | 引导节点、本机 DHT 端口、firewalled 开关、当前生效值及其来源，*保存* / *重启应用生效* |
+
+设置是**页面内的浮层**（`position: absolute`，`z-index: 30`），不是第四个视图：
+做成第四个视图会卸载房间组件，从而断掉 P2P 链路和正在进行的推流。
+实测：浮层打开期间播放照常推进（6 秒内 `t=112.56 → 119.29`）。
+
+**外观**：采用用户选定的「A 极简白」。底色 `#fbfbfa`、卡片 `#ffffff`、正文 `#16161a`、
+单一蓝色强调 `#2f5bff`、描边 `#e7e7e3`、无阴影、圆角 10/14px。
+图标是内联 SVG（`src/renderer/components/AppIcon.vue`），打包版不依赖图标字体或 CDN。
+
+**视频最大化**：舞台工具条上的按钮在「常规 / 最大化」之间切换。
+最大化**隐藏房间头部**，让画面吃掉剩余空间；**刻意不用** `position: fixed`，
+这样顶栏和 *结束并返回* / *离开直播间* 按钮始终可点。
+打包版实测（视口 1184×827）：`.room-head` 从 `h=37` 变为 `display:none`，
+`.stage` 从 `640` 长到 `703` px，`.topbar` 保持 `h=57`，
+观众端播放位置持续推进（`t=67.43`）。
+
+**房间码**：6 位 Crockford base32（`0123456789ABCDEFGHJKMNPQRSTVWXYZ`，去掉 I/L/O/U），
+用 `crypto.getRandomValues` 生成，32⁶ ≈ 10.7 亿种组合。
+`normalizeRoomInput()` 会去空白、去 `hecate://` 前缀、把 6 位短码转大写，
+其它长度原样保留（所以 `r1` 这类旧房间名照旧可用）；`#secret` 后缀不参与大小写转换。
+主播端与观众端调用的是同一个函数，所以手输 `audpbg` 能和 `HECATE_ROOM_ID=audpbg` 对上。
+
+### 设置
+
+设置存放在 `<userData>/hecate.settings.json`（用 userData 是因为装到 Program Files 后 exe 同级目录不可写）。
+
+| 设置项 | 对应环境变量 | 默认 |
+| --- | --- | --- |
+| 引导节点地址 | `HECATE_DHT_BOOTSTRAP` | 留空 = hyperdht 内置公网节点 |
+| 本机 DHT 端口 | `HECATE_DHT_PORT` | 留空 = 自动 |
+| 声明本机被防火墙挡住 | `HECATE_DHT_FIREWALLED` | 关闭 |
+
+**优先级**（从高到低），解析只发生在一处（`src/main/settings.js` 的 `resolveSettings()`），
+因此设置页显示的「当前生效值」和进程实际运行的值不可能不一致：
+
+| 级别 | 来源 | 含义 |
+| --- | --- | --- |
+| 1 | `external` | 启动时注入的环境变量——脚本化调用方明确指定的值不该被 GUI 改掉 |
+| 2 | `settings` | 设置页保存过的值。**显式留空也算保存过**（「留空 = 用默认公网节点」），所以判据是「键在不在」而不是「值是不是空」 |
+| 3 | `config` | 同目录的 `hecate.config.json`（旧的文件配置途径） |
+| 4 | `default` | 内置默认值 |
+
+每项都会标出自己的来源（*来自启动参数* / *来自设置页* / *来自 hecate.config.json* / *默认值*），
+被启动参数覆盖的项会单独列出。
+
+**设置保存后重启生效**，不做运行期热切换：DHT 是进程内懒创建的共享单例，
+换引导节点等于换一整个 DHT 实例，在直播过程中重建会打断正在进行的房间。
+所以设置页只负责持久化，并提供 *重启应用生效* 按钮。
+
+### 状态语义
+
+观众端状态行区分三个容易混淆的状态：
+
+| 状态 | 含义 |
+| --- | --- |
+| 已连接，等待直播数据… | `MediaSource` 通道已打开——**这不代表收到了媒体** |
+| 已收到媒体，等待播放… | 已经写入至少一个非空媒体分片 |
+| 正在播放直播 | 浏览器确实解码并开始播放（`<video>` 触发了 `playing`） |
+
+此前状态在 `MediaSource` 打开时就置为「正在接收」，于是没收到流也会报成功。
+现在状态机是 `joining → buffering → receiving → playing`，绿点只在后两种状态亮起。
+
 ## 打包
 
 ```powershell
 npm run dist      # electron-builder --win -> dist_electron/
 npm run dist:dir  # 只出免安装目录，便于验证打包内容
 ```
+
+每次打包建议换一个输出目录（`--config.directories.output=dist_electron_<n>`）：
+正在运行的实例会占住上一个目录，electron-builder 会因 EBUSY 失败。
+这些目录都在 git 忽略列表里（`/dist_electron_*`）。
 
 ## 目录结构
 
@@ -59,8 +137,14 @@ src/main/p2p.js            P2P 传输层：topic 房间、长度前缀帧协议�
 src/main/p2p-hub.js        P2P 中枢：房间管理、WebM 分帧、订阅者转发、迟到补发
 src/main/p2p-diag.js       加入过程分阶段计时插桩（HECATE_P2P_DIAG=1 才打开，默认关闭）
 src/main/webm.js           WebM 分帧器：定位 Cluster 边界、关键帧，切初始化段
+src/main/settings.js       userData 里的用户设置：引导节点 / DHT 端口 / firewalled，以及唯一的解析点
 src/preload/preload.js     preload（CommonJS，仅依赖 electron）
 src/renderer/              Vue 渲染层
+src/renderer/App.vue       视图状态机（首页 / 创建 / 加入）+ 设置浮层
+src/renderer/components/AppIcon.vue         内联 SVG 图标集（离线，不依赖图标字体 / CDN）
+src/renderer/components/BroadcastVideo.vue  视频舞台（主播预览 / 观众播放）
+src/renderer/assets/styles.css              设计系统（「A 极简白」）
+src/renderer/lib/roomcode.js                6 位房间码（Crockford base32）与归一化
 public/                    静态资源（favicon）
 scripts/                   dev-electron.js / install-electron.js
 scripts/dht-node.js        自建 DHT 引导节点（局域网内做 peer 发现）
@@ -70,6 +154,8 @@ scripts/p2p-test.js        P2P 收发验证 CLI（pub/sub）
 scripts/p2p-relay-test.js  转发链确定性测试（内存管道连 pub→mid→leaf，不依赖网络）
 scripts/p2p-mesh-test.js    同机 N peer 组网测试（拓扑/覆盖率/连续性/帧层故障注入，9 组硬断言）
 scripts/p2p-mesh-recovery-test.js  同机 N peer 掉线/重新组网测试（随机掉线、重新入网、追平、树重建，57 组硬断言）
+scripts/settings-priority.js    设置优先级自测（20 条断言：默认 / 留空覆盖配置 / 设置页优先 / 外部变量优先）
+scripts/ui-cdp.js               用 CDP 驱动窗口做 UI 检查（渲染文本 / 点击 / 填值 / 几何 / 截图）
 ```
 
 ## 直播链路（P2P）
@@ -376,6 +462,11 @@ Chromium 的 WebM 解析器还停在「等待 Cluster」状态，会直接报解
 | `HECATE_CONFIG` | 空 | 指定 JSON 配置文件路径；默认读应用根目录下的 `hecate.config.json` |
 | `LOG_LEVEL` | debug | log4js 日志级别 |
 
+其中 `HECATE_DHT_BOOTSTRAP` / `HECATE_DHT_PORT` / `HECATE_DHT_FIREWALLED` 三项
+也可以在**设置页**里改（GUI 用户不必再靠环境变量），但优先级不同：
+**启动时的环境变量 > 设置页保存值 > `hecate.config.json` > 默认值**，
+详见上文「设置」一节。
+
 ### 配置文件（GUI 启动场景）
 
 macOS 上用 `open`/`launchctl` 启动 GUI 应用时，ssh 里 `export` 的环境变量传不进去
@@ -393,6 +484,8 @@ macOS 上用 `open`/`launchctl` 启动 GUI 应用时，ssh 里 `export` 的环�
 
 已在 `src/main/index.js` 顶部读取（必须早于 `require('./log')`，日志文件才读得到），
 已存在的环境变量优先，不被配置文件覆盖。
+注意：设置页保存的值**会覆盖配置文件里的同名项**
+（除非启动时已经用环境变量显式指定），完整优先级见上文「设置」一节。
 
 ### 自动化钩子（脚本化跑端到端验证）
 
@@ -962,3 +1055,8 @@ node scripts/p2p-candidate-test.js --peers 30 --room cand30 --secret k9 `
 - 中途加入的观众从「最近的含关键帧 Cluster」开始播放，极端情况下比直播边缘落后几秒。
 - 打包只验证过 Windows 目录版（`--win --dir`）；NSIS 安装包、代码签名、macOS/Linux 打包未验证。
 - 远端观众端目前固定用 Electron 36；Electron 30 会在 macOS 11 上加载原生模块时崩溃。
+- 新界面（首页 / 创建 / 加入 / 设置浮层）的端到端验证只做了**同机双实例**（打包版 + Chromium 假摄像头），
+  跨机（winlap）尚未部署本轮打包产物；界面核对用的是 **DOM 文本与 `getBoundingClientRect` 几何**，
+  **未做像素级目视**（本次没有可用的图像输入）。
+- 打包产物**未签名**（Windows 会显示「未知发布者」）、仍是默认 Electron 图标，
+  也还没有 NSIS `Setup-0.2.0.exe` 安装包。
