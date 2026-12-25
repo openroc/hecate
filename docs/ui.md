@@ -99,14 +99,32 @@ The interface ships with a **light** theme (the original "A minimal white" look)
 
 Every colour that used to be hard-coded to a light value was lifted into a variable first (danger-button borders and hover, the live/warn status-pill borders, the info notice, the toast, the switch knob, the segmented-control active background), otherwise those few elements would have stayed light inside the dark theme.
 
-**First paint.** `index.html` carries a small inline script in `<head>` that writes `data-theme` before the first paint, so the page content itself is already dark when it first appears; the script reads the same `localStorage` key and falls back to `light` on any error. The script survives the Vite build (verified in `dist/index.html`, before the CSS `<link>`). Note this is a code-order argument, not a measured first-frame capture: no frame-by-frame recording of the launch was taken.
+**First paint.** `index.html` carries a small inline script in `<head>` that writes `data-theme` before the first paint, so the page content itself is already dark when it first appears. That script does **not** implement the light/dark/system rules itself — it calls the shared core `src/renderer/lib/theme-core.js`, which a small Vite plugin (`hecateThemeCore` in `vite.config.mjs`) injects **verbatim** into the same `<head>`. The core is written as a classic script (no `import`/`export`) precisely so it can be inlined without any string surgery; string surgery would amount to a second implementation. At runtime `src/renderer/lib/theme.js` calls the same `window.__hecateThemeCore`, so the resolution rules exist in exactly **one** place. `scripts/theme-core-check.js` enforces this: it evaluates the core and the first-paint script in a sandbox (three preferences × dark/light system), asserts that `theme.js` has no branch of its own, and asserts that `dist/index.html` really carries the inlined core.
 
-**Window background.** The frameless window exposes the window background wherever the page does not paint, so it has to follow the theme too. The main process seeds it from `<userData>/hecate.theme` — a one-word file the renderer writes on every theme change — and falls back to `nativeTheme.shouldUseDarkColors` when that file is missing. The renderer then pushes the resolved theme over the `app:setBackground` IPC (`window.main.setWindowBackground(resolved)`), which calls `win.setBackgroundColor()`. The main process cannot read the renderer's `localStorage`, so the file plus the push is what makes the choice authoritative; the seed exists so the window does not start with a mismatched border on a machine whose OS preference differs from the user's choice.
+Note this is a code-order argument, not a measured first-frame capture: no frame-by-frame recording of the launch was taken.
 
-**Contrast.** The dark palette was checked with a formula, not by eye. Two scripts are in the repo and both are part of the change:
+**Window background.** The frameless window exposes the window background wherever the page does not paint, so it has to follow the theme too. The main process seeds it from `<userData>/hecate.theme` — a one-word file the renderer writes on every theme change. The file holds the **preference** (`light` / `dark` / `system`), not the resolved value: storing the resolved value would freeze *follow the system* into whichever colour the system happened to have at that moment. When the file is missing the seed is **light** — the same default the renderer uses — so the first frame of the window matches the interface instead of showing a dark window around a light page. A stored `system` is resolved in the main process through `nativeTheme.shouldUseDarkColors`. The renderer then pushes the preference *and* the resolved theme over the `app:setBackground` IPC (`window.main.setWindowBackground(pref, resolved)`), which calls `win.setBackgroundColor()` and rewrites the file with the preference. The main process cannot read the renderer's `localStorage`, so the file plus the push is what makes the choice authoritative.
 
-- `scripts/contrast-check.js` computes the WCAG contrast ratio for every meaningful foreground/background pair of both palettes and exits non-zero if any of them falls below its threshold (4.5:1 for text, 3:1 for UI blocks, 1.5:1 for the active segment against its track).
+**Contrast.** Two scripts are in the repo, and both take the palette **out of `src/renderer/assets/styles.css`** — `scripts/lib/theme-tokens.js` parses the `:root` and `:root[data-theme='dark']` blocks:
+
+- `scripts/contrast-check.js` computes the WCAG contrast ratio for every pair it lists, and exits non-zero when a pair falls below its threshold (4.5:1 for text, 3:1 for UI blocks). A pair that does not exist in the stylesheet is a hard error, not a silent pass.
 - `scripts/contrast-pairs.js` compares the two palettes pairwise: for each kind of text, the dark ratio must be **at least** the light one. The light theme is the design the user picked, so the dark theme must never be the harder one to read.
+
+Reading the CSS is what makes these scripts trustworthy. They used to carry their own hex values, and those had drifted: `#1f7a5c` and `#8a5a12` were not in the stylesheet at all (the real values are `#1f8a5f` and `#b4741a`), and the drift flattered the light palette (5.25:1 / 5.91:1 instead of 4.32:1 / 3.85:1). Because the values were hard-coded, editing the stylesheet moved nothing: after changing `--success` and `--warning`, both scripts still printed `ALL OK`. With the tokens read from the CSS, the same edit makes `contrast-check.js` exit non-zero, and renaming a variable makes it fail naming the missing variable.
+
+**Known limitations (light theme).** A few greys and status colours of the light palette sit below the 4.5:1 AA threshold. They are part of the original design the user picked and pre-date the dark theme, so they are recorded here rather than quietly excluded. `scripts/contrast-check.js` lists them with a **baseline**: the ratio may not fall below it, so the palette can be improved but not silently degraded.
+
+| Pair | Ratio | AA | Baseline |
+| --- | --- | --- | --- |
+| light `--faint` on `--bg` | 2.69:1 | 4.5 | 2.6 |
+| light `--faint` on `--surface` | 2.79:1 | 4.5 | 2.7 |
+| light `--success` on `--surface` | 4.32:1 | 4.5 | 4.2 |
+| light `--success` on `--success-soft` | 3.88:1 | 4.5 | 3.8 |
+| light `--warning` on `--surface` | 3.85:1 | 4.5 | 3.7 |
+| light `--warning` on `--warning-soft` | 3.53:1 | 4.5 | 3.4 |
+| light `--seg-on-bg` on `--surface-2` | 1.10:1 | 1.5 | 1.0 |
+
+`node scripts\contrast-check.js --strict` turns those known limitations into failures as well.
 
 Five values were corrected because the scripts said so:
 
@@ -120,27 +138,37 @@ Five values were corrected because the scripts said so:
 
 The light placeholder is worth a note: the light theme never had a placeholder rule of its own (it used the browser default), and the first round of the theme work gave it `var(--faint)` = `#9a9aa4`, which was *worse* than the browser default — hence the dedicated `--placeholder` variable and the value above. Two further dark values were raised for the same reason: `--accent-desc-ink` (the primary role-card description) is `rgba(255,255,255,0.92)` in dark instead of the light theme's `0.82` (4.72:1 on the accent), and `--seg-on-bg` was moved from `#313644` to `#454e63` so the selected segment separates from its track (1.30:1 → 1.89:1, with the selected label at 6.98:1). The status bar got its own `--statusbar-ink` variable because its 11.5 px type is the smallest in the app.
 
-A vision pass over the dark screenshots was run several times; it kept pointing at the smallest grey text (the status bar, the placeholders, the note under the cards), and every one of those was raised afterwards. The vision model's ratio estimates disagreed with the computed styles (it called a 6.71:1 placeholder "below 4.5:1"), so the last word went to a **pixel-level** measurement instead: `scripts/text-contrast-pixels.js` screenshots the window, measures each element's box, and compares the most common colour in that box (the background) with the most extreme one (the text strokes) — the ratio of the pixels that are actually on screen.
+A vision pass over the dark screenshots was run several times; it kept pointing at the smallest grey text (the status bar, the placeholders, the note under the cards), and every one of those was raised afterwards. The vision model's ratio estimates disagreed with the computed styles (it called a 6.71:1 placeholder "below 4.5:1"), so the last word went to a **pixel-level** measurement instead: `scripts/text-contrast-pixels.js` measures each element's box, samples the pixels that are actually on screen, and compares the most common colour in that box (the background) with the colour of the text strokes.
+
+How the text colour is picked: the pixels whose distance from the background is at least **90 %** of the largest distance found in that box, then the per-channel median of those. The threshold is not cosmetic — at 60 % the box is full of half-covered anti-aliased pixels and the median comes out lighter than the real colour (`--muted`, declared `rgb(109, 109, 120)`, measures `rgb(146, 146, 154)` → 3.09:1 at 60 %, and `rgb(109, 109, 120)` → 5.11:1 at 90 %). At 90 % the measured colour equals the declared colour exactly, in both the light and the dark palette, and in both the grayscale- and subpixel-antialiased rendering.
+
+The script also refuses to report a ratio it cannot stand behind: it compares the most common colour in the box with the background from the computed styles, and it rejects a box where one flat colour covers more than 20 % of the pixels (that is a broken capture, not text). In the environment these numbers were taken in, CDP's `Page.captureScreenshot` painted large black "bad tiles", so the numbers were taken with `--screen`, which grabs the window's pixels straight off the desktop; the CDP path reported "screenshot incomplete" instead of a number.
 
 | Element | Light | Dark |
 | --- | --- | --- |
-| `.home-note` (12 px) | — | 4.97:1 |
-| `.statusbar` (11.5 px) | — | 7.46:1 |
+| `.home-title` (24 px) | 17.43:1 | 17.55:1 |
+| `.home-note` (12 px) | 2.69:1 | 4.97:1 |
+| `.statusbar` (11.5 px) | 5.11:1 | 7.46:1 |
 | `.theme-now` (11.5 px) | 5.11:1 | 5.51:1 |
-| `.input` placeholder (14 px) | 4.61:1 | 6.71:1 |
+| `.setting-desc` (12.5 px) | 5.11:1 | 5.51:1 |
+| `.join-input` placeholder (14 px) | 4.61:1 | 6.71:1 |
 | `.seg-btn` not selected (12.5 px) | 4.64:1 | 4.93:1 |
-| `.seg-btn` selected (12.5 px) | 18.04:1 | 7.63:1 |
-| `.role-card.is-primary .role-desc` (12.5 px) | — | 4.72:1 |
+| `.seg-btn` selected (12.5 px) | 18.04:1 | 7.49:1 |
+| `.role-card.is-primary .role-desc` (12.5 px) | 3.87:1 | 4.58:1 |
+| `.role-card:not(.is-primary) .role-desc` (12.5 px) | 5.11:1 | 5.51:1 |
 
-Every measured value is at or above the AA threshold of 4.5:1. The light theme's `.theme-now` was the one element that failed (2.79:1) — it is a line this change introduced — and was moved from `--faint` to `--muted`.
+**Not every measured value reaches 4.5:1.** Two are below it, and both are the light palette's known limitations listed above: `.home-note` at 2.69:1 (the `--faint` on `--bg` pair, 2.69:1 in the stylesheet as well) and the primary role card's description at 3.87:1 (`--accent-desc-ink` at 0.82 alpha over `--accent`, 4.00:1 in the stylesheet; the rendered pixels are the composited `rgb(213, 222, 255)`). Every other measured pair is at or above the AA threshold. The light theme's `.theme-now` used to be the failing one (2.79:1) — it is a line this change introduced — and was moved from `--faint` to `--muted`; it now measures 5.11:1.
 
-Measured with the CDP sequence `scripts/theme-check.json` on a fresh profile:
+The script also has a `--placeholder` mode that reads the `::placeholder` colour instead of the painted pixels, so a filled input is not measured as if it were a placeholder: an empty `.join-input` measures 4.61:1 in the light theme and 6.71:1 in the dark one; after typing into it, the pixel mode measures the typed text (`rgb(22, 22, 26)`, 18.04:1) and says so in its output, while `--placeholder` still reports 4.61:1.
+
+Measured with the CDP sequence `scripts/theme-check.json` on a fresh profile. The sequence resets `hecate.lang` / `hecate.theme` in `localStorage` and reloads first, so running it twice in a row gives the same result (it used to depend on the previous run's state):
 
 | Action | Result |
 | --- | --- |
-| Fresh start | `theme=light`, `stored=null`, body `rgb(251, 251, 250)` |
-| *Dark* | `theme=dark`, `stored=dark`, `colorScheme=dark`, body `rgb(14, 15, 19)`, body ink `rgb(233, 235, 240)`, top bar `rgb(23, 25, 32)`, card `rgb(23, 25, 32)`, active segment `rgb(49, 54, 68)` |
-| *Follow system* | `stored=system`, resolved `dark` while the system prefers dark |
+| Fresh start | `theme=light`, `stored=light`, body `rgb(251, 251, 250)`, body ink `rgb(22, 22, 26)` |
+| *Dark* | `theme=dark`, `stored=dark`, `colorScheme=dark`, body `rgb(14, 15, 19)`, body ink `rgb(243, 245, 249)`, top bar `rgb(23, 25, 32)`, card `rgb(23, 25, 32)`, active segment `rgb(69, 78, 99)` |
+| *Follow system* | `stored=system` — the **preference** is stored, not the resolved value — resolved `dark` while the system prefers dark |
+| System switched to dark | `theme=dark`, `prefersDark=true`, body `rgb(14, 15, 19)` |
 | System switched to light | `theme=light`, `prefersDark=false`, body `rgb(251, 251, 250)` — the `matchMedia` listener follows in real time |
 | *Light* | `stored=light`, body `rgb(251, 251, 250)`, card `rgb(255, 255, 255)` |
 | Reload | `stored=light` still applied — the choice survives a restart |

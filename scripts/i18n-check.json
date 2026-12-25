@@ -1,13 +1,17 @@
 [
+  { "eval": "localStorage.setItem('hecate.lang', 'en'); localStorage.setItem('hecate.theme', 'light'); location.reload()" },
+  { "wait": 2500 },
   { "dump": ".app" },
   { "eval": "JSON.stringify({docLang: document.documentElement.lang, stored: localStorage.getItem('hecate.lang'), topbarTitles: Array.from(document.querySelectorAll('.topbar button')).map(function (b) { return b.getAttribute('title'); })})" },
 
   { "clickSel": ".topbar .btn-icon" },
   { "wait": 400 },
   { "dump": ".settings" },
-  { "eval": "JSON.stringify(Array.from(document.querySelectorAll('.lang-seg-btn')).map(function (b) { return [b.innerText.trim(), b.className, b.getAttribute('aria-pressed')]; }))" },
+  { "expect": { "expr": "document.querySelectorAll('[data-lang-opt]').length === 2", "desc": "语言分段有 2 个选项" } },
+  { "expect": { "expr": "document.querySelectorAll('[data-theme-opt]').length === 3", "desc": "主题分段有 3 个选项" } },
+  { "eval": "JSON.stringify(Array.from(document.querySelectorAll('[data-lang-opt]')).map(function (b) { return [b.innerText.trim(), b.getAttribute('data-lang-opt'), b.className, b.getAttribute('aria-pressed')]; }))" },
 
-  { "clickText": "中文" },
+  { "clickSel": "[data-lang-opt='zh']" },
   { "wait": 400 },
   { "dump": ".app" },
   { "eval": "JSON.stringify({docLang: document.documentElement.lang, stored: localStorage.getItem('hecate.lang'), topbarTitles: Array.from(document.querySelectorAll('.topbar button')).map(function (b) { return b.getAttribute('title'); })})" },
@@ -19,7 +23,7 @@
 
   { "clickSel": ".topbar .btn-icon" },
   { "wait": 400 },
-  { "clickText": "English" },
+  { "clickSel": "[data-lang-opt='en']" },
   { "wait": 400 },
   { "eval": "JSON.stringify({docLang: document.documentElement.lang, stored: localStorage.getItem('hecate.lang')})" },
 
@@ -28,7 +32,7 @@
   { "wait": 600 },
   { "eval": "JSON.stringify(Array.from(document.querySelectorAll('.notice')).map(function (n) { return n.innerText.trim(); }))" },
 
-  { "clickText": "中文" },
+  { "clickSel": "[data-lang-opt='zh']" },
   { "wait": 400 },
   { "clickText": "保存" },
   { "wait": 600 },
@@ -56,7 +60,7 @@
 
   { "clickSel": ".topbar .btn-icon" },
   { "wait": 500 },
-  { "clickText": "English" },
+  { "clickSel": "[data-lang-opt='en']" },
   { "wait": 500 },
   { "clickSel": ".settings-actions .btn:last-child" },
   { "wait": 500 },

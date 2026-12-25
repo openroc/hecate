@@ -14,11 +14,17 @@
  *    覆盖设计系统的 CSS 变量（见 assets/styles.css）。
  *  - 跟随系统时监听 matchMedia 的 change 事件：系统切换主题后立即跟随。
  *  - 切换**立即生效**，不需要重启；也不卸载房间组件，不打断推流与播放。
+ *
+ * 解析逻辑只有一份：src/renderer/lib/theme-core.js（经典脚本，构建时原样内联进
+ * index.html 的 <head>，首帧之前就写好 data-theme）。本文件只调用它，
+ * 不再自己实现一遍 light/dark/system 的分支——两处实现迟早会走偏。
  */
 import { reactive } from 'vue'
 
-/** localStorage 里的键 */
-const STORAGE_KEY = 'hecate.theme'
+/** 主题核心（构建时由 index.html 内联进来） */
+function core() {
+    return typeof window !== 'undefined' && window.__hecateThemeCore ? window.__hecateThemeCore : null
+}
 
 /** 默认主题：浅色（保持现有外观不变） */
 export const DEFAULT_THEME = 'light'
@@ -30,37 +36,14 @@ export const THEMES = [
     { code: 'system', labelKey: 'theme.system' },
 ]
 
-const VALID = new Set(THEMES.map((x) => x.code))
-
 /** 响应式主题状态：pref = 用户选择，resolved = 实际生效 */
 const state = reactive({ pref: DEFAULT_THEME, resolved: DEFAULT_THEME })
 
-/** 系统是不是深色（prefers-color-scheme） */
-function systemPrefersDark() {
-    try {
-        return !!(window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches)
-    } catch (e) {
-        // 老环境不支持 matchMedia：按浅色处理
-        return false
-    }
-}
-
-/** 读出已保存的主题（没有保存记录 / 值非法 → 默认浅色） */
-function readStoredTheme() {
-    try {
-        const v = window.localStorage.getItem(STORAGE_KEY)
-        if (v && VALID.has(v)) return v
-    } catch (e) {
-        // 隐私模式 / 存储不可用：忽略，用默认主题
-    }
-    return DEFAULT_THEME
-}
-
-/** 偏好值 → 解析值 */
+/** 偏好值 → 解析值（解析规则在 theme-core.js 里） */
 export function resolveTheme(pref) {
-    if (pref === 'dark') return 'dark'
-    if (pref === 'system') return systemPrefersDark() ? 'dark' : 'light'
-    return 'light'
+    const c = core()
+    if (!c) return DEFAULT_THEME
+    return c.resolve(pref, c.prefersDark())
 }
 
 /**
@@ -68,19 +51,24 @@ export function resolveTheme(pref) {
  * （无边框窗口在首帧/缩放时露出的就是窗口底色，深色下露白底会很刺眼）。
  */
 function apply() {
-    const resolved = resolveTheme(state.pref)
+    const c = core()
+    const resolved = c ? c.resolve(state.pref, c.prefersDark()) : DEFAULT_THEME
     state.resolved = resolved
     try {
         const el = document.documentElement
-        el.setAttribute('data-theme', resolved)
-        // 让原生控件（滚动条、表单）也跟着换配色
-        el.style.colorScheme = resolved
+        if (c) c.applyTo(el, resolved)
+        else {
+            el.setAttribute('data-theme', resolved)
+            el.style.colorScheme = resolved
+        }
     } catch (e) {
         // 忽略
     }
     try {
         if (window.main && typeof window.main.setWindowBackground === 'function') {
-            window.main.setWindowBackground(resolved)
+            // 推的是**偏好值 + 解析值**：主进程要存偏好（'system' 也得原样存下来），
+            // 窗口底色则按解析值来。
+            window.main.setWindowBackground(state.pref, resolved)
         }
     } catch (e) {
         // 主进程不可用时忽略（不影响界面配色）
@@ -93,7 +81,8 @@ function apply() {
  * @returns {string} 实际生效的主题（'light' | 'dark'）
  */
 export function initTheme() {
-    state.pref = readStoredTheme()
+    const c = core()
+    state.pref = c ? c.readPref(window.localStorage) : DEFAULT_THEME
     apply()
     try {
         const mq = window.matchMedia('(prefers-color-scheme: dark)')
@@ -114,10 +103,11 @@ export function initTheme() {
  * @returns {string} 实际生效的主题
  */
 export function setTheme(pref) {
-    const next = VALID.has(pref) ? pref : DEFAULT_THEME
+    const c = core()
+    const next = c ? c.normalizePref(pref) : DEFAULT_THEME
     state.pref = next
     try {
-        window.localStorage.setItem(STORAGE_KEY, next)
+        window.localStorage.setItem(c ? c.STORAGE_KEY : 'hecate.theme', next)
     } catch (e) {
         // 存不了也不影响本次会话
     }

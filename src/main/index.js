@@ -441,36 +441,54 @@ ipcMain.handle('app:relaunch', () => {
     return { ok: true }
 })
 
-/** 主题文件（放在 userData 下）：记录用户上次选的主题，
- *  只用于给无边框窗口的底色定初值；真正的来源是渲染层的 localStorage。 */
+/** 主题文件（放在 userData 下）：记录用户上次选的**偏好值**，
+ *  只用于给无边框窗口的底色定初值；真正的来源是渲染层的 localStorage。
+ *
+ *  存的是偏好值（light / dark / system）而不是解析值：存解析值的话，
+ *  「跟随系统」这一档下次启动就被写死成当时解析出来的颜色了。 */
 const THEME_FILE = 'hecate.theme'
 
-/** 读上次选的主题（读不到返回 null） */
+/** 合法的偏好值 */
+const THEME_PREFS = new Set(['light', 'dark', 'system'])
+
+/** 两套主题的窗口底色（与 styles.css 的 --bg 保持一致） */
+const WINDOW_BG = { dark: '#0e0f13', light: '#fbfbfa' }
+
+/** 读上次选的偏好值（读不到 / 值非法返回 null） */
 function readThemeFile() {
   try {
     const v = fs.readFileSync(path.join(app.getPath('userData'), THEME_FILE), 'utf8').trim()
-    return v === 'light' || v === 'dark' ? v : null
+    return THEME_PREFS.has(v) ? v : null
   } catch (e) {
     return null
   }
 }
 
-/** 写上次选的主题（存不了也不影响窗口底色） */
-function writeThemeFile(theme) {
+/** 写上次选的偏好值（存不了也不影响窗口底色） */
+function writeThemeFile(pref) {
   try {
-    fs.writeFileSync(path.join(app.getPath('userData'), THEME_FILE), theme)
+    fs.writeFileSync(path.join(app.getPath('userData'), THEME_FILE), pref)
   } catch (e) {
     // 忽略
   }
 }
 
+/** 偏好值 → 窗口底色用的解析值（'system' 看系统主题） */
+function resolveThemeForWindow(pref) {
+  if (pref === 'dark') return 'dark'
+  if (pref === 'system') return nativeTheme.shouldUseDarkColors ? 'dark' : 'light'
+  return 'light'
+}
+
 ipcMain.handle('app:setBackground', (event, payload) => {
-  const theme = payload && payload.theme
-  if (theme !== 'light' && theme !== 'dark') return false
+  const pref = payload && payload.pref
+  const resolved = payload && payload.resolved
+  if (!THEME_PREFS.has(pref)) return false
+  const theme = resolved === 'dark' ? 'dark' : 'light'
   const win = BrowserWindow.fromWebContents(event.sender)
   if (!win || win.isDestroyed()) return false
-  win.setBackgroundColor(theme === 'dark' ? '#0e0f13' : '#fbfbfa')
-  writeThemeFile(theme)
+  win.setBackgroundColor(WINDOW_BG[theme])
+  writeThemeFile(pref)
   return true
 })
 
@@ -625,11 +643,10 @@ async function createWindow() {
     frame: false,
     // Windows 11 会给无边框窗口画圆角与阴影，这里关掉，做到真正贴边无框
     roundedCorners: false,
-    // 窗口底色：先用「上次选的主题」定初值（渲染层每次切换都会写这个文件），
-    // 读不到再按系统主题兜底；渲染层起来后还会用界面主题再覆盖一次。
-    backgroundColor: (readThemeFile() || (nativeTheme.shouldUseDarkColors ? 'dark' : 'light')) === 'dark'
-      ? '#0e0f13'
-      : '#fbfbfa',
+    // 窗口底色：先用「上次选的偏好」定初值（渲染层每次切换都会写这个文件），
+    // 读不到就按浅色兜底——渲染层的默认也是浅色，这样开窗的第一帧和界面是一致的，
+    // 不会出现「深色底窗口里先闪一帧浅色界面」；渲染层起来后还会再覆盖一次。
+    backgroundColor: WINDOW_BG[resolveThemeForWindow(readThemeFile())],
     icon: resolveWindowIcon(),
     show: false,
     webPreferences: {

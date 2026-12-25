@@ -7,26 +7,28 @@
     <link rel="icon" href="./favicon.ico">
     <title>hecate-app</title>
     <!--
+      主题核心（唯一一份解析实现）：由 vite.config.mjs 的 hecateThemeCore 插件
+      把 src/renderer/lib/theme-core.js **原样**内联到这里。
+      它必须在下一段预置脚本之前，否则预置脚本拿不到 window.__hecateThemeCore。
+    -->
+    <!--hecate:theme-core-->
+    <!--
       主题预置脚本：在首帧绘制之前把 data-theme 写到 <html> 上。
       否则深色用户会先看到一帧白底（渲染层的 JS 还没跑起来）。
-      逻辑与 src/renderer/lib/theme.js 一致：light | dark | system（跟随系统）。
+      解析逻辑不在这里重复实现——只用上面注入的 theme-core.js。
     -->
     <script>
       (function () {
         var el = document.documentElement
         try {
-          var pref = window.localStorage.getItem('hecate.theme')
-          if (pref !== 'light' && pref !== 'dark' && pref !== 'system') pref = 'light'
-          var dark =
-            pref === 'dark' ||
-            (pref === 'system' &&
-              window.matchMedia &&
-              window.matchMedia('(prefers-color-scheme: dark)').matches)
-          var resolved = dark ? 'dark' : 'light'
-          el.setAttribute('data-theme', resolved)
-          el.style.colorScheme = resolved
+          var core = window.__hecateThemeCore
+          if (!core) throw new Error('theme core missing')
+          var pref = core.readPref(window.localStorage)
+          var resolved = core.resolve(pref)
+          core.applyTo(el, resolved)
         } catch (e) {
           el.setAttribute('data-theme', 'light')
+          el.style.colorScheme = 'light'
         }
       })()
     </script>

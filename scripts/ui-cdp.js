@@ -3,7 +3,9 @@
 // UI 检查脚本：用 CDP 驱动 hecate-app 的窗口
 //
 // 做的事：
-//  - dump：读 .app 的渲染文本（可选择性地只看某个选择器）
+//  - dump：读 .app 的渲染文本（可选择性地只看某个选择器）。
+//    选择器没有匹配到元素就直接报错退出；确实允许缺失时写 "optional": true。
+//  - expect：断言一个表达式成立，不成立就报错退出（用来防「选择器写错却静默通过」）。
 //  - click：按可见文本点击一个按钮
 //  - clickSel：按 CSS 选择器点击
 //  - fill：往 input 里填值
@@ -102,14 +104,35 @@ async function main() {
         return r.result ? r.result.value : undefined
     }
 
-    const dump = async (selector) => {
-        const expr = selector
-            ? `(() => { const el = document.querySelector(${JSON.stringify(selector)}); return el ? el.innerText.trim() : '(no element ' + ${JSON.stringify(selector)} + ')'; })()`
-            : `(() => { const el = document.querySelector('.app'); return el ? el.innerText.trim() : '(no .app)'; })()`
+    // dump：读某个选择器的渲染文本。
+    // 选择器没有匹配到元素时**直接报错**——以前这里只打印 "(no element X)" 就继续往下跑，
+    // 于是「选择器写错」和「元素真的不存在」在日志里长得一模一样，回归脚本就静默失效了。
+    // 确实允许缺失的地方，用步骤里的 "optional": true 显式声明。
+    const dump = async (selector, optional) => {
+        const sel = selector || '.app'
+        const expr = `(() => { const el = document.querySelector(${JSON.stringify(sel)}); return el ? el.innerText.trim() : null; })()`
         const text = await evaluate(expr)
-        console.log(`--- 渲染文本${selector ? ' [' + selector + ']' : ''} ---`)
+        console.log(`--- 渲染文本 [${sel}] ---`)
+        if (text === null || text === undefined) {
+            if (optional) {
+                console.log(`(选择器无匹配: ${sel})`)
+                return ''
+            }
+            throw new Error('选择器无匹配: ' + sel)
+        }
         console.log(text)
         return text
+    }
+
+    // expect：断言页面上某个表达式成立，不成立就报错退出
+    const expect = async (spec) => {
+        const expr = typeof spec === 'string' ? spec : spec.expr
+        const desc = (typeof spec === 'string' ? '' : spec.desc) || expr
+        const v = await evaluate(expr)
+        const ok = !!v
+        console.log(`[expect] ${ok ? 'OK  ' : 'FAIL'} ${desc}${ok ? '' : ' -> ' + JSON.stringify(v)}`)
+        if (!ok) throw new Error('断言不成立: ' + desc)
+        return v
     }
 
     const clickText = async (text) => {
@@ -188,7 +211,8 @@ async function main() {
     await send('Runtime.enable')
 
     for (const step of steps) {
-        if (step.dump !== undefined) await dump(step.dump)
+        if (step.dump !== undefined) await dump(step.dump, step.optional)
+        else if (step.expect !== undefined) await expect(step.expect)
         else if (step.clickText) await clickText(step.clickText)
         else if (step.clickSel) await clickSel(step.clickSel)
         else if (step.box) await box(step.box)

@@ -225,6 +225,7 @@
               <button
                 v-for="item in langs"
                 :key="item.code"
+                :data-lang-opt="item.code"
                 type="button"
                 class="seg-btn"
                 :class="{ 'is-on': lang === item.code }"
@@ -247,6 +248,7 @@
               <button
                 v-for="item in themes"
                 :key="item.code"
+                :data-theme-opt="item.code"
                 type="button"
                 class="seg-btn"
                 :class="{ 'is-on': theme === item.code }"
