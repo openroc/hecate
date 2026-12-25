@@ -5,9 +5,11 @@ hecate 直播原型。2022 年原型是 vue-cli 5 + Electron 13，2026-12 迁移
 hyperswarm peer 连接上，不经过任何 http/flv 服务。载荷格式沿用实测可行的
 **MediaRecorder → WebM 分帧 → MediaSource(MSE)** 方案。
 
+![hecate-app window](screenshots/Screenshot-hecate-main-cn.jpg)
+
 > English version: [README.md](README.md)
 
-![hecate-app window](screenshots/Screenshot-hecate-app.jpg)
+![hecate-app window](screenshots/Screenshot-hecate-main-en.jpg)
 
 ## 功能
 

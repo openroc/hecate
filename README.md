@@ -2,9 +2,11 @@
 
 A prototype of the hecate live-streaming app. The 2022 prototype ran on vue-cli 5 + Electron 13; in 2026-12 it was migrated to **Vite 8 + Electron 45 + Vue 3.5**. The transport layer moved from "relay through a web service" to **P2P (hyperswarm + hyperdht)**: media fragments are written by the main process straight onto the hyperswarm peer connections of the same topic, without any http/flv server in between. The payload format keeps the approach proven in practice — **MediaRecorder → WebM framing → MediaSource (MSE)**.
 
+![hecate-app window](screenshots/Screenshot-hecate-main-en.jpg)
+
 > 中文版本：[README.zh-CN.md](README.zh-CN.md)
 
-![hecate-app window](screenshots/Screenshot-hecate-app.jpg)
+![hecate-app window](screenshots/Screenshot-hecate-main-cn.jpg)
 
 ## Features
 
