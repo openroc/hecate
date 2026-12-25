@@ -29,7 +29,7 @@
           type="button"
           class="stage-btn"
           :class="{ 'is-off': muted }"
-          :title="muted ? '取消静音' : '静音'"
+          :title="muted ? t('bv.unmute') : t('bv.mute')"
           @click="toggleMute"
         >
           <AppIcon :name="muted ? 'volume-off' : 'volume'" size="sm" />
@@ -37,7 +37,7 @@
         <button
           type="button"
           class="stage-btn"
-          :title="maximized ? '还原' : '最大化'"
+          :title="maximized ? t('bv.restore') : t('bv.maximize')"
           @click="$emit('toggle-max')"
         >
           <AppIcon :name="maximized ? 'minimize' : 'maximize'" size="sm" />
@@ -55,6 +55,8 @@ import {
     pickBroadcastMimeType,
     buildWsUri,
 } from "../lib/media.js"
+
+import { t } from "../lib/i18n.js"
 
 import AppIcon from './AppIcon.vue'
 
@@ -100,6 +102,8 @@ export default {
     },
     //
     methods: {
+        /** 翻译（模板里直接用） */
+        t,
         // =============================================================
         // common
         // =============================================================
@@ -226,7 +230,7 @@ export default {
         async openBroadcast() {
             console.log('openBroadcast ...')
             if (this.roomId == "") {
-                this.$emit('error', '房间码为空，请先创建直播间')
+                this.$emit('error', 'err.roomEmptyCreate')
                 return
             }
             if (this.mode !== "server") {
@@ -244,7 +248,7 @@ export default {
 
             if (!stream) {
                 self.status = "idle"
-                self.$emit('error', '无法获取摄像头/麦克风设备')
+                self.$emit('error', 'err.noDevices')
                 return
             }
 
@@ -387,7 +391,7 @@ export default {
             console.log('joinBroadcast ...')
 
             if (this.roomId == "") {
-                this.$emit('error', '房间码为空，请先输入')
+                this.$emit('error', 'err.roomEmptyJoin')
                 this.isJoinRoom = false
                 return
             }
@@ -681,13 +685,13 @@ export default {
         emptyText() {
             if (this.mode === 'server') {
                 if (this.status === 'broadcasting') return ''
-                if (this.status === 'opening') return '正在启动摄像头…'
-                return '摄像头未开启'
+                if (this.status === 'opening') return t('bv.startingCamera')
+                return t('bv.cameraOff')
             }
             if (this.status === 'receiving' || this.status === 'playing') return ''
-            if (this.status === 'joining') return '正在加入房间…'
-            if (this.status === 'buffering') return '已连接，等待直播数据…'
-            return '等待直播开始…'
+            if (this.status === 'joining') return t('bv.joining')
+            if (this.status === 'buffering') return t('bv.connectedWaiting')
+            return t('bv.waitingStart')
         },
         showEmpty() {
             if (this.mode === 'server') return this.status !== 'broadcasting'

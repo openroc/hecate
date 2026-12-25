@@ -422,7 +422,8 @@ ipcMain.handle('settings:get', () => {
 ipcMain.handle('settings:save', (event, payload) => {
     const patch = (payload && payload.settings) || {}
     const errors = settingsStore.validateSettings(patch)
-    if (errors.length) return { ok: false, error: errors.join('；') }
+    // 校验错误是结构化的（错误码 + 参数），由渲染层按当前语言翻译
+    if (errors.length) return { ok: false, errors }
     const res = settingsStore.writeSettings(app, patch)
     if (!res.ok) {
         logger.error(`settings:save failed: ${res.error}`)

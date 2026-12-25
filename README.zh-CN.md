@@ -50,9 +50,9 @@ npm run lint      # eslint（flat config）
 | 视图 | 内容 |
 | --- | --- |
 | **首页** | 两张角色卡：*创建直播间* / *加入直播间*，外加一句「同一时间只能处于一种身份」 |
-| **创建直播间** | 房间码、复制邀请链接、已连接 peer 数、本地摄像头预览、*开始/停止直播* 与 *结束并返回* |
-| **加入直播间** | 房间码输入框，随后是远端画面 + 静音 / 离开，以及实时状态行 |
-| **设置浮层** | 引导节点、本机 DHT 端口、firewalled 开关、当前生效值及其来源，*保存* / *重启应用生效* |
+| **创建直播间** | 房间码、复制邀请链接、已连接 peer 数、本地摄像头预览、*开始直播* / *停止直播* 与 *结束并返回* |
+| **加入直播间** | 房间码输入框，随后是远端画面 + *静音* / *离开直播间*，以及实时状态行 |
+| **设置浮层** | 引导节点、本机 DHT 端口、firewalled 开关、界面语言切换、当前生效值及其来源，*保存* / *重启应用生效* |
 
 设置是**页面内的浮层**（`position: absolute`，`z-index: 30`），不是第四个视图：
 做成第四个视图会卸载房间组件，从而断掉 P2P 链路和正在进行的推流。
@@ -114,6 +114,7 @@ npm run lint      # eslint（flat config）
 | 引导节点地址 | `HECATE_DHT_BOOTSTRAP` | 留空 = hyperdht 内置公网节点 |
 | 本机 DHT 端口 | `HECATE_DHT_PORT` | 留空 = 自动 |
 | 声明本机被防火墙挡住 | `HECATE_DHT_FIREWALLED` | 关闭 |
+| 界面语言 | —（渲染层 `localStorage`，见下） | 英文 |
 
 **优先级**（从高到低），解析只发生在一处（`src/main/settings.js` 的 `resolveSettings()`），
 因此设置页显示的「当前生效值」和进程实际运行的值不可能不一致：
@@ -131,6 +132,22 @@ npm run lint      # eslint（flat config）
 **设置保存后重启生效**，不做运行期热切换：DHT 是进程内懒创建的共享单例，
 换引导节点等于换一整个 DHT 实例，在直播过程中重建会打断正在进行的房间。
 所以设置页只负责持久化，并提供 *重启应用生效* 按钮。
+
+### 界面语言
+
+界面**默认英文**，可在设置浮层里（*界面语言*）在 **English** 与 **中文** 之间切换。切换**立即生效**、不需要重启——这是上面那条规则唯一的例外。
+
+| 项目 | 行为 |
+| --- | --- |
+| 默认值 | `en`（英文）。没有保存记录、或保存的值不可读时，一律回落英文 |
+| 存放位置 | 渲染层的 `localStorage` 键 `hecate.lang`——**刻意不进入** `external > settings > config > default` 那条优先级链：语言是渲染层的事，写进 `process.env` 没有意义 |
+| 覆盖范围 | 渲染层所有面向用户的文案：视图、按钮、占位符、状态行、空状态、悬浮提示与校验错误 |
+| `<html lang>` | 随之同步（`en` / `zh-CN`），让辅助技术与 CSS `:lang()` 规则跟随当前语言 |
+| 房间中切换 | 只是重新渲染。房间组件**不会**被卸载，P2P 连接与正在进行的推流都不受影响 |
+
+翻译表在 `src/renderer/lib/i18n.js`——手写的 `en` / `zh` 字典加一个响应式 `lang` 状态，因此模板里的 `{{ t('key') }}` 在语言变化时会立即重渲染。没有引入第三方 i18n 依赖，以保持 Electron 打包体积小、构建无需额外配置。
+
+主进程抛出的校验错误过去是中文句子，现在改为结构化的 `{ code, value }`（`err.bootstrapHostMissing`、`err.bootstrapPortInvalid`、`err.dhtPortInvalid`），由渲染层按当前语言翻译：同一条错误在英文下是 `Bootstrap node "abc:99999" has an invalid port`，在中文下是 `引导节点「abc:99999」的端口无效`。来自系统的错误（例如写盘失败）仍原样显示。
 
 ### 状态语义
 
@@ -183,6 +200,7 @@ src/renderer/components/BroadcastVideo.vue  视频舞台（主播预览 / 观众
 src/renderer/assets/styles.css              设计系统（「A 极简白」）
 src/renderer/assets/hecate-icon.svg        应用图标（唯一设计源，渲染层与打包 exe 共用）
 src/renderer/lib/roomcode.js                6 位房间码（Crockford base32）与归一化
+src/renderer/lib/i18n.js                 界面词典（en / zh）与响应式语言状态
 public/                    静态资源（favicon）
 build/                     生成的应用图标（icon.png 512x512 / icon.ico 多尺寸），入库
 scripts/                   dev-electron.js / install-electron.js
@@ -196,6 +214,7 @@ scripts/p2p-mesh-test.js    同机 N peer 组网测试（拓扑/覆盖率/连续
 scripts/p2p-mesh-recovery-test.js  同机 N peer 掉线/重新组网测试（随机掉线、重新入网、追平、树重建，57 组硬断言）
 scripts/settings-priority.js    设置优先级自测（20 条断言：默认 / 留空覆盖配置 / 设置页优先 / 外部变量优先）
 scripts/ui-cdp.js               用 CDP 驱动窗口做 UI 检查（渲染文本 / 点击 / 填值 / 几何 / 截图）
+scripts/i18n-check.json         语言切换的 CDP 回归序列（37 步）
 ```
 
 ## 直播链路（P2P）

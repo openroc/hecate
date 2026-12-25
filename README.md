@@ -45,9 +45,9 @@ The window is a **three-state machine** (`home` → `publish` | `watch`) plus a 
 | View | What it shows |
 | --- | --- |
 | **home** | Two role cards: *Create a room* / *Join a room*, plus a one-line note that only one role can be active at a time |
-| **publish** | The room code, a copy-invite-link button, the connected-peer count, the local camera preview, *Start/Stop stream* and *End & return* |
-| **watch** | The room-code input, then the remote stream with mute / leave, plus the live status line |
-| **settings overlay** | Bootstrap nodes, local DHT port, the "behind a firewall" switch, the currently effective values with their source, and *Save* / *Restart to apply* |
+| **publish** | The room code, a copy-invite-link button, the connected-peer count, the local camera preview, *Start/Stop streaming* and *End and return* |
+| **watch** | The room-code input, then the remote stream with *Mute* / *Leave room*, plus the live status line |
+| **settings overlay** | Bootstrap nodes, local DHT port, the "behind a firewall" switch, the interface-language switch, the currently effective values with their source, and *Save* / *Restart to apply* |
 
 The settings overlay is a **floating layer inside the page body** (`position: absolute`, `z-index: 30`) rather than a fourth view — a fourth view would unmount the room component and tear down the P2P link and the running broadcast. Verified: with the overlay open, playback keeps advancing (`t=112.56 → 119.29` over 6 s).
 
@@ -76,6 +76,7 @@ Settings live in `<userData>/hecate.settings.json` (the userData dir is used bec
 | Bootstrap nodes | `HECATE_DHT_BOOTSTRAP` | empty = hyperdht's built-in public nodes |
 | Local DHT port | `HECATE_DHT_PORT` | empty = auto |
 | "Behind a firewall" | `HECATE_DHT_FIREWALLED` | off |
+| Interface language | — (renderer `localStorage`, see below) | English |
 
 **Resolution order** (highest wins), resolved in exactly one place (`resolveSettings()` in `src/main/settings.js`), so the values the settings page displays and the values the process actually runs on can never disagree:
 
@@ -90,15 +91,31 @@ Each item shows its own source in the UI (*from launch parameter* / *from the se
 
 **Settings apply after a restart**, not live. The DHT is a lazily created, process-wide singleton; swapping the bootstrap nodes means replacing the whole DHT instance, and doing that during a broadcast would interrupt the room. The settings page therefore persists the values and offers a *Restart to apply* button.
 
+### Interface language
+
+The interface ships in **English by default** and can be switched between **English** and **中文** from the settings overlay (*Interface language*). The choice is applied **immediately**, with no restart needed — which makes it the one exception to the rule above.
+
+| Aspect | Behaviour |
+| --- | --- |
+| Default | `en` (English). No stored preference, or an unreadable stored value, falls back to English |
+| Storage | The renderer `localStorage` key `hecate.lang` — deliberately **not** part of the `external > settings > config > default` chain, because the language is a renderer concern and writing it into `process.env` would be meaningless |
+| Coverage | Every user-facing string in the renderer: views, buttons, placeholders, status lines, empty states, tooltips and validation errors |
+| `<html lang>` | Kept in sync (`en` / `zh-CN`) so assistive technology and CSS `:lang()` rules follow the active language |
+| Switching while in a room | A plain re-render. The room component is **not** unmounted, so the P2P link and a running broadcast are unaffected |
+
+The dictionary lives in `src/renderer/lib/i18n.js` — a hand-written `en` / `zh` dictionary plus a reactive `lang` state, so `{{ t('key') }}` inside a template re-renders as soon as the language changes. No third-party i18n dependency was added, to keep the Electron package small and the build configuration-free.
+
+Validation errors raised by the main process used to be Chinese sentences. They are now structured `{ code, value }` records (`err.bootstrapHostMissing`, `err.bootstrapPortInvalid`, `err.dhtPortInvalid`), translated by the renderer in the active language; the same failure therefore reads `Bootstrap node "abc:99999" has an invalid port` in English and `引导节点「abc:99999」的端口无效` in Chinese. Errors coming from the system (a failed write, for instance) are still shown verbatim.
+
 ### Status semantics
 
 The viewer status line distinguishes three states that are easy to conflate:
 
 | State | Meaning |
 | --- | --- |
-| *Joined, waiting for stream data…* | The `MediaSource` channel is open — **this does not mean media arrived** |
-| *Media received, waiting for playback…* | At least one non-empty media fragment has been appended |
-| *Playing live* | The browser actually decoded and is playing (`<video>` fired `playing`) |
+| *Connected, waiting for stream data…* | The `MediaSource` channel is open — **this does not mean media arrived** |
+| *Media received, waiting to play…* | At least one non-empty media fragment has been appended |
+| *Playing the live stream* | The browser actually decoded and is playing (`<video>` fired `playing`) |
 
 Previously the status flipped to "receiving" as soon as the `MediaSource` opened, which reported a successful stream even when nothing had been received. The state machine now goes `joining → buffering → receiving → playing`, and the green indicator dot only lights up in the last two.
 
@@ -137,6 +154,7 @@ src/renderer/components/BroadcastVideo.vue  the video stage (publisher preview /
 src/renderer/assets/styles.css            the design system ("A minimal white")
 src/renderer/assets/hecate-icon.svg      the application icon (one design source, shared by the renderer and the packaged exe)
 src/renderer/lib/roomcode.js              6-character room codes (Crockford base32) + normalization
+src/renderer/lib/i18n.js                 interface dictionary (en / zh) + the reactive language state
 public/                    static assets (favicon)
 build/                     generated application icon (icon.png 512x512 / icon.ico multi-size), committed
 scripts/                   dev-electron.js / install-electron.js
@@ -150,6 +168,7 @@ scripts/p2p-mesh-test.js    same-machine N-peer mesh test (topology / coverage /
 scripts/p2p-mesh-recovery-test.js  same-machine N-peer dropout / re-mesh test (random outages, re-join, catch-up, tree rebuild, 27 hard assertions)
 scripts/settings-priority.js    settings-priority self-test (20 assertions: default / empty-overrides-config / settings-first / external-first)
 scripts/ui-cdp.js               drive the window over CDP for UI checks (rendered text / click / fill / geometry / screenshot)
+scripts/i18n-check.json         CDP regression sequence for the language switch (37 steps)
 ```
 
 ## Live pipeline (P2P)

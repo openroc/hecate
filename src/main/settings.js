@@ -195,8 +195,13 @@ function toBool(raw, fallback) {
 }
 
 /**
- * 校验设置值，返回给 UI 展示的错误信息数组（空数组表示没问题）。
- * @returns {string[]}
+ * 校验设置值，返回给 UI 的错误列表（空数组表示没问题）。
+ *
+ * 注意：这里返回的是**结构化错误**（错误码 + 参数），不是写死的中文句子——
+ * 界面支持中英双语，文案由渲染层按当前语言翻译（错误码与
+ * src/renderer/lib/i18n.js 里的 err.* 一一对应）。
+ *
+ * @returns {Array<{code:string, value?:string}>}
  */
 function validateSettings(settings) {
     const errors = []
@@ -209,9 +214,9 @@ function validateSettings(settings) {
             const host = idx > 0 ? s.slice(0, idx) : s
             const port = idx > 0 ? Number.parseInt(s.slice(idx + 1), 10) : 49737
             if (!host) {
-                errors.push(`引导节点「${s}」缺少主机地址`)
+                errors.push({ code: 'err.bootstrapHostMissing', value: s })
             } else if (!Number.isFinite(port) || port <= 0 || port > 65535) {
-                errors.push(`引导节点「${s}」的端口无效`)
+                errors.push({ code: 'err.bootstrapPortInvalid', value: s })
             }
         }
     }
@@ -219,7 +224,7 @@ function validateSettings(settings) {
     if (port) {
         const n = Number.parseInt(port, 10)
         if (!Number.isFinite(n) || n < 0 || n > 65535) {
-            errors.push('本机 DHT 端口无效（应为 0~65535，0 表示自动）')
+            errors.push({ code: 'err.dhtPortInvalid' })
         }
     }
     return errors

@@ -21,7 +21,7 @@
         type="button"
         class="btn btn-icon btn-ghost"
         :class="{ 'is-active': settingsOpen }"
-        title="设置"
+        :title="t('top.settingsTitle')"
         @click="toggleSettings"
       >
         <AppIcon name="sliders" />
@@ -29,18 +29,18 @@
 
       <!-- 窗口控制（自绘，窗口本身无边框） -->
       <div class="win-ctrl">
-        <button type="button" class="win-btn" title="最小化" @click="onWinMinimize">
+        <button type="button" class="win-btn" :title="t('win.minimize')" @click="onWinMinimize">
           <AppIcon name="win-min" size="sm" />
         </button>
         <button
           type="button"
           class="win-btn"
-          :title="winMaximized ? '还原' : '最大化'"
+          :title="winMaximized ? t('win.restore') : t('win.maximize')"
           @click="onWinToggleMaximize"
         >
           <AppIcon :name="winMaximized ? 'win-restore' : 'win-max'" size="sm" />
         </button>
-        <button type="button" class="win-btn is-close" title="关闭" @click="onWinClose">
+        <button type="button" class="win-btn is-close" :title="t('win.close')" @click="onWinClose">
           <AppIcon name="close" size="sm" />
         </button>
       </div>
@@ -51,26 +51,26 @@
       <!-- ============================ 首页 ============================ -->
       <section v-if="view === 'home'" class="home">
         <div class="home-inner">
-          <h1 class="home-title">选择你的角色</h1>
-          <p class="home-sub">同一个时间只能处于一种身份：创建直播间后不能再加入别的直播间，反之亦然。</p>
+          <h1 class="home-title">{{ t('home.title') }}</h1>
+          <p class="home-sub">{{ t('home.sub') }}</p>
 
           <div class="role-grid">
             <button type="button" class="role-card is-primary" @click="enterPublish">
               <span class="role-ico"><AppIcon name="camera" size="lg" /></span>
-              <span class="role-name">创建直播间</span>
-              <span class="role-desc">生成房间码并采集摄像头推流</span>
+              <span class="role-name">{{ t('home.rolePublish') }}</span>
+              <span class="role-desc">{{ t('home.rolePublishDesc') }}</span>
             </button>
 
             <button type="button" class="role-card" @click="enterWatch">
               <span class="role-ico"><AppIcon name="eye" size="lg" /></span>
-              <span class="role-name">加入直播间</span>
-              <span class="role-desc">输入房间码观看别人的直播</span>
+              <span class="role-name">{{ t('home.roleWatch') }}</span>
+              <span class="role-desc">{{ t('home.roleWatchDesc') }}</span>
             </button>
           </div>
 
           <p class="home-note">
             <AppIcon name="info" size="sm" />
-            <span>引导节点与端口可在右上角设置中调整</span>
+            <span>{{ t('home.note') }}</span>
           </p>
         </div>
       </section>
@@ -78,22 +78,22 @@
       <!-- ========================== 创建直播间 ========================== -->
       <section v-else-if="view === 'publish'" class="room" :class="{ 'is-max': maximized }">
         <div class="room-head">
-          <button type="button" class="btn btn-icon btn-ghost" title="返回首页" @click="leaveToHome">
+          <button type="button" class="btn btn-icon btn-ghost" :title="t('room.back')" @click="leaveToHome">
             <AppIcon name="back" />
           </button>
 
           <span class="room-code">
-            <span class="room-code-label">房间码</span>
+            <span class="room-code-label">{{ t('room.code') }}</span>
             <span>{{ roomCode }}</span>
           </span>
 
-          <button type="button" class="btn btn-icon" title="复制邀请链接" @click="copyInvite">
+          <button type="button" class="btn btn-icon" :title="t('room.copy')" @click="copyInvite">
             <AppIcon name="copy" size="sm" />
           </button>
 
           <span class="meta">
             <span class="meta-dot" :class="{ 'is-ok': peerCount > 0 }"></span>
-            <span>{{ peerCount > 0 ? `${peerCount} 个连接` : '等待观众接入' }}</span>
+            <span>{{ peerCount > 0 ? t('room.peers', { n: peerCount }) : t('room.waitingPeers') }}</span>
           </span>
         </div>
 
@@ -119,12 +119,12 @@
             :disabled="broadcasting"
           >
             <AppIcon :name="broadcasting ? 'stop' : 'camera'" size="sm" />
-            <span>{{ broadcasting ? '停止直播' : '开始直播' }}</span>
+            <span>{{ broadcasting ? t('room.stop') : t('room.start') }}</span>
           </button>
 
           <button type="button" class="btn" @click="leaveToHome">
             <AppIcon name="power" size="sm" />
-            <span>结束并返回</span>
+            <span>{{ t('room.end') }}</span>
           </button>
         </div>
       </section>
@@ -132,13 +132,13 @@
       <!-- ========================== 加入直播间 ========================== -->
       <section v-else-if="view === 'watch'" class="room" :class="{ 'is-max': maximized }">
         <div class="room-head">
-          <button type="button" class="btn btn-icon btn-ghost" title="返回首页" @click="leaveToHome">
+          <button type="button" class="btn btn-icon btn-ghost" :title="t('room.back')" @click="leaveToHome">
             <AppIcon name="back" />
           </button>
 
           <template v-if="!watching">
             <div class="join-row">
-              <label class="join-label" for="hecate-join-room">房间码</label>
+              <label class="join-label" for="hecate-join-room">{{ t('room.code') }}</label>
               <input
                 id="hecate-join-room"
                 v-model="joinInput"
@@ -151,14 +151,14 @@
               />
               <button type="button" class="btn btn-primary join-btn" @click="doJoin">
                 <AppIcon name="eye" size="sm" />
-                <span>加入</span>
+                <span>{{ t('room.join') }}</span>
               </button>
             </div>
           </template>
 
           <template v-else>
             <span class="room-code">
-              <span class="room-code-label">房间码</span>
+              <span class="room-code-label">{{ t('room.code') }}</span>
               <span>{{ joinRoomId }}</span>
             </span>
 
@@ -192,9 +192,9 @@
             @click="leaveToHome"
           >
             <AppIcon name="power" size="sm" />
-            <span>离开直播间</span>
+            <span>{{ t('room.leave') }}</span>
           </button>
-          <span v-else class="meta">房间码形如 6 位字母数字，也可直接粘贴 hecate:// 链接</span>
+          <span v-else class="meta">{{ t('room.codeHint') }}</span>
         </div>
       </section>
 
@@ -206,29 +206,51 @@
       -->
       <section v-if="settingsOpen" class="settings">
         <div class="settings-inner">
-          <h2 class="settings-title">设置</h2>
-          <p class="settings-sub">设置保存在用户数据目录，保存后重启应用生效。</p>
+          <h2 class="settings-title">{{ t('settings.title') }}</h2>
+          <p class="settings-sub">{{ t('settings.sub') }}</p>
 
           <div v-if="saveNotice" class="notice" :class="saveNotice.kind">
             <AppIcon :name="saveNotice.kind === 'is-ok' ? 'check' : 'alert'" size="sm" />
             <span>{{ saveNotice.text }}</span>
           </div>
 
+          <!-- 界面语言（立即生效，不需要重启） -->
+          <div class="setting-card">
+            <div class="setting-card-head">
+              <AppIcon name="globe" size="sm" />
+              <span class="setting-name">{{ t('setting.lang.name') }}</span>
+            </div>
+            <p class="setting-desc">{{ t('setting.lang.desc') }}</p>
+            <div class="lang-seg" role="group">
+              <button
+                v-for="item in langs"
+                :key="item.code"
+                type="button"
+                class="lang-seg-btn"
+                :class="{ 'is-on': lang === item.code }"
+                :aria-pressed="lang === item.code ? 'true' : 'false'"
+                @click="setLanguage(item.code)"
+              >
+                {{ item.label }}
+              </button>
+            </div>
+          </div>
+
           <!-- 引导节点 -->
           <div class="setting-card">
             <div class="setting-card-head">
               <AppIcon name="globe" size="sm" />
-              <span class="setting-name">引导节点地址</span>
+              <span class="setting-name">{{ t('setting.bootstrap.name') }}</span>
             </div>
             <p class="setting-desc">
-              留空则使用默认公网引导节点（{{ publicBootstrapHint }}）。
-              自建节点填 <code>IP:端口</code>，多个用逗号分隔。
+              {{ t('setting.bootstrap.desc', { hint: publicBootstrapHint }) }}
             </p>
             <input
+              id="hecate-bootstrap"
               v-model="form.bootstrap"
               class="input"
               type="text"
-              placeholder="留空 = 默认公网节点"
+              :placeholder="t('setting.bootstrap.ph')"
               autocomplete="off"
               spellcheck="false"
             />
@@ -238,17 +260,18 @@
           <div class="setting-card">
             <div class="setting-card-head">
               <AppIcon name="server" size="sm" />
-              <span class="setting-name">本机 DHT 端口</span>
+              <span class="setting-name">{{ t('setting.dhtPort.name') }}</span>
             </div>
             <p class="setting-desc">
-              留空表示自动分配。同一局域网内的多台机器必须各用不同端口。
+              {{ t('setting.dhtPort.desc') }}
             </p>
             <input
+              id="hecate-dht-port"
               v-model="form.dhtPort"
               class="input"
               type="text"
               inputmode="numeric"
-              placeholder="留空 = 自动"
+              :placeholder="t('setting.dhtPort.ph')"
             />
           </div>
 
@@ -256,10 +279,10 @@
           <div class="setting-card">
             <div class="setting-card-head">
               <AppIcon name="alert" size="sm" />
-              <span class="setting-name">声明本机被防火墙挡住</span>
+              <span class="setting-name">{{ t('setting.firewalled.name') }}</span>
             </div>
             <p class="setting-desc">
-              局域网直连时保持关闭。真正跨公网 NAT 时打开，让 hyperdht 走打洞 / 中继。
+              {{ t('setting.firewalled.desc') }}
             </p>
             <div class="switch-row">
               <button
@@ -270,7 +293,7 @@
                 :aria-checked="form.firewalled ? 'true' : 'false'"
                 @click="form.firewalled = !form.firewalled"
               ></button>
-              <span class="meta">{{ form.firewalled ? '已开启' : '已关闭' }}</span>
+              <span class="meta">{{ form.firewalled ? t('setting.firewalled.on') : t('setting.firewalled.off') }}</span>
             </div>
           </div>
 
@@ -278,40 +301,40 @@
           <div class="setting-card">
             <div class="setting-card-head">
               <AppIcon name="check" size="sm" />
-              <span class="setting-name">当前生效值</span>
+              <span class="setting-name">{{ t('setting.effective.name') }}</span>
             </div>
             <div class="effective">
               <div>
-                引导节点：<code>{{ effective.bootstrap || '默认公网节点' }}</code>
+                {{ t('effective.bootstrap') }} <code>{{ effective.bootstrap || t('effective.defaultPublic') }}</code>
                 <span class="source-tag">{{ sourceLabel('bootstrap') }}</span>
               </div>
               <div>
-                DHT 端口：<code>{{ effective.dhtPort || '自动' }}</code>
+                {{ t('effective.dhtPort') }} <code>{{ effective.dhtPort || t('effective.auto') }}</code>
                 <span class="source-tag">{{ sourceLabel('dhtPort') }}</span>
               </div>
               <div>
-                防火墙声明：<code>{{ effective.firewalled ? '已开启' : '已关闭' }}</code>
+                {{ t('effective.firewalled') }} <code>{{ effective.firewalled ? t('setting.firewalled.on') : t('setting.firewalled.off') }}</code>
                 <span class="source-tag">{{ sourceLabel('firewalled') }}</span>
               </div>
               <div v-if="overridden.length">
-                被启动参数覆盖：<code>{{ overridden.join('、') }}</code>
+                {{ t('effective.overridden') }} <code>{{ overridden.join('、') }}</code>
               </div>
-              <div>配置文件：<code>{{ settingsFile || '(读取失败)' }}</code></div>
+              <div>{{ t('effective.file') }} <code>{{ settingsFile || t('effective.readFailed') }}</code></div>
             </div>
           </div>
 
           <div class="settings-actions">
             <button type="button" class="btn btn-primary" @click="saveSettings">
               <AppIcon name="check" size="sm" />
-              <span>保存</span>
+              <span>{{ t('settings.save') }}</span>
             </button>
             <button type="button" class="btn" @click="relaunchApp">
               <AppIcon name="refresh" size="sm" />
-              <span>重启应用生效</span>
+              <span>{{ t('settings.relaunch') }}</span>
             </button>
             <button type="button" class="btn" @click="toggleSettings">
               <AppIcon name="back" size="sm" />
-              <span>返回</span>
+              <span>{{ t('settings.back') }}</span>
             </button>
           </div>
         </div>
@@ -355,6 +378,7 @@ import AppIcon from './components/AppIcon.vue'
 import BroadcastVideo from './components/BroadcastVideo.vue'
 import brandIcon from './assets/hecate-icon.svg'
 import { randomRoomCode, normalizeRoomInput, roomLink } from './lib/roomcode.js'
+import { t, setLang, currentLang, translateErrors, LANGS } from './lib/i18n.js'
 
 /** 视图状态机：同一时间只能有一种身份 */
 const VIEW_HOME = 'home'
@@ -368,6 +392,12 @@ export default {
     BroadcastVideo,
   },
   methods: {
+    /** 翻译（模板里直接用） */
+    t,
+    /** 切换界面语言：立即生效并持久化 */
+    setLanguage(code) {
+      setLang(code)
+    },
     // =============================================================
     // 首页 / 视图切换
     // =============================================================
@@ -443,11 +473,11 @@ export default {
       if (m.clipboardWrite) {
         const res = await m.clipboardWrite(link)
         if (res && res.ok === false) {
-          this.showToast(`复制失败：${res.error}`, 'error')
+          this.showToast(t('toast.copyFailed', { msg: res.error }), 'error')
           return
         }
       }
-      this.showToast(`已复制邀请链接 ${link}`)
+      this.showToast(t('toast.copied', { link }))
     },
     // =============================================================
     // 加入直播间
@@ -456,7 +486,7 @@ export default {
     doJoin() {
       const code = normalizeRoomInput(this.joinInput)
       if (!code) {
-        this.showToast('请输入房间码', 'error')
+        this.showToast(t('toast.needRoomCode'), 'error')
         return
       }
       this.joinRoomId = code
@@ -543,7 +573,7 @@ export default {
     async refreshBootstrapInfo() {
       const m = window.main || {}
       if (!m.p2pBootstrapInfo) {
-        this.bootstrapError = '当前版本不支持 p2pBootstrapInfo'
+        this.bootstrapError = t('err.p2pBootstrapInfoUnsupported')
         return
       }
       try {
@@ -565,13 +595,13 @@ export default {
     async loadSettings() {
       const m = window.main || {}
       if (!m.settingsGet) {
-        this.saveNotice = { kind: 'is-error', text: '当前版本不支持设置功能' }
+        this.saveNotice = { kind: 'is-error', text: t('toast.unsupportedSettings') }
         return
       }
       try {
         const res = await m.settingsGet()
         if (!res || res.ok === false) {
-          this.saveNotice = { kind: 'is-error', text: (res && res.error) || '读取设置失败' }
+          this.saveNotice = { kind: 'is-error', text: (res && res.error) || t('toast.readFailed') }
           return
         }
         this.form.bootstrap = res.saved.bootstrap || ''
@@ -589,7 +619,7 @@ export default {
     async saveSettings() {
       const m = window.main || {}
       if (!m.settingsSave) {
-        this.saveNotice = { kind: 'is-error', text: '当前版本不支持设置功能' }
+        this.saveNotice = { kind: 'is-error', text: t('toast.unsupportedSettings') }
         return
       }
       try {
@@ -599,13 +629,16 @@ export default {
           firewalled: this.form.firewalled,
         })
         if (!res || res.ok === false) {
-          this.saveNotice = { kind: 'is-error', text: (res && res.error) || '保存失败' }
+          // 校验错误是结构化的（错误码 + 参数），由界面按当前语言翻译；
+          // 其它错误（写盘失败等）是原始系统信息，直接显示。
+          const translated = translateErrors(res && res.errors)
+          this.saveNotice = {
+            kind: 'is-error',
+            text: translated || (res && res.error) || t('toast.saveFailed'),
+          }
           return
         }
-        this.saveNotice = {
-          kind: 'is-ok',
-          text: '已保存。设置在应用重启后生效，需要立即生效请重启应用。',
-        }
+        this.saveNotice = { kind: 'is-ok', text: t('toast.saved') }
         this.loadSettings()
       } catch (e) {
         this.saveNotice = { kind: 'is-error', text: (e && e.message) || String(e) }
@@ -615,15 +648,11 @@ export default {
       const m = window.main || {}
       if (m.appRelaunch) await m.appRelaunch()
     },
-    /** 设置项来源的中文标签 */
+    /** 设置项来源的标签（按当前语言） */
     sourceLabel(name) {
-      const map = {
-        external: '来自启动参数',
-        settings: '来自设置页',
-        config: '来自 hecate.config.json',
-        default: '默认值',
-      }
-      return map[this.sources[name]] || ''
+      const src = this.sources[name]
+      if (!src) return ''
+      return t(`source.${src}`)
     },
     // =============================================================
     // 提示条
@@ -638,7 +667,11 @@ export default {
       }, 3200)
     },
     onError(msg) {
-      this.showToast(String(msg || '出错了'), 'error')
+      // 子组件抛来的是错误码（err.*），按当前语言翻译；
+      // 拿不准的一律当作原文显示。
+      const code = String(msg || '')
+      const text = code.startsWith('err.') ? t(code) : code
+      this.showToast(text || t('toast.genericError'), 'error')
     },
     /**
      * 房间状态轮询：取 peer 数与观众端播放状态
@@ -695,6 +728,8 @@ export default {
     return {
       /** 左上角品牌图标（Vite 打包后的 SVG 地址） */
       brandIcon,
+      /** 可选语言列表 */
+      langs: LANGS,
       /** 窗口是否已最大化（自绘按钮的图标要跟着换） */
       winMaximized: false,
       /** 窗口状态监听器的 id（卸载时要注销） */
@@ -754,18 +789,22 @@ export default {
     }
   },
   computed: {
+    /** 当前界面语言（响应式：切换后所有依赖它的文案都会重算） */
+    lang() {
+      return currentLang()
+    },
     /** 当前 bootstrap 模式 */
     bootstrapMode() {
       return this.bootstrapInfo && this.bootstrapInfo.mode === 'custom' ? 'custom' : 'public'
     },
     /** 顶栏胶囊的短文本 */
     bootstrapShort() {
-      if (!this.bootstrapInfo) return this.bootstrapError ? '读取失败' : '读取中…'
+      if (!this.bootstrapInfo) return this.bootstrapError ? t('boot.readFailed') : t('boot.reading')
       const nodes = (this.bootstrapInfo.configured || []).map((n) => `${n.ip}:${n.port}`)
-      if (!nodes.length) return this.bootstrapMode === 'custom' ? '自建 · 未配置' : '公网'
+      if (!nodes.length) return this.bootstrapMode === 'custom' ? t('boot.customUnconfigured') : t('boot.public')
       return this.bootstrapMode === 'custom'
-        ? `自建 · ${nodes[0]}`
-        : `公网 · ${nodes.length} 个节点`
+        ? t('boot.custom', { node: nodes[0] })
+        : t('boot.publicCount', { n: nodes.length })
     },
     bootstrapPillClass() {
       if (!this.bootstrapInfo) return ''
@@ -777,26 +816,34 @@ export default {
     bootstrapDetail() {
       const info = this.bootstrapInfo
       if (!info) {
-        return this.bootstrapError ? `引导节点：读取失败（${this.bootstrapError}）` : '引导节点：读取中…'
+        return this.bootstrapError
+          ? t('boot.detailFailed', { err: this.bootstrapError })
+          : t('boot.detailReading')
       }
-      const modeText = info.mode === 'custom' ? '自建' : '公网'
+      const modeText = info.mode === 'custom' ? t('boot.modeCustom') : t('boot.modePublic')
       const nodes = (info.configured || []).map((n) => `${n.ip}:${n.port}`)
-      const parts = [`引导节点（${modeText}）：${nodes.length ? nodes.join('，') : '未配置'}`]
+      const sep = this.lang === 'zh' ? '，' : ', '
+      const parts = [
+        t('boot.detail', {
+          mode: modeText,
+          nodes: nodes.length ? nodes.join(sep) : t('boot.notConfigured'),
+        }),
+      ]
 
       const live = info.live
       if (!live) {
-        parts.push('· DHT 未启动（加入房间后启动）')
+        parts.push(t('boot.dhtNotStarted'))
         return parts.join(' ')
       }
-      const local = live.local ? `${live.local.ip || '?'}:${live.local.port}` : '未知'
-      parts.push(`· 对外地址 ${local}`)
-      parts.push(live.bootstrapped ? '· 已连上引导节点' : '· 正在引导…')
-      if (live.firewalled) parts.push('· firewalled')
+      const local = live.local ? `${live.local.ip || '?'}:${live.local.port}` : t('boot.unknown')
+      parts.push(t('boot.externalAddr', { addr: local }))
+      parts.push(live.bootstrapped ? t('boot.bootstrapped') : t('boot.bootstrapping'))
+      if (live.firewalled) parts.push(t('boot.firewalled'))
       const connected = live.connected || []
       if (connected.length) {
-        const shown = connected.slice(0, 3).map((n) => `${n.ip}:${n.port}`).join('，')
-        const more = connected.length > 3 ? '，…' : ''
-        parts.push(`· 路由表 ${connected.length} 节点：${shown}${more}`)
+        const shown = connected.slice(0, 3).map((n) => `${n.ip}:${n.port}`).join(sep)
+        const more = connected.length > 3 ? sep + '…' : ''
+        parts.push(t('boot.routing', { n: connected.length, list: shown + more }))
       }
       return parts.join(' ')
     },
@@ -809,17 +856,17 @@ export default {
     /** 观众端的播放状态文字 */
     watchStatusText() {
       const s = this.watchStatus
-      if (s === 'playing') return '正在播放直播'
-      if (s === 'receiving') return '已收到媒体，等待播放…'
-      if (s === 'buffering') return '已连接，等待直播数据…'
-      if (s === 'joining') return '正在加入房间…'
-      return '等待信号'
+      if (s === 'playing') return t('watch.playing')
+      if (s === 'receiving') return t('watch.receiving')
+      if (s === 'buffering') return t('watch.buffering')
+      if (s === 'joining') return t('watch.joining')
+      return t('watch.waitingSignal')
     },
     /** 传输方式 */
     transportLabel() {
-      const t = this.transportKind
-      if (t === 'p2p') return 'P2P 直连'
-      if (t === 'ws') return 'WebSocket 回退'
+      const t2 = this.transportKind
+      if (t2 === 'p2p') return t('transport.p2p')
+      if (t2 === 'ws') return t('transport.ws')
       return ''
     },
   },
@@ -865,6 +912,5 @@ export default {
       this.toastTimer = null
     }
   },
-  methods2: {},
 }
 </script>

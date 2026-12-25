@@ -1,0 +1,65 @@
+[
+  { "dump": ".app" },
+  { "eval": "JSON.stringify({docLang: document.documentElement.lang, stored: localStorage.getItem('hecate.lang'), topbarTitles: Array.from(document.querySelectorAll('.topbar button')).map(function (b) { return b.getAttribute('title'); })})" },
+
+  { "clickSel": ".topbar .btn-icon" },
+  { "wait": 400 },
+  { "dump": ".settings" },
+  { "eval": "JSON.stringify(Array.from(document.querySelectorAll('.lang-seg-btn')).map(function (b) { return [b.innerText.trim(), b.className, b.getAttribute('aria-pressed')]; }))" },
+
+  { "clickText": "中文" },
+  { "wait": 400 },
+  { "dump": ".app" },
+  { "eval": "JSON.stringify({docLang: document.documentElement.lang, stored: localStorage.getItem('hecate.lang'), topbarTitles: Array.from(document.querySelectorAll('.topbar button')).map(function (b) { return b.getAttribute('title'); })})" },
+
+  { "eval": "setTimeout(function () { location.reload(); }, 0)" },
+  { "wait": 2500 },
+  { "dump": ".app" },
+  { "eval": "JSON.stringify({docLang: document.documentElement.lang, stored: localStorage.getItem('hecate.lang')})" },
+
+  { "clickSel": ".topbar .btn-icon" },
+  { "wait": 400 },
+  { "clickText": "English" },
+  { "wait": 400 },
+  { "eval": "JSON.stringify({docLang: document.documentElement.lang, stored: localStorage.getItem('hecate.lang')})" },
+
+  { "fill": { "selector": "#hecate-bootstrap", "value": "abc:99999" } },
+  { "clickText": "Save" },
+  { "wait": 600 },
+  { "eval": "JSON.stringify(Array.from(document.querySelectorAll('.notice')).map(function (n) { return n.innerText.trim(); }))" },
+
+  { "clickText": "中文" },
+  { "wait": 400 },
+  { "clickText": "保存" },
+  { "wait": 600 },
+  { "eval": "JSON.stringify(Array.from(document.querySelectorAll('.notice')).map(function (n) { return n.innerText.trim(); }))" },
+
+  { "fill": { "selector": "#hecate-dht-port", "value": "99999" } },
+  { "fill": { "selector": "#hecate-bootstrap", "value": "" } },
+  { "clickText": "保存" },
+  { "wait": 600 },
+  { "eval": "JSON.stringify(Array.from(document.querySelectorAll('.notice')).map(function (n) { return n.innerText.trim(); }))" },
+
+  { "clickSel": ".settings-actions .btn:last-child" },
+  { "wait": 400 },
+  { "clickText": "创建直播间" },
+  { "wait": 1800 },
+  { "dump": ".room" },
+  { "eval": "JSON.stringify(Array.from(document.querySelectorAll('.stage-empty')).map(function (e) { return e.innerText.trim(); }))" },
+
+  { "clickSel": ".room-head .btn-icon" },
+  { "wait": 1200 },
+  { "clickText": "加入直播间" },
+  { "wait": 1200 },
+  { "dump": ".room" },
+  { "eval": "JSON.stringify(Array.from(document.querySelectorAll('.stage-empty')).map(function (e) { return e.innerText.trim(); }))" },
+
+  { "clickSel": ".topbar .btn-icon" },
+  { "wait": 500 },
+  { "clickText": "English" },
+  { "wait": 500 },
+  { "clickSel": ".settings-actions .btn:last-child" },
+  { "wait": 500 },
+  { "dump": ".room" },
+  { "eval": "JSON.stringify({docLang: document.documentElement.lang, stored: localStorage.getItem('hecate.lang')})" }
+]
