@@ -41,6 +41,19 @@ const DICT = {
         'win.restore': 'Restore',
         'win.close': 'Close',
 
+        // ---------------------------------------------------------- 关于
+        'about.entry': 'About',
+        'about.title': 'About hecate',
+        'about.sub': 'A peer-to-peer live-streaming prototype: no streaming server, the media fragments travel directly between the peers of the same room.',
+        'about.version': 'Version',
+        'about.runtime': 'Runtime',
+        'about.platform': 'Platform',
+        'about.stack': 'Built with',
+        'about.license': 'License',
+        'about.source': 'Source',
+        'about.note': 'The version shown here is read from the running application, so it always matches the installed package.',
+        'about.close': 'Back',
+
         // ---------------------------------------------------------- 首页
         'home.title': 'Choose your role',
         'home.sub': 'You can only be in one role at a time: after creating a room you cannot join another one, and vice versa.',
@@ -171,6 +184,19 @@ const DICT = {
         'win.maximize': '最大化',
         'win.restore': '还原',
         'win.close': '关闭',
+
+        // ---------------------------------------------------------- 关于
+        'about.entry': '关于',
+        'about.title': '关于 hecate',
+        'about.sub': '一个点对点直播原型：没有流媒体服务器，媒体分片在同房间的节点之间直传。',
+        'about.version': '版本',
+        'about.runtime': '运行时',
+        'about.platform': '平台',
+        'about.stack': '技术栈',
+        'about.license': '许可证',
+        'about.source': '源码',
+        'about.note': '此处显示的版本号取自正在运行的程序，因此始终与实际安装的安装包一致。',
+        'about.close': '返回',
 
         // ---------------------------------------------------------- 首页
         'home.title': '选择你的角色',

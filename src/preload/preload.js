@@ -102,6 +102,8 @@ contextBridge.exposeInMainWorld('main', {
   settingsSave: (settings) => ipcRenderer.invoke('settings:save', { settings }),
   /** 重启应用 */
   appRelaunch: () => ipcRenderer.invoke('app:relaunch'),
+  /** 应用版本信息（About 页面用；版本号取自主进程 app.getVersion()） */
+  appVersion: () => ipcRenderer.invoke('app:version'),
   /** 写剪贴板 */
   clipboardWrite: (text) => ipcRenderer.invoke('app:clipboardWrite', { text }),
   /**

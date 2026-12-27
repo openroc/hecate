@@ -504,6 +504,24 @@ ipcMain.handle('app:clipboardWrite', (event, payload) => {
     }
 })
 
+/**
+ * 应用版本信息（About 页面用）。
+ *
+ * 版本号取 app.getVersion()：打包后它读的就是 package.json 里的 version，
+ * 所以「关于」页面显示的版本永远等于安装包版本，不依赖界面里手写的常量。
+ */
+ipcMain.handle('app:version', () => {
+  return {
+    ok: true,
+    version: app.getVersion(),
+    electron: process.versions.electron,
+    chrome: process.versions.chrome,
+    node: process.versions.node,
+    platform: process.platform,
+    arch: process.arch,
+  }
+})
+
 // ---------------------------------------------------------------------------
 // IPC：窗口控制（无边框窗口，自绘最小化 / 最大化 / 关闭 + 自绘缩放边）
 // ---------------------------------------------------------------------------

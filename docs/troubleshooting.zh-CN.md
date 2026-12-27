@@ -33,5 +33,6 @@
 - 新界面（首页 / 创建 / 加入 / 设置浮层）的端到端验证只做了**同机双实例**（打包版 + Chromium 假摄像头），
   跨机（winlap）尚未部署本轮打包产物；界面核对用的是 **DOM 文本与 `getBoundingClientRect` 几何**，
   **未做像素级目视**（本次没有可用的图像输入）。
-- 打包产物**未签名**（Windows 会显示「未知发布者」）、仍是默认 Electron 图标，
-  也还没有 NSIS `Setup-0.2.0.exe` 安装包。
+- 打包产物**未签名**（Windows 会显示「未知发布者」）、仍是默认 Electron 图标；
+  NSIS 安装包现已产出为 `hecate-app-Setup-0.1.0.exe`（见 `dist_electron/`），
+  但**尚未**安装并重新做端到端验证。

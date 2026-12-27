@@ -19,6 +19,17 @@
 
       <button
         type="button"
+        class="btn btn-ghost btn-about"
+        :class="{ 'is-active': aboutOpen }"
+        :title="t('about.title')"
+        @click="openAbout"
+      >
+        <AppIcon name="info" size="sm" />
+        <span>{{ t('about.entry') }}</span>
+      </button>
+
+      <button
+        type="button"
         class="btn btn-icon btn-ghost"
         :class="{ 'is-active': settingsOpen }"
         :title="t('top.settingsTitle')"
@@ -364,6 +375,60 @@
           </div>
         </div>
       </section>
+
+      <!-- ============================= 关于 ============================= -->
+      <!--
+        关于页也是**浮层**，理由同设置页：房间里打开它不卸载房间组件，
+        P2P 链路和推流不会因此断掉。
+        版本号来自主进程 app.getVersion()（打包后等于 package.json 的 version）。
+      -->
+      <section v-if="aboutOpen" class="about">
+        <div class="about-inner">
+          <div class="about-head">
+            <img class="about-logo" :src="brandIcon" alt="hecate" />
+            <div class="about-head-text">
+              <h2 class="about-title">{{ t('about.title') }}</h2>
+              <p class="about-sub">{{ t('about.sub') }}</p>
+            </div>
+          </div>
+
+          <div class="about-card">
+            <div class="about-row">
+              <span class="about-key">{{ t('about.version') }}</span>
+              <span class="about-val mono">v{{ aboutInfo.version || '—' }}</span>
+            </div>
+            <div class="about-row">
+              <span class="about-key">{{ t('about.runtime') }}</span>
+              <span class="about-val mono">{{ aboutInfo.runtime || '—' }}</span>
+            </div>
+            <div class="about-row">
+              <span class="about-key">{{ t('about.platform') }}</span>
+              <span class="about-val mono">{{ aboutInfo.platform || '—' }}</span>
+            </div>
+            <div class="about-row">
+              <span class="about-key">{{ t('about.stack') }}</span>
+              <span class="about-val mono">Electron · Vue · Vite · hyperswarm · hyperdht</span>
+            </div>
+            <div class="about-row">
+              <span class="about-key">{{ t('about.license') }}</span>
+              <span class="about-val mono">Apache-2.0</span>
+            </div>
+            <div class="about-row">
+              <span class="about-key">{{ t('about.source') }}</span>
+              <span class="about-val mono">github.com/openroc/hecate</span>
+            </div>
+          </div>
+
+          <p class="about-note">{{ t('about.note') }}</p>
+
+          <div class="about-actions">
+            <button type="button" class="btn" @click="closeAbout">
+              <AppIcon name="back" size="sm" />
+              <span>{{ t('about.close') }}</span>
+            </button>
+          </div>
+        </div>
+      </section>
     </div>
 
     <!-- ---------------------------------------------------------- 状态栏 -->
@@ -461,6 +526,46 @@ export default {
     toggleSettings() {
       this.settingsOpen = !this.settingsOpen
       if (this.settingsOpen) this.loadSettings()
+    },
+    // =============================================================
+    // 关于（About）
+    // =============================================================
+    //
+    /** 打开关于页；和设置页互斥（同一时刻只显示一个浮层） */
+    openAbout() {
+      this.settingsOpen = false
+      this.aboutOpen = true
+      this.loadAboutInfo()
+    },
+    /** 关闭关于页 */
+    closeAbout() {
+      this.aboutOpen = false
+    },
+    /**
+     * 取版本信息：走主进程 app.getVersion()，
+     * 打包后显示的就是安装包的真实版本，不写死常量。
+     */
+    async loadAboutInfo() {
+      const m = window.main || {}
+      if (!m.appVersion) {
+        this.aboutInfo = { version: '', runtime: '', platform: '' }
+        return
+      }
+      try {
+        const res = await m.appVersion()
+        if (!res || res.ok === false) return
+        const bits = []
+        if (res.electron) bits.push(`Electron ${res.electron}`)
+        if (res.chrome) bits.push(`Chromium ${res.chrome}`)
+        if (res.node) bits.push(`Node ${res.node}`)
+        this.aboutInfo = {
+          version: res.version || '',
+          runtime: bits.join(' · '),
+          platform: [res.platform || '', res.arch || ''].filter(Boolean).join(' '),
+        }
+      } catch (e) {
+        /* 取不到版本信息时保持空白，不打断界面 */
+      }
     },
     /** 退出当前房间，回到首页 */
     async leaveToHome() {
@@ -773,6 +878,10 @@ export default {
       view: VIEW_HOME,
       /** 设置浮层是否展开（不影响房间组件，房间会继续跑） */
       settingsOpen: false,
+      /** 关于浮层是否展开（同样不影响房间组件） */
+      aboutOpen: false,
+      /** 关于页的版本信息：{ version, runtime, platform } */
+      aboutInfo: { version: '', runtime: '', platform: '' },
 
       /** 创建直播间：房间码 */
       roomCode: '',
