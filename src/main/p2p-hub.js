@@ -70,9 +70,15 @@ class P2PHub {
     this.rooms = new Map()
     this.dht = null
     this._dhtPromise = null
+    // DHT 状态机：idle（未启动）→ starting（引导中）→ live（已连上）/ failed（失败）。
+    // 界面靠它区分「还没启动」和「引导不上」，避免把前者误读成故障。
+    // 状态是**算出来的**（见 _dhtState），这里只存判据所需的原始量。
+    this.dhtError = null
+    this.dhtStartedAt = 0
+    this.bootstrapTimeoutMs = Number(opts.bootstrapTimeoutMs) || 20000
   }
 
-  /** 全进程共享的 DHT（懒创建） */
+  /** 全进程共享的 DHT（懒创建，但可以在启动时提前建） */
   async _ensureDht() {
     if (!this._dhtPromise) {
       this._dhtPromise = (async () => {
@@ -85,11 +91,22 @@ class P2PHub {
         if (this.bootstrap.length) dhtOpts.bootstrap = this.bootstrap
         if (this.dhtPort) dhtOpts.port = this.dhtPort
         if (this.host) dhtOpts.host = this.host
+        this.dhtStartedAt = Date.now()
         const dht = new HyperDHT(dhtOpts)
+        // 注意：hyperdht 的 'ready' 事件 / dht.bootstrapped **不等于**「连上了引导节点」。
+        // 实测（dht-rpc/index.js:404-414）：引导查询**结束**后它就把 bootstrapped 置 true
+        // 并发 'ready'，哪怕一个节点都没联系上（引导节点不可达时路由表仍是空的）。
+        // 真正可信的判据是「路由表里有没有节点」，见 _dhtKnownNodes()。
+        dht.on('ready', () => {
+            this.logger.info(
+                `p2p dht bootstrap attempt finished (known nodes=${this._dhtKnownNodes(dht).length})`
+            )
+        })
         dht.on('nat-update', (host, port) =>
           this.logger.info(`p2p nat-update host=${host} port=${port}`)
         )
         this.dht = dht
+        this.dhtError = null
         // bootstrap 为空时不传该参数 -> hyperdht 用内置的公网引导节点
         const label = this.bootstrap.length
           ? this.bootstrap.map((b) => `${b.host}:${b.port}`).join(',')
@@ -101,6 +118,26 @@ class P2PHub {
       })()
     }
     return this._dhtPromise
+  }
+
+  /**
+   * 启动 DHT（不阻塞窗口启动）。
+   *
+   * 之前 DHT 是「加入房间时才懒创建」的：入房前界面拿不到 live 状态，
+   * 只能显示「未启动」，配着警告色很容易被读成「连不上引导节点」。
+   * 现在启动即建，界面立刻能反映真实状态。
+   */
+  async start() {
+    if (this.dht || this._dhtPromise) return
+    this.dhtError = null
+    try {
+      await this._ensureDht()
+    } catch (err) {
+      // 失败不能污染后续加房：清掉 promise，加入房间时还能再试一次
+      this._dhtPromise = null
+      this.dhtError = err && err.message ? err.message : String(err)
+      this.logger.error(`p2p dht start failed: ${this.dhtError}`)
+    }
   }
 
   /** 取（必要时创建）一个房间并开始加入 topic */
@@ -260,8 +297,14 @@ class P2PHub {
    *  - custom：设置了 HECATE_DHT_BOOTSTRAP，用的是自建引导节点；
    *  - public：没设置，用的是 hyperdht 内置的公网引导节点。
    *
-   * live 部分是**运行态**（DHT 是懒创建的：加入房间才会建），
-   * 没有 DHT 时 live = null，UI 应该显示「未启动」而不是「连上了」。
+   * live 部分是**运行态**（DHT 已在启动时建好，加入房间也不会重建）：
+   * 没有 DHT 时 live = null。
+   *
+   * state 是给界面用的**明确状态**，四取一：
+   *  - idle：还没启动 DHT（例如 P2P 被关闭）；
+   *  - starting：DHT 已建、正在引导；
+   *  - live：已连上引导节点；
+   *  - failed：启动失败，或超过 bootstrapTimeoutMs 仍没引导上。
    *
    * 注意区分两类节点：
    *  - configured：本机配置要用的引导节点（公网 3 个 / 自建 N 个）；
@@ -291,8 +334,12 @@ class P2PHub {
       } catch {
         connected = []
       }
+      const known = this._dhtKnownNodes(dht)
       live = {
         bootstrapped: !!dht.bootstrapped,
+        // known：路由表里已知的节点数。> 0 才代表「真的连上了引导节点」。
+        // bootstrapped 只是「首次引导查询结束」，不能当连接成功的判据。
+        known: known.length,
         firewalled: !!dht.firewalled,
         local: this._localAddress(dht),
         connected: connected.slice(0, 8).map((n) => ({
@@ -302,11 +349,55 @@ class P2PHub {
       }
     }
 
+    const state = this._dhtState(live)
     return {
       mode: custom ? 'custom' : 'public',
       configured,
       live,
+      state,
+      // error：硬错误（建 DHT 失败）；timeout：只是引导超时，没有异常对象
+      error: this.dhtError || null,
+      timeout: state === 'failed' && !this.dhtError,
+      timeoutMs: this.bootstrapTimeoutMs,
     }
+  }
+
+  /**
+   * 把运行态收敛成一个明确状态：idle / starting / live / failed
+   *
+   * 判据（实测过，别再用 dht.bootstrapped）：
+   *  - 硬错误（建 DHT 抛异常）-> failed
+   *  - DHT 都没建 -> idle
+   *  - 路由表里有节点 -> live（真的连上引导节点了）
+   *  - 建了但路由表一直空 -> starting；超过 bootstrapTimeoutMs -> failed
+   */
+  _dhtState(live) {
+    if (this.dhtError) return 'failed'
+    if (!live) return 'idle'
+    if (live.known > 0) return 'live'
+    // DHT 已建但还没引导上：超过超时窗口就判定为失败（而不是一直「引导中」）
+    if (this.dhtStartedAt && Date.now() - this.dhtStartedAt > this.bootstrapTimeoutMs) {
+      return 'failed'
+    }
+    return 'starting'
+  }
+
+  /**
+   * DHT 路由表里已知的节点（= 能证明「已经连上引导节点」的依据）。
+   *
+   * dht.table 是 kademlia-routing-table，toArray() 返回已知节点。
+   * 引导节点不可达时这张表是空的 —— 这正是我们要的判据。
+   */
+  _dhtKnownNodes(dht) {
+    try {
+      if (dht && dht.table && typeof dht.table.toArray === 'function') {
+        const list = dht.table.toArray()
+        return Array.isArray(list) ? list : []
+      }
+    } catch {
+      /* ignore */
+    }
+    return []
   }
 
   /** 本机 DHT 对外地址：优先 NAT 探测结果，退回 socket 的远端地址 */
@@ -356,6 +447,8 @@ class P2PHub {
       this.dht = null
       this._dhtPromise = null
     }
+    this.dhtError = null
+    this.dhtStartedAt = 0
   }
 }
 

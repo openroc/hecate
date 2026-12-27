@@ -270,6 +270,9 @@ logger.info(`wss up on ${WS_HOST}:${WS_PORT} (advertise ${WS_ADVERTISE_HOST})`)
 //   HECATE_DHT_FIREWALLED=1 声明本机被防火墙挡住（默认 0，即声明可直连；
 //                          真跨公网 NAT 时才置 1，让 hyperdht 走 hole punch/relay）
 //   HECATE_DHT_HOST         DHT 绑定的网卡地址
+//   HECATE_DHT_BOOTSTRAP_TIMEOUT_MS
+//                          引导超时（毫秒，默认 20000）：DHT 启动后超过这个时间
+//                          还没连上引导节点，界面就显示「引导失败」而不是一直「引导中」
 // ---------------------------------------------------------------------------
 
 const P2P_ENABLED = process.env.HECATE_P2P !== '0'
@@ -277,6 +280,8 @@ const P2P_BOOTSTRAP = parseBootstrap(process.env.HECATE_DHT_BOOTSTRAP || '')
 const P2P_PORT = Number.parseInt(process.env.HECATE_DHT_PORT || '0', 10) || 0
 const P2P_FIREWALLED = process.env.HECATE_DHT_FIREWALLED === '1'
 const P2P_HOST = process.env.HECATE_DHT_HOST || ''
+const P2P_BOOTSTRAP_TIMEOUT_MS =
+  Number.parseInt(process.env.HECATE_DHT_BOOTSTRAP_TIMEOUT_MS || '20000', 10) || 20000
 
 /**
  * 旧 WS 链路作为回退：P2P 链路收到媒体时同时也往 WS 房间推一份。
@@ -288,6 +293,7 @@ const hub = new P2PHub({
   firewalled: P2P_FIREWALLED,
   ephemeral: false,
   host: P2P_HOST,
+  bootstrapTimeoutMs: P2P_BOOTSTRAP_TIMEOUT_MS,
   logger,
   forward:
     process.env.HECATE_P2P_FORWARD_WS === '1'
@@ -740,6 +746,11 @@ async function createWindow() {
 
 app.whenReady().then(async () => {
   await createWindow()
+
+  // 启动即建 DHT：加入房间之前界面就能显示真实的引导状态，
+  // 不会再出现「配置了公网节点却显示成连不上」的情况。
+  // 不阻塞窗口启动，失败也不会影响后续加入房间（hub.start 内部会重置重试）。
+  if (P2P_ENABLED) hub.start().catch(() => {})
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow()

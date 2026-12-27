@@ -133,13 +133,23 @@ const DICT = {
         'boot.modeCustom': 'Custom',
         'boot.modePublic': 'Public',
         'boot.notConfigured': 'not configured',
-        'boot.dhtNotStarted': '· DHT not started (starts after joining a room)',
+        'boot.dhtNotStarted': '· DHT not started',
         'boot.unknown': 'unknown',
         'boot.externalAddr': '· External address {addr}',
         'boot.bootstrapped': '· Connected to a bootstrap node',
         'boot.bootstrapping': '· Bootstrapping…',
         'boot.firewalled': '· firewalled',
         'boot.routing': '· Routing table: {n} node(s): {list}',
+        // 顶栏胶囊：模式 + 状态（四态分开，别把「未启动」显示成「连不上」）
+        'boot.short': '{mode} · {state}',
+        'boot.stateIdle': 'Not started',
+        'boot.stateStarting': 'Bootstrapping…',
+        'boot.stateLive': 'Connected',
+        'boot.stateFailed': 'Failed',
+        'boot.failedTimeout':
+            '· Bootstrap failed: no bootstrap node after {s}s (check the network / firewall UDP 49737)',
+        'boot.failedError': '· Bootstrap failed: {err}',
+        'boot.failedGeneric': '· Bootstrap failed',
 
         // ---------------------------------------------------------- 状态
         'watch.playing': 'Playing the live stream',
@@ -277,13 +287,22 @@ const DICT = {
         'boot.modeCustom': '自建',
         'boot.modePublic': '公网',
         'boot.notConfigured': '未配置',
-        'boot.dhtNotStarted': '· DHT 未启动（加入房间后启动）',
+        'boot.dhtNotStarted': '· DHT 未启动',
         'boot.unknown': '未知',
         'boot.externalAddr': '· 对外地址 {addr}',
         'boot.bootstrapped': '· 已连上引导节点',
         'boot.bootstrapping': '· 正在引导…',
         'boot.firewalled': '· firewalled',
         'boot.routing': '· 路由表 {n} 节点：{list}',
+        // 顶栏胶囊：模式 + 状态（四态分开，别把「未启动」显示成「连不上」）
+        'boot.short': '{mode} · {state}',
+        'boot.stateIdle': '未启动',
+        'boot.stateStarting': '引导中…',
+        'boot.stateLive': '已连接',
+        'boot.stateFailed': '引导失败',
+        'boot.failedTimeout': '· 引导失败：{s} 秒内没连上引导节点（检查网络 / 防火墙 UDP 49737）',
+        'boot.failedError': '· 引导失败：{err}',
+        'boot.failedGeneric': '· 引导失败',
 
         // ---------------------------------------------------------- 状态
         'watch.playing': '正在播放直播',

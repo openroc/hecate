@@ -244,6 +244,20 @@ input[type='number'] {
   color: var(--warning);
 }
 
+/* 未启动：中性色，别用警告色（那会让人以为是故障） */
+.status-pill.is-idle {
+  border-color: var(--border);
+  background: var(--bg);
+  color: var(--muted);
+}
+
+/* 引导失败：明确的错误色 */
+.status-pill.is-error {
+  border-color: var(--danger-border);
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
 /* ---------------------------------------------------------------- 按钮 */
 
 .btn {

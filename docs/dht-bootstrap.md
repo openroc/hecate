@@ -14,7 +14,7 @@ If you want to run a self-hosted bootstrap node inside your LAN (`scripts/dht-no
 
 #### The UI shows which bootstrap nodes are in use
 
-The top row of the app window prints the current bootstrap state. The row is rendered with Chinese labels (the UI strings are not localized yet), e.g.
+The top row of the app window prints the current bootstrap state. The row is localized (Chinese / English — the English version reads `Bootstrap (Public): … · Connected to a bootstrap node · Routing table: 8 node(s): …`). Chinese shown below:
 
 ```
 Bootstrap（公网）：88.99.3.86:49737，142.93.90.113:49737，138.68.147.8:49737 · 对外地址 111.197.252.228:14023 · 已连上引导节点 · 路由表 8 节点：…
@@ -23,8 +23,9 @@ Bootstrap（公网）：88.99.3.86:49737，142.93.90.113:49737，138.68.147.8:49
 - `Bootstrap（公网）` / `Bootstrap（自建）` — **公网 (public)** means `HECATE_DHT_BOOTSTRAP` is unset and hyperdht's built-in nodes are used; **自建 (self-hosted)** means the variable is set and those addresses are used instead. The public IPs are read from `hyperdht/lib/constants` at runtime, not hard-coded in the app.
 - The address list is the **configured** bootstrap nodes. A self-hosted entry given as a hostname is resolved to an IP in the main process (`dns.lookup`); if resolution fails the raw string is shown instead of a blank.
 - `对外地址 <ip>:<port>` (external address) — the address the DHT publishes for this node. Inside a LAN that is the machine's own IP; in public-DHT mode it is the NAT-mapped public endpoint discovered by `nat-update` (e.g. `111.197.252.228:14023`), so it is **not** necessarily the machine's LAN IP. `已连上引导节点` (connected to bootstrap) only appears once the DHT has actually bootstrapped.
-- `路由表 N 节点` (routing table N nodes) — the DHT routing table (`dht.toArray()`), which is **not** the bootstrap set: these are the nodes currently known to the DHT.
-- Before joining a room the DHT is not created yet (it is lazy), so the row reads `Bootstrap（公网）：… · DHT 未启动（加入房间后启动）` — it shows the configured nodes without claiming a connection.
+- `路由表 N 节点` (routing table N nodes) — the nodes the DHT is currently connected to (`dht.toArray()`), which is **not** the bootstrap set. The *criterion* for "connected" is a different, stricter source: the routing table `dht.table.toArray()` (see below).
+- The DHT is now created **at app startup** (no longer lazily on joining a room), so the row shows the real state even before a room is joined. The top-bar pill has **four states**: `Not started` (neutral grey) / `Bootstrapping…` (amber) / `Connected` (green) / `Failed` (red). The rule lives in `_dhtState()` in `src/main/p2p-hub.js`: **the routing table is non-empty** (`dht.table.toArray()`) → `Connected`; the DHT exists but the routing table is still empty → `Bootstrapping…`; still empty after `HECATE_DHT_BOOTSTRAP_TIMEOUT_MS` (default 20000 ms) → `Failed` (the row tells you to check the network / firewall UDP 49737); a hard error while creating the DHT → `Failed` with the raw error text. `DHT not started` only appears when P2P is disabled (`HECATE_P2P=0`).
+- **Do not use `dht.bootstrapped` as the "connected" signal**: dht-rpc (`node_modules/dht-rpc/index.js:404-414`) sets `bootstrapped = true` and emits `ready` as soon as the *first bootstrap query finishes* — even when not a single node was reached. Measured: with an unreachable bootstrap node it flipped to `true` after ~7 s while the routing table stayed at 0 nodes. **A non-empty routing table** is the evidence that a bootstrap node was really contacted.
 
 The row refreshes every 3 s via the `p2p:bootstrapInfo` IPC call (`P2PHub.bootstrapInfo()` in `src/main/p2p-hub.js`).
 

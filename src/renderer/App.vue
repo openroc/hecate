@@ -946,20 +946,49 @@ export default {
     bootstrapMode() {
       return this.bootstrapInfo && this.bootstrapInfo.mode === 'custom' ? 'custom' : 'public'
     },
+    /**
+     * 当前 DHT 状态：idle（未启动）/ starting（引导中）/ live（已连上）/ failed（失败）。
+     * 四态分开，是为了不让「还没启动」长得像「连不上引导节点」。
+     */
+    bootstrapState() {
+      const info = this.bootstrapInfo
+      if (!info) return this.bootstrapError ? 'failed' : 'idle'
+      if (info.state) return info.state
+      // 兼容旧主进程（没有 state 字段）：按 live 推断
+      const live = info.live
+      if (!live) return 'idle'
+      return live.bootstrapped ? 'live' : 'starting'
+    },
+    /** 状态对应的短词 */
+    bootstrapStateText() {
+      switch (this.bootstrapState) {
+        case 'live':
+          return t('boot.stateLive')
+        case 'starting':
+          return t('boot.stateStarting')
+        case 'failed':
+          return t('boot.stateFailed')
+        default:
+          return t('boot.stateIdle')
+      }
+    },
     /** 顶栏胶囊的短文本 */
     bootstrapShort() {
       if (!this.bootstrapInfo) return this.bootstrapError ? t('boot.readFailed') : t('boot.reading')
-      const nodes = (this.bootstrapInfo.configured || []).map((n) => `${n.ip}:${n.port}`)
-      if (!nodes.length) return this.bootstrapMode === 'custom' ? t('boot.customUnconfigured') : t('boot.public')
-      return this.bootstrapMode === 'custom'
-        ? t('boot.custom', { node: nodes[0] })
-        : t('boot.publicCount', { n: nodes.length })
+      const mode = this.bootstrapMode === 'custom' ? t('boot.modeCustom') : t('boot.modePublic')
+      return t('boot.short', { mode, state: this.bootstrapStateText })
     },
     bootstrapPillClass() {
-      if (!this.bootstrapInfo) return ''
-      const live = this.bootstrapInfo.live
-      if (!live) return 'is-warn'
-      return live.bootstrapped ? 'is-live' : 'is-warn'
+      switch (this.bootstrapState) {
+        case 'live':
+          return 'is-live'
+        case 'starting':
+          return 'is-warn'
+        case 'failed':
+          return 'is-error'
+        default:
+          return 'is-idle'
+      }
     },
     /** 状态栏的完整说明 */
     bootstrapDetail() {
@@ -980,15 +1009,38 @@ export default {
       ]
 
       const live = info.live
-      if (!live) {
+      if (live && live.local) {
+        const local = `${live.local.ip || '?'}:${live.local.port}`
+        parts.push(t('boot.externalAddr', { addr: local }))
+      }
+
+      const state = this.bootstrapState
+      if (state === 'failed') {
+        if (info.timeout) {
+          parts.push(
+            t('boot.failedTimeout', { s: Math.round((info.timeoutMs || 20000) / 1000) })
+          )
+        } else if (info.error) {
+          parts.push(t('boot.failedError', { err: info.error }))
+        } else if (this.bootstrapError) {
+          parts.push(t('boot.failedError', { err: this.bootstrapError }))
+        } else {
+          parts.push(t('boot.failedGeneric'))
+        }
+        return parts.join(' ')
+      }
+      if (state === 'idle') {
         parts.push(t('boot.dhtNotStarted'))
         return parts.join(' ')
       }
-      const local = live.local ? `${live.local.ip || '?'}:${live.local.port}` : t('boot.unknown')
-      parts.push(t('boot.externalAddr', { addr: local }))
-      parts.push(live.bootstrapped ? t('boot.bootstrapped') : t('boot.bootstrapping'))
-      if (live.firewalled) parts.push(t('boot.firewalled'))
-      const connected = live.connected || []
+      if (state === 'starting') {
+        parts.push(t('boot.bootstrapping'))
+        return parts.join(' ')
+      }
+
+      parts.push(t('boot.bootstrapped'))
+      if (live && live.firewalled) parts.push(t('boot.firewalled'))
+      const connected = (live && live.connected) || []
       if (connected.length) {
         const shown = connected.slice(0, 3).map((n) => `${n.ip}:${n.port}`).join(sep)
         const more = connected.length > 3 ? sep + '…' : ''
@@ -1035,7 +1087,7 @@ export default {
       }
     }
     //
-    // bootstrap 信息：先取一次，之后每 3 秒刷新（DHT 是加入房间才懒创建的）
+    // bootstrap 信息：先取一次，之后每 3 秒刷新（DHT 在应用启动时就建好了）
     this.refreshBootstrapInfo()
     this.bootstrapTimer = setInterval(this.refreshBootstrapInfo, 3000)
     //
