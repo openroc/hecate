@@ -247,6 +247,32 @@ async function main() {
   //   off = 用本地两阶段提交（P1b）
   // 需要 --proposal-mode on 才生效（两阶段提交是 P1c 的载体）。
   const proposalRoot = (arg('proposal-root', 'off') || 'off').toLowerCase() !== 'off'
+  // --multi-parent on|off：第四轮 P4 的「多父边 / 冗余上游」开关。
+  //   on  = 实验组（主干父边 + 一条冗余热备父边；主干断链时本地零等待提升）
+  //   off = 对照组（只有一条父边；主干断链后必须重新选举）
+  // 同样是**运行时开关**：实验组与对照组同一份源码，只差这一个布尔量。
+  const multiParent = (arg('multi-parent', 'off') || 'off').toLowerCase() !== 'off'
+  // --stop-at <epochMs>：**共同停止时刻**（绝对毫秒时间戳，Unix epoch）。
+  // 为什么需要它（第四轮 P4 实测踩到的坑）：
+  //   多进程分组实验里，每个进程的观察期是「自己进程启动时刻 + runMs」，
+  //   各进程结束时刻**天然错开**（实测 P1 比 P7/P8/P9 早写文件 306~475 ms）。
+  //   于是主播进程导出的候选边集合（`_rootApproved`）比其它进程导出的活边**旧**，
+  //   在这段错开窗口里被主播批准的边，会在跨进程核对里表现为「活边 ∉ 候选边」——
+  //   这是**测量口径的假象**，不是协议缺陷（实测：532 条冗余 commit 里只有 4 条异常，
+  //   且 4/4 都是各节点最后一条事件，中途 0 例）。
+  // 给了 --stop-at 之后，所有进程在**同一个绝对时刻**退出观察期并同步采样
+  // （采样段是同步块，没有 await -> 状态读取是原子的），
+  // 「活边 ⊆ 候选边」才是可比的跨进程断言。
+  // 0 / 不给 = 退回旧行为（各进程各自的 runMs 窗口）。
+  const stopAt = Number.parseInt(arg('stop-at', '0'), 10) || 0
+  // --settle-ms <ms>：观察期结束到**开始采样**之间的额外等待（默认 0）。
+  // 只给**主播进程**用（驱动脚本里设 200 ms），理由：
+  //   「活边 ⊆ 候选边」要求主播的候选集快照**不早于**任何进程的活边快照。
+  //   共同停止时刻只能把各进程的对齐误差压到几毫秒，而一条边从「主播批准」
+  //   到「孩子落定」有一趟往返（几毫秒到几十毫秒）。
+  //   让主播晚 200 ms 采样 -> 凡是已被孩子采到的活边，其批准时刻必然早于主播采样时刻
+  //   -> 断言成立**与往返时长无关**（往返更慢的边，孩子那边还没落定，不进快照）。
+  const settleMs = Number.parseInt(arg('settle-ms', '0'), 10) || 0
 
   // 门控参数（relaxed 的取值）
   const GATE = {
@@ -299,6 +325,7 @@ async function main() {
       ancestorExact,
       proposalMode,
       proposalRoot,
+      multiParent,
     })
     const st = {
       idx,
@@ -512,11 +539,23 @@ async function main() {
     console.log(`[scale] 全部 ${nextIdx} 个实例已加入，等待主播开播 ${waitToPub} ms`)
     await sleep(waitToPub)
   }
-  console.log(`[scale] 进入 ${runMs} ms 观察期（从主播开播时刻起算）`)
+  // 观察期终点：给了 --stop-at 就用**共同停止时刻**，否则用本进程自己的 runMs 窗口。
   const watchStart = Date.now()
+  let watchEnd = watchStart + runMs
+  if (stopAt > 0) {
+    if (stopAt > Date.now()) {
+      watchEnd = stopAt
+      console.log(`[scale] 使用共同停止时刻 --stop-at=${stopAt}（本进程观察期 ${stopAt - watchStart} ms）`)
+    } else {
+      console.log(`[scale] ⚠ --stop-at=${stopAt} 已过期（现在 ${Date.now()}），退回本进程 runMs 窗口`)
+    }
+  }
+  console.log(`[scale] 进入 ${watchEnd - watchStart} ms 观察期（从主播开播时刻起算）`)
   const watchSamples = []
-  while (Date.now() - watchStart < runMs) {
-    await sleep(10000)
+  while (Date.now() < watchEnd) {
+    // 末段用「剩余时间」而不是固定 10 s：否则各进程会在共同停止时刻之后
+    // 最多再漂 10 s 才退出，观察期终点就又不齐了。
+    await sleep(Math.min(10000, Math.max(1, watchEnd - Date.now())))
     const mem = Math.round(process.memoryUsage().rss / 1024 / 1024)
     const gotInit = instances.filter((s) => s.bootstrapRecv > 0).length
     const wP99 = Number((eldSeg.percentile(99) / 1e6).toFixed(1))
@@ -536,6 +575,11 @@ async function main() {
   }
 
   // ── 4) 采样与统计 ────────────────────────────────────────────
+  // 主播进程晚一点采样（见 --settle-ms 的说明）：保证候选集快照不早于任何活边快照。
+  if (settleMs > 0) {
+    console.log(`[scale] 采样前额外等待 --settle-ms=${settleMs} ms`)
+    await sleep(settleMs)
+  }
   clearInterval(globalThis.__publishTimer)
   eld.disable()
   eldSeg.disable()
@@ -821,6 +865,9 @@ async function main() {
     proposalSettleDelayedTotal: instances.reduce((n, s) => n + (s.room.stats.proposalSettleDelayed || 0), 0),
     // ---- 第四轮 P1c：主播协同提交 ----
     proposalRoot,
+    // ---- 第四轮 P4：多父边（冗余 / 热备上游）----
+    /** P4 开关状态（on = 允许每个节点在主干之外再挂一条冗余父边） */
+    multiParent,
     /** 把要约**向上路由**给上游的次数 */
     proposalRoutedTotal: instances.reduce((n, s) => n + (s.room.stats.proposalRouted || 0), 0),
     /** 主播裁决的要约总数 */
@@ -883,6 +930,55 @@ async function main() {
             return n + (ok ? 0 : 1)
           }, 0)
       : 0,
+    // ---- P4：冗余（热备）父边 ----
+    /**
+     * P4：**冗余活边**的完整列表 [[childHex, parentHex], ...]。
+     * 冗余边也是一条真实的上行边 -> 「活边 ⊆ 候选边」必须**同时**覆盖它，
+     * 否则 P1c 的真保证在冗余边上就破了。
+     * 跨进程核对由合并器拿全局活边逐条查主播候选集完成。
+     */
+    secondaryEdgeList: instances
+      .filter((s) => s.role !== 'pub' && s.room.secondaryParentPeerId)
+      .map((s) => [s.peerIdHex, s.room.secondaryParentPeerId.toString('hex')]),
+    /** 冗余边**本进程内**不在主播候选集里的条数（应为 0） */
+    secondaryLiveEdgesNotApproved: publisher
+      ? instances
+          .filter((s) => s.role !== 'pub' && s.room.secondaryParentPeerId)
+          .reduce((n, s) => {
+            const set = publisher._rootApproved.get(s.room.peerId.toString('hex'))
+            const ok = set && set.has(s.room.secondaryParentPeerId.toString('hex'))
+            return n + (ok ? 0 : 1)
+          }, 0)
+      : 0,
+    /** 持有冗余父边的节点数 */
+    secondaryParentPeers: instances.filter((s) => s.room.secondaryParentPeerId).length,
+    multiParentSecondarySentTotal: instances.reduce((n, s) => n + (s.room.stats.multiParentSecondarySent || 0), 0),
+    multiParentSecondaryAcceptedTotal: instances.reduce((n, s) => n + (s.room.stats.multiParentSecondaryAccepted || 0), 0),
+    multiParentSecondaryRejectedTotal: instances.reduce((n, s) => n + (s.room.stats.multiParentSecondaryRejected || 0), 0),
+    multiParentSecondaryTimeoutTotal: instances.reduce((n, s) => n + (s.room.stats.multiParentSecondaryTimeout || 0), 0),
+    multiParentSecondaryCommittedTotal: instances.reduce((n, s) => n + (s.room.stats.multiParentSecondaryCommitted || 0), 0),
+    multiParentSecondaryLostTotal: instances.reduce((n, s) => n + (s.room.stats.multiParentSecondaryLost || 0), 0),
+    multiParentSecondaryBrokenTotal: instances.reduce((n, s) => n + (s.room.stats.multiParentSecondaryBroken || 0), 0),
+    multiParentPromotedTotal: instances.reduce((n, s) => n + (s.room.stats.multiParentPromoted || 0), 0),
+    multiParentPromotionMsMax: Math.max(0, ...instances.map((s) => s.room.stats.multiParentPromotionMsMax || 0)),
+    /** 冗余边与主干撞车的拒绝次数（修复前 = 冗余边和主干边指向同一个对端） */
+    multiParentSecondaryConflictPrimaryTotal: instances.reduce(
+      (n, s) => n + (s.room.stats.multiParentSecondaryConflictPrimary || 0), 0),
+    /** 冗余边回应「对不上目标」被拒的次数（回应串台；应为 0） */
+    multiParentSecondaryTargetMismatchTotal: instances.reduce(
+      (n, s) => n + (s.room.stats.multiParentSecondaryTargetMismatch || 0), 0),
+    /**
+     * P4 诊断轨迹：每个节点的冗余边事件（send / commit / conflict / mismatch）。
+     * 与 `rootTrace` 对齐用：只有「同一个 (提议者, 目标, 版本)」两边都有记录，
+     * 才能说这条冗余活边是主播批准过的那一条。
+     */
+    mpTrace: instances.map((s) => ({ p: s.peerIdHex, e: s.room._mpTrace || [] })),
+    /** 主播裁决轨迹（approve / reject-cycle / stale-*） */
+    rootTrace: publisher ? publisher._rootTrace || [] : [],
+    /** 恢复事件数（对照 = 重新选举恢复；实验 = 本地提升恢复）—— 两组同一口径 */
+    parentRecoveryCountTotal: instances.reduce((n, s) => n + (s.room.stats.parentRecoveryCount || 0), 0),
+    parentRecoveryMsMax: Math.max(0, ...instances.map((s) => s.room.stats.parentRecoveryMsMax || 0)),
+    parentRecoveryMsTotal: instances.reduce((n, s) => n + (s.room.stats.parentRecoveryMsTotal || 0), 0),
     // ---- 步骤 3：候选容量信号 ----
     capacitySignal,
     candCapacityItemsWithRoomTotal: instances.reduce((n, s) => n + (s.room.stats.candCapacityItemsWithRoom || 0), 0),
@@ -1038,6 +1134,16 @@ async function main() {
       ok: proposalRoot ? summary.proposalRootLiveEdgesNotApproved === 0 : true,
       detail: `root=${proposalRoot ? 'on' : 'off'} liveEdgesNotApproved=${summary.proposalRootLiveEdgesNotApproved} candidateChildren=${summary.proposalRootCandidateChildren} candidateEdges=${summary.proposalRootCandidateEdges} candidatesAdded=${summary.proposalRootCandidatesTotal} withdraw=${summary.proposalRootWithdrawTotal} routeFailed=${summary.proposalRouteFailedTotal} parentChanged=${summary.parentChangedTotal} skippedUnsupported=${summary.proposalRootSkippedUnsupportedTotal} blockedDirect=${summary.proposalRootBlockedDirectTotal}`,
     },
+    {
+      // P4：**冗余（热备）父边同样是真实的上行边**，
+      // 所以它也必须满足 P1c 的「活边 ⊆ 候选边」——
+      // 如果冗余边可以绕过主播批准就落定，P1c 的真保证在冗余边上就破了。
+      // 范围同上一项：仅本进程内可见的冗余活边（下界）；跨进程核对在合并分析里做。
+      // 多父边关闭时该项自动为真（没有冗余边）。
+      name: 'root 模式下冗余父边同样经主播批准',
+      ok: proposalRoot && multiParent ? summary.secondaryLiveEdgesNotApproved === 0 : true,
+      detail: `root=${proposalRoot ? 'on' : 'off'} multiParent=${multiParent ? 'on' : 'off'} secondaryPeers=${summary.secondaryParentPeers} secondaryEdges=${summary.secondaryEdgeList.length} secondaryNotApproved=${summary.secondaryLiveEdgesNotApproved} sent=${summary.multiParentSecondarySentTotal} accepted=${summary.multiParentSecondaryAcceptedTotal} rejected=${summary.multiParentSecondaryRejectedTotal} committed=${summary.multiParentSecondaryCommittedTotal} timeout=${summary.multiParentSecondaryTimeoutTotal} lost=${summary.multiParentSecondaryLostTotal} broken=${summary.multiParentSecondaryBrokenTotal}`,
+    },
   ]
 
   const report = {
@@ -1052,6 +1158,11 @@ async function main() {
       batchGapMs,
       staggerMs,
       runMs,
+      // 共同停止时刻 / 采样前等待 / 本进程**实际**观察期长度：
+      // 跨进程核对「活边 ⊆ 候选边」时，必须能看出各进程是不是同一时刻采的样。
+      stopAt,
+      settleMs,
+      watchMs: watchEnd - watchStart,
       pubStartDelayMs,
       cacheMaxAgeMs: cacheMaxAgeMs > 0 ? cacheMaxAgeMs : 5000,
       replaceMode,
@@ -1062,6 +1173,7 @@ async function main() {
       ancestorExact,
       proposalMode,
       proposalRoot,
+      multiParent,
       gate,
       chunkSize,
       publishInterval,
@@ -1079,6 +1191,8 @@ async function main() {
       peerId: s.peerIdHex,
       batch: s.batch,
       parent: parentOf.get(s.peerIdHex),
+      /** P4：冗余（热备）父边的对端 peerId（null = 没有冗余边） */
+      secondaryParent: s.room.secondaryParentPeerId ? s.room.secondaryParentPeerId.toString('hex') : null,
       children: childrenCount.get(s.peerIdHex) || 0,
       conns: s.room.conns.size,
       selfSeq: s.room.selfSeq,

@@ -159,6 +159,15 @@ const PROPOSE_TIMEOUT_MS = 2000
  */
 const PROPOSE_SETTLE_MS = 120
 
+/**
+ * P4：建立**冗余父边**的最小尝试间隔（ms）。
+ *
+ * 限频用：选举在每次 STATE / PING 到达时都会触发，
+ * 如果没有限频，冗余要约会变成「提议 -> 超时 -> 再提议」的紧循环
+ * （v1 的教训，见 `_noteProposalReject`）。
+ */
+const MULTI_PARENT_ATTEMPT_INTERVAL_MS = 1000
+
 /** 帧头长度：type(1) + flags(1) + seq(8) + len(4) */
 const FRAME_HEADER = 14
 
@@ -787,6 +796,63 @@ class P2PRoom extends EventEmitter {
     this.proposalRootForcedMode = this.proposalRoot && !this.proposalMode
     if (this.proposalRootForcedMode) this.proposalMode = true
     /**
+     * 第四轮 P4：**多父边 / 冗余上游**（primary + standby 两条父边）。
+     *
+     * 语义（这一轮实现的是「**热备冗余父边**」，不是「双父并行转发」）：
+     *   - `this.parent` 是**主干父边**：负责转发、决定 hop、写在 STATE 的 parentId 里；
+     *   - `this.secondaryParent` 是**冗余父边**：同样要走 P1b/P1c 的批准流程
+     *     （root 模式必须主播批准；非 root 模式走本地两阶段提交），
+     *     但**不参与转发**（对端不把我当下游，我也不用它取媒体）；
+     *   - 主干父边断链时，**本地零等待**把冗余父边提升为主干：
+     *     不重新选举、不重新要约 —— 这条边主播早就批准过，
+     *     所以「活边 ⊆ 主播候选边」仍然成立。
+     *
+     * 为什么默认关闭：
+     *   - 它**改变了拓扑语义**（不再是树，是 DAG）；
+     *   - 「活边 ⊆ 主播候选边」这个前提要**重新核验**（冗余边也是活边）；
+     *   - hop 单调不变量只对**主干边**成立（冗余边可能更远）。
+     * 默认关 = 产品侧行为不变；实验脚本（`scripts/p2p-mesh-scale-test.js
+     * --multi-parent on|off`）**显式**传参，实验组与对照组仍是同一份源码。
+     */
+    this.multiParent =
+      opts.multiParent !== undefined ? !!opts.multiParent : process.env.P2P_MULTI_PARENT === '1'
+    /** 冗余父边（热备）：连接（null = 当前没有冗余父边） */
+    this.secondaryParent = null
+    /** 冗余父边（热备）：对端 peerId */
+    this.secondaryParentPeerId = null
+    /**
+     * 在途的**冗余**要约。
+     *
+     * 与主干要约（`_proposalPending`）**分开记账**，但版本号共用同一个
+     * 单调计数器 `_proposalVersion` —— 这样「版本」全局唯一，
+     * 回应回来时能唯一地配对到正确的槽位（见 `_handleProposalResult`）。
+     */
+    this._secondaryProposal = null
+    this._secondaryProposalTimer = null
+    /** 上次尝试建立冗余父边的时刻（限频用，避免每次 STATE 都重发要约） */
+    this._secondaryLastAttemptAt = 0
+    /**
+     * 主干父边断链的时刻（ms；0 = 当前没有「待恢复」的断链）。
+     * 用来量化「上游断链后的恢复延迟」——**对照与实验两组用同一套口径**，
+     * 差别只在恢复是「重新选举」还是「本地提升冗余边」。
+     */
+    this._parentLostAt = 0
+    /**
+     * P4 诊断轨迹：**冗余父边**的关键事件（发出要约 / 落定 / 收到不匹配的回应）。
+     *
+     * 用途：跨进程核对「活边 ⊆ 主播候选边」时，如果发现某条冗余活边
+     * 不在主播候选集里，需要能对齐「这条边是谁批准的（版本号）」与
+     * 「这条边是谁落定的（版本号）」——只有版本号能对上，才说明是**同一个要约**。
+     *
+     * 纯诊断用：环形缓冲（有界），不影响协议与判定。
+     */
+    this._mpTrace = []
+    /**
+     * P1c 诊断轨迹：**主播裁决**记录（提议者 / 目标 / 版本 / 裁决结果）。
+     * 与 `_mpTrace` 对齐用，语义同上。
+     */
+    this._rootTrace = []
+    /**
      * P1c 的在途路由表：key = `proposerHex#version` -> { downConn, at }。
      * 中转节点把要约往上转时记下「这条要约是从哪条连接来的」，
      * 决定回程时按这条连接**向下**转发。
@@ -1227,6 +1293,46 @@ class P2PRoom extends EventEmitter {
       proposalRootSkippedUnsupported: 0,
       /** root 模式下「未批准直连成边」的旁路被拦下的次数（应为 0） */
       proposalRootBlockedDirect: 0,
+      // ── 第四轮 P4：多父边 / 冗余上游 ─────────────────────────
+      /** 冗余父边的要约发出数 */
+      multiParentSecondarySent: 0,
+      /** 冗余父边的要约被接受数 */
+      multiParentSecondaryAccepted: 0,
+      /** 冗余父边的要约被拒数 */
+      multiParentSecondaryRejected: 0,
+      /** 冗余要约超时（没人应答）数 */
+      multiParentSecondaryTimeout: 0,
+      /** 冗余父边**落定**数（真正持有一条冗余父边的次数） */
+      multiParentSecondaryCommitted: 0,
+      /**
+       * 冗余边与**主干边撞车**（同一个对端既是主干又是冗余）的拒绝次数。
+       * 成因：选候选时排除的是「当时」的主干，主干之后可能换人。
+       */
+      multiParentSecondaryConflictPrimary: 0,
+      /**
+       * 冗余边的回应**对不上目标**（回应的到达连接上的对端 ≠ 我发要约的对端），
+       * 因此拒绝落定的次数。理论上应为 0 —— 非 0 说明存在「回应串台」。
+       */
+      multiParentSecondaryTargetMismatch: 0,
+      /** 冗余父边断链丢失数 */
+      multiParentSecondaryLost: 0,
+      /** 冗余父边因「在环上」被主动拆掉的次数（祖先守卫自愈） */
+      multiParentSecondaryBroken: 0,
+      /** 冗余父边被**提升**为主干的次数 */
+      multiParentPromoted: 0,
+      /** 提升耗时合计（ms；从主干断链到提升完成） */
+      multiParentPromotionMsTotal: 0,
+      /** 提升耗时最大（ms） */
+      multiParentPromotionMsMax: 0,
+      /**
+       * 主干父边断链后的**恢复**事件数（重新落定 或 提升冗余边，两种机制都算）。
+       * 对照组（多父关）= 重新选举的恢复；实验组（多父开）= 本地提升的恢复。
+       */
+      parentRecoveryCount: 0,
+      /** 恢复延迟合计（ms） */
+      parentRecoveryMsTotal: 0,
+      /** 恢复延迟最大（ms） */
+      parentRecoveryMsMax: 0,
     }
     /** 踢人事件明细（诊断用，环形截断） */
     this.evictEvents = []
@@ -2339,13 +2445,33 @@ class P2PRoom extends EventEmitter {
       }
       if (peer.pk) this.peerByPub.delete(peer.pk.toString('hex'))
       if (this.parent === conn) {
-        // 上游断了 -> 我在树里的位置作废，重新选举。
-        // hop 必须一起清成 HOP_UNKNOWN，否则「只接受更近的上游」的规则
-        // 会让这个 peer 再也选不到新上游（永远没有比旧 hop 更近的了）。
-        this.parent = null
-        this.parentPeerId = null
-        this.hop = HOP_UNKNOWN
-        this._electParent()
+        // 上游断了 -> 我在树里的位置作废。
+        // 记下断链时刻：**对照与实验两组用同一套口径**量化「恢复延迟」
+        // （对照组 = 重新选举的恢复；实验组 = 本地提升冗余边的恢复）。
+        this._parentLostAt = Date.now()
+        // P4：冗余父边还在（连接没断）-> **本地零等待提升**，不重新选举。
+        // 这条边早就经过批准流程（root 模式下主播批准过），
+        // 所以提升之后「活边 ⊆ 主播候选边」依然成立。
+        if (this.multiParent && this.secondaryParent && this.conns.has(this.secondaryParent)) {
+          this._promoteSecondaryParent()
+        } else {
+          // 没有可提升的冗余边 -> 走原来的重新选举路径。
+          // hop 必须一起清成 HOP_UNKNOWN，否则「只接受更近的上游」的规则
+          // 会让这个 peer 再也选不到新上游（永远没有比旧 hop 更近的了）。
+          this.parent = null
+          this.parentPeerId = null
+          this.hop = HOP_UNKNOWN
+          this._electParent()
+        }
+      }
+      if (this.secondaryParent === conn) {
+        // 冗余父边断了：只是少了一条备份（主干还在）-> 主干不动。
+        this.secondaryParent = null
+        this.secondaryParentPeerId = null
+        this.stats.multiParentSecondaryLost += 1
+        this._refreshAncestorBloom()
+        this._refreshAncestorSet()
+        this._broadcastChainChange()
       }
       this.children.delete(conn)
       this.pendingBootstrap.delete(conn)
@@ -3017,22 +3143,47 @@ class P2PRoom extends EventEmitter {
     // 拆环规则（必须全局唯一，否则所有节点同时断边会把树拆散）：
     // **环上 peerId 最大的那个节点断掉自己的父边**，其余节点照常。
     // peerId 是全局唯一且不可变的，所以每个节点独立算出的「最大者」是同一个。
-    const cycle = this._detectParentCycle()
-    if (cycle) {
+    const found = this._findParentCycle()
+    if (found) {
       this.stats.parentCycleDetected += 1
       let maxId = null
-      for (const id of cycle) if (maxId === null || id > maxId) maxId = id
+      for (const id of found.cycle) if (maxId === null || id > maxId) maxId = id
       if (maxId === this.peerId.toString('hex')) {
-        this.stats.parentCycleBroken += 1
-        if (this.parent) this.children.delete(this.parent)
-        this.parent = null
-        this.parentPeerId = null
-        this.hop = HOP_UNKNOWN
+        if (found.source === 'secondary') {
+          // 成环的是**冗余**边 -> 断冗余边（主干不动）。
+          // （断主干会把一条健康的主干边一起断掉，恢复成本反而更高。）
+          this.stats.parentCycleBroken += 1
+          this.stats.multiParentSecondaryBroken += 1
+          this.stats.multiParentSecondaryLost += 1
+          this.secondaryParent = null
+          this.secondaryParentPeerId = null
+        } else {
+          this.stats.parentCycleBroken += 1
+          if (this.parent) this.children.delete(this.parent)
+          this.parent = null
+          this.parentPeerId = null
+          this.hop = HOP_UNKNOWN
+        }
         this._refreshAncestorBloom()
         this._refreshAncestorSet()
         this._broadcastChainChange()
       }
     }
+  }
+
+  /**
+   * 我当前持有的**全部**父边连接（主干 + 冗余）。
+   *
+   * P4 引入冗余父边后，「我的上游」不再唯一：祖先集合、环检测、
+   * 断链自愈都要按**并集**口径算 —— 少算一条边 = 漏报 = 可能漏掉一条成环边。
+   *
+   * @returns {Array} 连接数组（先主干、后冗余；不含重复项）
+   */
+  _parentConns() {
+    const out = []
+    if (this.parent) out.push(this.parent)
+    if (this.secondaryParent && this.secondaryParent !== this.parent) out.push(this.secondaryParent)
+    return out
   }
 
   /**
@@ -3059,8 +3210,11 @@ class P2PRoom extends EventEmitter {
   _refreshAncestorBloom() {
     const next = Buffer.alloc(ANCESTOR_BLOOM_BYTES)
     _bloomAdd(next, this.peerId)
-    if (this.parent) {
-      const pp = this.peers.get(this.parent)
+    // P4：按**并集**口径遍历我持有的全部父边（主干 + 冗余）。
+    // 冗余边也是一条真实的上行边，它带来的祖先同样是我的祖先；
+    // 少算一条边 = 漏报 = 可能漏掉一条成环边，所以必须并进来。
+    for (const conn of this._parentConns()) {
+      const pp = this.peers.get(conn)
       if (pp && pp.ancestorBloom) {
         for (let i = 0; i < ANCESTOR_BLOOM_BYTES; i++) next[i] |= pp.ancestorBloom[i]
       }
@@ -3122,8 +3276,27 @@ class P2PRoom extends EventEmitter {
       this.ancestorSetTruncated = false
       return changed
     }
-    const parentPeer = this.parent ? this.peers.get(this.parent) : null
-    const parentSet = parentPeer ? parentPeer.ancestorSet : null
+    // P4：我可能同时持有**两条**父边（主干 + 冗余），祖先集合按**并集**算。
+    // 冗余边也是一条真实的上行边，它带来的祖先同样是我的祖先 ——
+    // 少算一条边 = 漏报 = 可能漏判一条成环边。
+    const conns = this._parentConns()
+    const parentSets = []
+    let anyTruncated = false
+    for (const conn of conns) {
+      const pp = this.peers.get(conn)
+      const set = pp ? pp.ancestorSet : null
+      if (!set) {
+        // 有一条父边拿不到精确集合 -> 我的精确集合**不可知** -> 整体置 null
+        // （判定退回 Bloom：宁可误报，不能漏报）
+        const changed = this.ancestorSet !== null
+        this.ancestorSet = null
+        this.ancestorSetTruncated = false
+        if (changed) this.stats.ancestorSetChanged += 1
+        return changed
+      }
+      if (pp && pp.ancestorSetTruncated) anyTruncated = true
+      parentSets.push(set)
+    }
     // 没有上游：我可能是主播（集合 = 只有我自己），
     // 也可能是**掉线的 peer**（此时我的祖先链不可知 -> 集合必须为 null，
     // 不能谎报「只有我自己」，否则下游会拿着一个不完整的祖先集合做判定）。
@@ -3131,14 +3304,6 @@ class P2PRoom extends EventEmitter {
       const next = this.role === 'pub' ? [ _ancestorKey(this.peerId) ] : null
       const changed = !next || !this.ancestorSet || next.length !== this.ancestorSet.length
       this.ancestorSet = next
-      this.ancestorSetTruncated = false
-      if (changed) this.stats.ancestorSetChanged += 1
-      return changed
-    }
-    // 有上游但上游不支持精确集合 -> 我的精确集合不可用
-    if (!parentSet) {
-      const changed = this.ancestorSet !== null
-      this.ancestorSet = null
       this.ancestorSetTruncated = false
       if (changed) this.stats.ancestorSetChanged += 1
       return changed
@@ -3153,13 +3318,15 @@ class P2PRoom extends EventEmitter {
       next.push(fp)
     }
     push(_ancestorKey(this.peerId))
-    if (parentSet) for (const fp of parentSet) push(fp)
+    for (const ps of parentSets) for (const fp of ps) push(fp)
     // 超上限 -> 截断（截断的集合不参与判定）
     let truncated = false
     if (next.length > ANCESTOR_SET_MAX) {
       next.length = ANCESTOR_SET_MAX
       truncated = true
     }
+    // 上游的集合本身被截断 -> 我的集合也**不完整** -> 一并标记截断
+    if (anyTruncated) truncated = true
     let changed = true
     if (this.ancestorSet && this.ancestorSet.length === next.length && !truncated && !this.ancestorSetTruncated) {
       changed = false
@@ -3207,12 +3374,46 @@ class P2PRoom extends EventEmitter {
   /**
    * 沿我看得见的父链走一遍，看是不是走回我自己（= 父边成环）。
    *
+   * P4：父边可能不止一条（主干 + 冗余热备）-> **并集口径**：
+   * 主干链和冗余链各自走一遍，任一条成环都算成环。
+   * （只查主干 = 漏报冗余边成环。）
+   *
    * @returns {string[]|null} 环上成员的 peerId（hex）列表，不成环返回 null。
    *
    * 只作诊断 + 确定性拆环用（链断在我 peer 表之外时看不见，判断不了）。
    */
   _detectParentCycle() {
-    if (!this.parent || !this.parentPeerId) return null
+    const found = this._findParentCycle()
+    return found ? found.cycle : null
+  }
+
+  /**
+   * 找出成环的父链，并标明是**哪一条**父边（'main' / 'secondary'）。
+   *
+   * 为什么要区分：确定性拆环规则是「环上 peerId 最大的那个节点断掉自己的父边」。
+   * 如果成环的是**冗余**边，断的应该是冗余边 —— 断主干会把一条健康的主干边
+   * 一起断掉（恢复成本反而更高）。
+   *
+   * @returns {{cycle: string[], source: 'main'|'secondary'}|null}
+   */
+  _findParentCycle() {
+    const main = this._detectParentCycleFrom(this.parentPeerId)
+    if (main) return { cycle: main, source: 'main' }
+    if (this.multiParent && this.secondaryParentPeerId) {
+      const sec = this._detectParentCycleFrom(this.secondaryParentPeerId)
+      if (sec) return { cycle: sec, source: 'secondary' }
+    }
+    return null
+  }
+
+  /**
+   * 从指定的上游 peerId 出发，沿可见父链走一圈看是否回到自己。
+   *
+   * @param {Buffer|null} startPeerId 起始上游（null = 没有父边）
+   * @returns {string[]|null} 环上成员（hex），不成环返回 null
+   */
+  _detectParentCycleFrom(startPeerId) {
+    if (!startPeerId) return null
     const byId = new Map()
     for (const [, p] of this.peers) {
       if (p.id && p.id.length === 8) byId.set(p.id.toString('hex'), p)
@@ -3220,7 +3421,7 @@ class P2PRoom extends EventEmitter {
     const meHex = this.peerId.toString('hex')
     const chain = []
     const seen = new Set()
-    let cur = this.parentPeerId.toString('hex')
+    let cur = startPeerId.toString('hex')
     let depth = 0
     while (cur && depth++ < 64) {
       if (cur === meHex) return chain.concat([meHex])
@@ -3270,6 +3471,24 @@ class P2PRoom extends EventEmitter {
         this._refreshAncestorSet()
       }
     }
+    // P4 自愈：如果**冗余父边**的祖先集合里已经包含我 -> 这条边在环上
+    // -> 主动断开它（主干不动：主干是转发主干，冗余边只是备份）。
+    //
+    // 判定口径**与主干完全一致**（`_wouldFormCycle`）：
+    // 优先用精确祖先集合；只有对端不支持 / 已截断才退回 Bloom。
+    // 之前这里只认精确集合 -> 对端只给 Bloom 时会漏掉成环的冗余边。
+    if (this.multiParent && this.secondaryParent) {
+      const sp = this.peers.get(this.secondaryParent)
+      if (this._wouldFormCycle(sp)) {
+        this.stats.multiParentSecondaryBroken += 1
+        this.stats.multiParentSecondaryLost += 1
+        this.secondaryParent = null
+        this.secondaryParentPeerId = null
+        this._refreshAncestorBloom()
+        this._refreshAncestorSet()
+        this._broadcastChainChange()
+      }
+    }
     // 先把候选上游按「hop 升序、同跳按 peerId 升序」排好，
     // 再逐个尝试：被祖先集合守卫拦下的候选**跳过**，继续试下一个。
     // （守卫拦下的是「选它就成环」的候选；跳过它不等于放弃选举。）
@@ -3277,6 +3496,9 @@ class P2PRoom extends EventEmitter {
     for (const [conn, p] of this.peers) {
       if (!p.id || p.id.length !== 8) continue
       if (Buffer.compare(p.id, this.peerId) === 0) continue
+      // P4：冗余父边**不参与主干选举** —— 它是一条已经持有的边，
+      // 主干要换就换（走正常的要约/批准流程），不靠「把备份直接顶上来」。
+      if (this.multiParent && conn === this.secondaryParent) continue
       // 对端已经选了我做上游 -> 它是我的下游，不能同时当我的上游
       if (p.parentId && this.peerId.equals(p.parentId)) continue
       const ch = p.role === 'pub' ? 0 : p.hop
@@ -3329,6 +3551,8 @@ class P2PRoom extends EventEmitter {
         this.hop = newHop
         this._broadcastState()
       }
+      // P4：主干没换 -> 顺手看看能不能挂一条冗余父边（限频会挡住连续尝试）
+      this._maybeElectSecondaryParent()
       return
     }
     // 换上游只接受「不比我更远」的上游：
@@ -3409,6 +3633,8 @@ class P2PRoom extends EventEmitter {
     // 选到上游了 -> 主动要 init 就该问它（它是最可能直接给得出 init 的那个）。
     // 注意这里**不重置**尝试次数：退避档位跨触发点累计，避免每次换上游都从最快档重来。
     this._maybeRequestInit()
+    // P4：主干已定 -> 尝试挂一条**冗余父边**（热备）
+    this._maybeElectSecondaryParent()
   }
 
   // ══════════════════════════════════════════════════════════════
@@ -3593,11 +3819,17 @@ class P2PRoom extends EventEmitter {
     const seen = this._proposalSeen.get(theirHex) || 0
     if (version <= seen) {
       this.stats.proposalStale += 1
+      if (this.role === 'pub') {
+        this._tracePush(this._rootTrace, { k: 'stale-seen', p: theirHex, t: targetId.toString('hex'), v: version }, 3000)
+      }
       return
     }
     const withdrawn = this._proposalWithdrawn.get(theirHex) || 0
     if (version <= withdrawn) {
       this.stats.proposalStale += 1
+      if (this.role === 'pub') {
+        this._tracePush(this._rootTrace, { k: 'stale-withdrawn', p: theirHex, t: targetId.toString('hex'), v: version }, 3000)
+      }
       return
     }
     // CI-5（链版本）：不得比我见过的该对端最高链版本更旧（回退 = 陈旧视图）
@@ -3656,11 +3888,17 @@ class P2PRoom extends EventEmitter {
     const seen = this._proposalSeen.get(theirHex) || 0
     if (version <= seen) {
       this.stats.proposalStale += 1
+      if (this.role === 'pub') {
+        this._tracePush(this._rootTrace, { k: 'stale-seen', p: theirHex, t: targetId.toString('hex'), v: version }, 3000)
+      }
       return
     }
     const withdrawn = this._proposalWithdrawn.get(theirHex) || 0
     if (version <= withdrawn) {
       this.stats.proposalStale += 1
+      if (this.role === 'pub') {
+        this._tracePush(this._rootTrace, { k: 'stale-withdrawn', p: theirHex, t: targetId.toString('hex'), v: version }, 3000)
+      }
       return
     }
     const chainSeen = this._proposalChainSeen.get(theirHex) || 0
@@ -3760,6 +3998,7 @@ class P2PRoom extends EventEmitter {
       this._sendProposalResult(conn, proposerId, version, PROPOSE_REJECT, PROPOSE_REASON_CYCLE)
       this.stats.proposalRootRejected += 1
       this.stats.proposalRootRejectedCycle += 1
+      this._tracePush(this._rootTrace, { k: 'reject-cycle', p: proposerHex, t: targetHex, v: version }, 3000)
       return
     }
     // 批准：把 (提议者 -> 目标) 加进候选边集合（超集语义：只增不删）
@@ -3780,6 +4019,7 @@ class P2PRoom extends EventEmitter {
     vmap.set(version, targetHex)
     this._sendProposalResult(conn, proposerId, version, PROPOSE_ACCEPT, PROPOSE_REASON_NONE)
     this.stats.proposalRootApproved += 1
+    this._tracePush(this._rootTrace, { k: 'approve', p: proposerHex, t: targetHex, v: version }, 3000)
   }
 
   /**
@@ -3849,23 +4089,45 @@ class P2PRoom extends EventEmitter {
     if (refHex === this.peerId.toString('hex')) {
       // 这是对我**自己**发出的要约的回应
       const p = this._proposalPending
-      if (!p || p.version !== version) return // 陈旧 / 无关的回应
-      if (this._proposalTimer) {
-        clearTimeout(this._proposalTimer)
-        this._proposalTimer = null
+      const sp = this._secondaryProposal
+      // P4：冗余父边的要约**版本不同**（版本号全局唯一）-> 先按版本配对槽位。
+      if (p && p.version === version) {
+        if (this._proposalTimer) {
+          clearTimeout(this._proposalTimer)
+          this._proposalTimer = null
+        }
+        if (action === PROPOSE_ACCEPT) {
+          this._proposalPending = null
+          this._commitParent(conn, p.id)
+        } else if (action === PROPOSE_REJECT) {
+          this._proposalPending = null
+          this.stats.proposalRejectReceived += 1
+          if (reason === PROPOSE_REASON_MUTUAL) this.stats.proposalRejectedMutual += 1
+          // 被拒 -> 退避后换一个候选（父边仍然没有落定）
+          this._noteProposalReject()
+          this._electParent()
+        }
+        return
       }
-      if (action === PROPOSE_ACCEPT) {
-        this._proposalPending = null
-        this._commitParent(conn, p.id)
-      } else if (action === PROPOSE_REJECT) {
-        this._proposalPending = null
-        this.stats.proposalRejectReceived += 1
-        if (reason === PROPOSE_REASON_MUTUAL) this.stats.proposalRejectedMutual += 1
-        // 被拒 -> 退避后换一个候选（父边仍然没有落定）
-        this._noteProposalReject()
-        this._electParent()
+      if (sp && sp.version === version) {
+        if (this._secondaryProposalTimer) {
+          clearTimeout(this._secondaryProposalTimer)
+          this._secondaryProposalTimer = null
+        }
+        if (action === PROPOSE_ACCEPT) {
+          this._secondaryProposal = null
+          this.stats.multiParentSecondaryAccepted += 1
+          this._commitSecondaryParent(conn, sp.id, sp.version)
+        } else if (action === PROPOSE_REJECT) {
+          this._secondaryProposal = null
+          this.stats.multiParentSecondaryRejected += 1
+          // 被拒 -> 退避后换个候选再试（否则这条冗余边永远补不上，
+          // 「断链时零等待提升」这个收益就没有前提了）。
+          this._scheduleElectRetry()
+        }
+        return
       }
-      return
+      return // 陈旧 / 无关的回应
     }
     // P1c：中转节点收到主播的决定 -> **原路向下**转发给我下面那个节点
     if (action === PROPOSE_ACCEPT || action === PROPOSE_REJECT) {
@@ -4036,6 +4298,11 @@ class P2PRoom extends EventEmitter {
     this._refreshAncestorBloom()
     this._refreshAncestorSet()
     this.stats.proposalCommitted += 1
+    // 恢复口径（**对照与实验两组同一套**）：
+    // 如果之前刚断过主干父边，这次落定就是「恢复」-> 记下断链到恢复的耗时。
+    // 对照组（多父关）走这里 = 重新选举的恢复延迟；
+    // 实验组（多父开）大多走 `_promoteSecondaryParent`（零等待）。
+    if (this._parentLostAt) this._noteParentRecovery(Date.now() - this._parentLostAt)
     // 落定成功 -> 退避复位（下次遇到问题从最小档重新退避）
     this._proposalBackoffMs = 0
     this._proposalBackoffUntil = 0
@@ -4044,7 +4311,247 @@ class P2PRoom extends EventEmitter {
     // （链是防环判定的依据，晚 200 ms 可能让下游拿着陈旧的链拍板）。
     this._sendState(conn)
     this._broadcastStateNow()
+    // P4：主干已定 -> 顺手尝试挂一条**冗余父边**（热备）。
+    this._maybeElectSecondaryParent()
     this._maybeRequestInit()
+  }
+
+  /**
+   * 记一次「上游断链 -> 恢复」的耗时（两组共用口径）。
+   *
+   * @param {number} ms 从主干断链到恢复完成的毫秒数
+   */
+  _noteParentRecovery(ms) {
+    this._parentLostAt = 0
+    this.stats.parentRecoveryCount += 1
+    this.stats.parentRecoveryMsTotal += ms
+    if (ms > this.stats.parentRecoveryMsMax) this.stats.parentRecoveryMsMax = ms
+  }
+
+  /**
+   * P4：**冗余父边落定**（收到 ACCEPT）。
+   *
+   * 与 `_commitParent` 的三点区别（必须说清楚，否则语义会被误读）：
+   *   1) **不改变 hop**：hop 描述的是「主干链」的位置。
+   *      把冗余边算进 hop 会破坏「child.hop = parent.hop + 1」这条不变量。
+   *   2) **不改 STATE 的 parentId**：对端因此**不会**把我当下游，
+   *      我也**不从它取媒体** —— 冗余边是「热备」，不是第二条数据通路。
+   *      （P4-b「活跃双父并行转发」是另一件事，本轮**没做**。）
+   *   3) **必须刷新祖先集合**（并集口径变了）并广播给下游 ——
+   *      否则下游拿着陈旧的祖先集合做防环判定，可能漏判一条成环边。
+   *
+   * @returns {boolean} 是否落定成功
+   */
+  _commitSecondaryParent(conn, id, version = 0) {
+    if (!this.multiParent) return false
+    if (!conn || !this.conns.has(conn)) return false
+    const idHex = Buffer.from(id).toString('hex')
+    const connHex = this._connPeerHex(conn)
+    // P4 修正一：冗余边**不能**和主干边指向同一个对端。
+    // 同一个 peer 同时是主干和冗余 = 其实没有冗余（断链时没有第二条可提升的边），
+    // 而且会让「冗余活边 ⊆ 候选边」的核对口径自相矛盾（一条边既是主干又是冗余）。
+    // 成因：选候选时排除的是**当时**的主干，主干之后可能换人。
+    if (this.parent === conn || (this.parentPeerId && this.parentPeerId.toString('hex') === idHex)) {
+      this.stats.multiParentSecondaryConflictPrimary += 1
+      this._tracePush(this._mpTrace, { k: 'conflict', t: idHex, v: version, c: connHex }, 400)
+      return false
+    }
+    // P4 修正二：回应的到达连接上的对端，必须就是我发要约的那个对端。
+    // 不一致 = 这条回应不是「我要约的那条」的回应 -> 拒绝落定（否则会落定一条
+    // 主播没有批准过的边，「活边 ⊆ 候选边」失效）。
+    if (connHex && connHex !== idHex) {
+      this.stats.multiParentSecondaryTargetMismatch += 1
+      this._tracePush(this._mpTrace, { k: 'mismatch', t: idHex, v: version, c: connHex }, 400)
+      return false
+    }
+    this.secondaryParent = conn
+    this.secondaryParentPeerId = Buffer.from(id)
+    this.stats.multiParentSecondaryCommitted += 1
+    this._tracePush(this._mpTrace, { k: 'commit', t: idHex, v: version, c: connHex }, 400)
+    const changedBloom = this._refreshAncestorBloom()
+    const changedSet = this._refreshAncestorSet()
+    if (changedBloom || changedSet) this._broadcastChainChange()
+    // 让对端知道「我的祖先集合变了」（我的 hop 没变，parentId 也没变）
+    this._sendState(conn)
+    return true
+  }
+
+  /**
+   * P4：把**冗余父边提升为主干父边**。
+   *
+   * 这是 P4 的核心收益点：**零等待**。
+   * 不重新选举、不重新要约、不等主播 —— 这条边早就批准过了
+   * （root 模式下主播批准过；非 root 模式本地两阶段批准过），
+   * 所以提升之后「活边 ⊆ 主播候选边」依然成立。
+   *
+   * 提升后必须做的事：
+   *   - hop := 新主干自报的 hop + 1（主干不变量重新成立）；
+   *   - 给新主干发 STATE（parentId = 它）-> 它才会把我当下游、开始给我转发；
+   *   - 广播状态（hop 变了）+ 广播链变化（祖先集合变了）。
+   *
+   * @param {boolean} countRecovery 是否计入「恢复延迟」口径（断链恢复 = true；
+   *   其它原因（例如主动切到更近的冗余边）= false）
+   * @returns {boolean} 是否提升成功
+   */
+  _promoteSecondaryParent(countRecovery = true) {
+    const conn = this.secondaryParent
+    if (!conn || !this.conns.has(conn)) return false
+    const peer = this.peers.get(conn)
+    const id = this.secondaryParentPeerId
+    this.secondaryParent = null
+    this.secondaryParentPeerId = null
+    this.parent = conn
+    this.parentPeerId = Buffer.from(id)
+    const ph = peer ? peer.hop : HOP_UNKNOWN
+    this.hop = ph === undefined || ph === HOP_UNKNOWN ? HOP_UNKNOWN : ph + 1
+    this.stats.multiParentPromoted += 1
+    const ms = this._parentLostAt ? Date.now() - this._parentLostAt : 0
+    this.stats.multiParentPromotionMsTotal += ms
+    if (ms > this.stats.multiParentPromotionMsMax) this.stats.multiParentPromotionMsMax = ms
+    if (countRecovery && this._parentLostAt) this._noteParentRecovery(ms)
+    const changedBloom = this._refreshAncestorBloom()
+    const changedSet = this._refreshAncestorSet()
+    // 告诉新主干「我现在是它的下游」（它才会开始给我转发）
+    this._sendState(conn)
+    this._broadcastStateNow()
+    if (changedBloom || changedSet) this._broadcastChainChange()
+    // 主干换人了 -> 顺手再挂一条冗余边（限频会挡住连续尝试）
+    this._maybeElectSecondaryParent()
+    this._maybeRequestInit()
+    return true
+  }
+
+  /**
+   * 取某条连接上对端的 peerId（hex）；未知返回 null。
+   * @param {object} conn
+   * @returns {string|null}
+   */
+  _connPeerHex(conn) {
+    const p = conn ? this.peers.get(conn) : null
+    return p && p.id ? p.id.toString('hex') : null
+  }
+
+  /**
+   * 追加一条诊断轨迹（环形缓冲，有界；纯诊断，不影响判定）。
+   * @param {Array} buf 轨迹缓冲
+   * @param {object} ev 事件
+   * @param {number} cap 上限
+   */
+  _tracePush(buf, ev, cap) {
+    buf.push(ev)
+    if (buf.length > cap) buf.splice(0, buf.length - cap)
+  }
+
+  /**
+   * P4：向一个候选发出**冗余父边**的要约。
+   *
+   * 与主干要约**分开记账**（`_secondaryProposal`），但版本号共用
+   * `_proposalVersion` —— 版本全局唯一，回应回来时能唯一配对到正确槽位。
+   *
+   * 限频：`_secondaryLastAttemptAt` 保证不会因为「每次 STATE 都触发选举」
+   * 而反复发要约（那会变成紧循环 —— v1 的教训）。
+   *
+   * @returns {boolean} 是否发出
+   */
+  _sendSecondaryProposal(cand) {    if (!this.multiParent) return false
+    const conn = cand.conn
+    if (!conn || !this.conns.has(conn)) return false
+    if (this.secondaryParent === conn) return true
+    if (this._secondaryProposal && this._secondaryProposal.conn === conn) return true
+    const now = Date.now()
+    if (now - this._secondaryLastAttemptAt < MULTI_PARENT_ATTEMPT_INTERVAL_MS) return false
+    this._secondaryLastAttemptAt = now
+    this._proposalVersion = (this._proposalVersion + 1) >>> 0
+    if (this._proposalVersion === 0) this._proposalVersion = 1
+    const version = this._proposalVersion
+    const chain = this.ancestorSet && !this.ancestorSetTruncated ? this.ancestorSet.slice() : []
+    const payload = Buffer.alloc(25 + chain.length * ANCESTOR_SET_ENTRY_LEN)
+    this.peerId.copy(payload, 0)
+    Buffer.from(cand.id).copy(payload, 8)
+    payload.writeUInt32BE(version, 16)
+    payload.writeUInt32BE(this._chainVersion >>> 0, 20)
+    payload[24] = chain.length
+    for (let i = 0; i < chain.length; i++) {
+      chain[i].copy(payload, 25 + i * ANCESTOR_SET_ENTRY_LEN)
+    }
+    if (!this._writeFrame(conn, FRAME_PROPOSE, 0, this.selfSeq, payload)) return false
+    this._secondaryProposal = { conn, id: Buffer.from(cand.id), version, at: now }
+    this.stats.multiParentSecondarySent += 1
+    this._tracePush(this._mpTrace, {
+      k: 'send',
+      t: Buffer.from(cand.id).toString('hex'),
+      v: version,
+      c: this._connPeerHex(conn),
+    }, 400)
+    this._armSecondaryProposalTimer()
+    return true
+  }
+
+  /** 撤回冗余父边的要约（超时） */
+  _withdrawSecondaryProposal(why) {
+    const p = this._secondaryProposal
+    if (!p) return
+    this._secondaryProposal = null
+    if (this._secondaryProposalTimer) {
+      clearTimeout(this._secondaryProposalTimer)
+      this._secondaryProposalTimer = null
+    }
+    this._sendProposalResult(p.conn, this.peerId, p.version, PROPOSE_WITHDRAW,
+      why === 'timeout' ? PROPOSE_REASON_TIMEOUT : PROPOSE_REASON_NONE)
+    if (why === 'timeout') this.stats.multiParentSecondaryTimeout += 1
+  }
+
+  /** 冗余要约超时：撤回并重新触发选举（限频会挡住连续尝试） */
+  _armSecondaryProposalTimer() {
+    if (this._secondaryProposalTimer) clearTimeout(this._secondaryProposalTimer)
+    this._secondaryProposalTimer = setTimeout(() => {
+      this._secondaryProposalTimer = null
+      if (!this._secondaryProposal) return
+      this._withdrawSecondaryProposal('timeout')
+      this._scheduleElectRetry()
+    }, PROPOSE_TIMEOUT_MS)
+    if (this._secondaryProposalTimer.unref) this._secondaryProposalTimer.unref()
+  }
+
+  /**
+   * P4：尝试建立一条**冗余父边**（热备）。
+   *
+   * 选谁：**除主干外的次优候选**（hop 升序、同跳按 peerId 升序）。
+   * 与主干选举用同一套守卫：
+   *   - 祖先守卫（选它会不会成环）；
+   *   - root 模式下必须支持两阶段提交（否则拿不到主播批准）。
+   *
+   * 不试的情况：没有主干 / 已经有冗余边 / 冗余要约在飞 / 限频未到 / 没有候选。
+   *
+   * @returns {boolean} 是否发出了冗余要约
+   */
+  _maybeElectSecondaryParent() {
+    if (!this.multiParent) return false
+    if (!this.parent) return false
+    if (this.secondaryParent) return false
+    if (this._secondaryProposal) return false
+    const cands = []
+    for (const [conn, p] of this.peers) {
+      if (!p.id || p.id.length !== 8) continue
+      if (conn === this.parent) continue
+      if (conn === this.secondaryParent) continue
+      if (Buffer.compare(p.id, this.peerId) === 0) continue
+      // 对端已经选了我做上游 -> 它是我的下游，不能同时当我的上游
+      if (p.parentId && this.peerId.equals(p.parentId)) continue
+      const ch = p.role === 'pub' ? 0 : p.hop
+      if (ch === HOP_UNKNOWN) continue
+      cands.push({ conn, id: p.id, hop: ch, peer: p })
+    }
+    cands.sort((a, b) => (a.hop - b.hop) || Buffer.compare(a.id, b.id))
+    for (const c of cands) {
+      if (this._wouldFormCycle(c.peer)) continue
+      if (this.proposalRoot && !c.peer.proposalSupported) {
+        this.stats.proposalRootSkippedUnsupported += 1
+        continue
+      }
+      return this._sendSecondaryProposal(c)
+    }
+    return false
   }
 
   /**
@@ -4924,6 +5431,12 @@ class P2PRoom extends EventEmitter {
       clearTimeout(this._proposalDecisionTimer)
       this._proposalDecisionTimer = null
     }
+    // P4：冗余父边的在途要约定时器也要收（否则进程可能挂着不退出）
+    if (this._secondaryProposalTimer) {
+      clearTimeout(this._secondaryProposalTimer)
+      this._secondaryProposalTimer = null
+    }
+    this._secondaryProposal = null
     this._cancelInitRequest()
     try {
       if (this.swarm) await this.swarm.leave(this.topic)
