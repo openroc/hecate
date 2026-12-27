@@ -1629,16 +1629,54 @@ async function testProposalRootV2() {
         `candidates=${root.stats.proposalRootCandidates}`
     )
 
-    // T10.7：撤回**不删候选边**（v2 的 soundness 关键：只增不删）
-    const candBefore = root.stats.proposalRootCandidates
-    root._rootWithdraw(a.peerId.toString('hex'), a._proposalVersion)
+    // T10.7：第五轮 2-c 起，撤回**驱动淘汰**（不再是「只记账不删边」）
+    //
+    // 判据：一条候选边只有当它的**所有版本**都被提议方自己撤回过时，
+    // 才证明「它绝不可能落定」-> 可以从候选集合里淘汰；
+    // 只要还有一个版本没被撤回（可能还活着）-> 必须保留。
+    //
+    // 前提（协议层保证）：提议方**落定**后会清掉 pending，不会再撤回同一个版本；
+    // 所以「被撤回的版本」必然没落定 -> 淘汰它不会破坏「活边 ⊆ 候选边」。
+    const ghostHex = '0badc0de0badc0de'
+    const ghostId = Buffer.from(ghostHex, 'hex')
+    const targetHex = p2.peerId.toString('hex')
+    const ghostKey = `${ghostHex}->${targetHex}`
+    // 造一条**非活边**的候选边（提议方是一个不存在的子节点），批准两个版本
+    root._rootDecideProposal(l1.a, ghostId, 900, Buffer.from(p2.peerId))
+    root._rootDecideProposal(l1.a, ghostId, 901, Buffer.from(p2.peerId))
+    // 注意：candidateEdges() 返回的是 [child, parent] **对数组**，
+    // 不能拿 join 出来的字符串去 includes（那样永远匹配不上，断言会假绿）。
+    const hasGhostEdge = () =>
+      candidateEdges(root).some((e) => e[0] === ghostHex && e[1] === targetHex)
     assertOk(
-      'T10.7 撤回**只记账不删候选边**（删边会让「活边 ⊆ 候选边」在跨路径乱序下失效）',
+      'T10.7 撤回**只记账**：还有版本没被撤回的候选边**保留**',
+      hasGhostEdge(),
+      `cand=${JSON.stringify(candidateEdges(root))}`
+    )
+    root._rootWithdraw(ghostHex, 900)
+    assertOk(
+      'T10.7 撤回**只记账**：撤一个版本还不够 -> 边仍然保留',
       root.stats.proposalRootWithdraw === 1 &&
-        root.stats.proposalRootCandidates === candBefore &&
-        !candidateGraphCyclic(root),
-      `withdraw=${root.stats.proposalRootWithdraw} candidates ${candBefore}->${root.stats.proposalRootCandidates} ` +
-        `edgeStillThere=${(root._rootApproved.get(a.peerId.toString('hex')) || new Set()).size > 0}`
+        root.stats.proposalRootEdgeEvicted === 0 &&
+        hasGhostEdge(),
+      `withdraw=${root.stats.proposalRootWithdraw} evicted=${root.stats.proposalRootEdgeEvicted} ` +
+        `cand=${JSON.stringify(candidateEdges(root))}`
+    )
+    root._rootWithdraw(ghostHex, 901)
+    assertOk(
+      'T10.7 撤回**驱动淘汰**：所有版本都被撤回的候选边被淘汰',
+      root.stats.proposalRootEdgeEvicted >= 1 && !hasGhostEdge(),
+      `evicted=${root.stats.proposalRootEdgeEvicted} cand=${JSON.stringify(candidateEdges(root))}`
+    )
+    assertOk(
+      'T10.7 淘汰后「活边 ⊆ 候选边」仍然成立',
+      liveEdgesInCandidates(root, rooms).length === 0,
+      `missing=${JSON.stringify(liveEdgesInCandidates(root, rooms))}`
+    )
+    assertOk(
+      'T10.7 淘汰后候选图仍然无环',
+      !candidateGraphCyclic(root),
+      `edges=${JSON.stringify(candidateEdges(root))}`
     )
     for (const r of rooms) r.stop()
     root.stop()

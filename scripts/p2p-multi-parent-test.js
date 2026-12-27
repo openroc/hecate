@@ -157,6 +157,11 @@ function buildScenario({ mode = 'local', multiParent = false, settleMs = 150 } =
     p.proposalSupported = true
     p.ancestorSet = ancestorSet ? ancestorSet.map((x) => Buffer.from(x)) : null
     p.ancestorSetTruncated = false
+    // 第五轮 2-b：冗余边只挂在**已稳定**的连接上（连接龄 >= 3 s）。
+    // 这个夹具要测的是冗余边的机制（建立 / 零等待提升 / 守卫），
+    // 不是「刚建好的连接」—— 所以把接入时刻回拨成「已经稳定运行了一会儿」。
+    // （「新建连接会被拒」由 scripts/p2p-stability-recovery-test.js 的 T8 覆盖。）
+    p.attachedAt = Date.now() - 60000
     return p
   }
 

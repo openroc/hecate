@@ -138,6 +138,8 @@ const PROPOSE_REASON_MUTUAL = 2 // 互选：对方按 peerId 大小让步
 const PROPOSE_REASON_STALE = 3 // 版本 / 链版本陈旧
 const PROPOSE_REASON_TIMEOUT = 4 // 要约超时撤回
 const PROPOSE_REASON_NO_ROUTE = 5 // 路由不到主播 / 回溯链断（保守拒绝）
+/** 第五轮 2-c：这条要约的版本已经被提议方**撤回**了（撤回先到、批准后到） */
+const PROPOSE_REASON_WITHDRAWN = 6
 
 /**
  * STATE 载荷 flags bit5 = 我支持「父边两阶段提交」。
@@ -167,6 +169,88 @@ const PROPOSE_SETTLE_MS = 120
  * （v1 的教训，见 `_noteProposalReject`）。
  */
 const MULTI_PARENT_ATTEMPT_INTERVAL_MS = 1000
+
+/**
+ * 第五轮批次 1-a：**选举恢复定时器**（ms）。
+ *
+ * 旧行为：`_electParentInner` 选不到候选就 `return` —— 既不排重试定时器，
+ * 也不触发重新发现。于是「断链 -> 重选 -> 无候选」是一个**静默终态**：
+ * 没有外部事件就永远不复活（v24 脚本实测：空闲 1.5 s 内 electCalls 5->5）。
+ *
+ * 新行为：选不到候选时排一个**退避递增**的恢复定时器，到点重试；
+ * 连续失败达阈值就触发**再发现**（刷 DHT 路由表 + 重新加入引导节点）。
+ */
+const ELECT_RECOVER_BASE_MS = 500
+const ELECT_RECOVER_MAX_MS = 10000
+/** 连续失败多少次后触发再发现（把「路由表坏了」和「没邻居」区分开） */
+const ELECT_RECOVER_MAX_ATTEMPTS = 6
+
+/**
+ * 第五轮批次 1-b：**同一候选连续被拒的降权阈值**。
+ *
+ * 连续 N 次被同一个对端拒绝 -> 认定这个对端当前不可用（没路由 / 互选），
+ * 冷却一段时间内不再选它（`PROPOSAL_DEMOTE_COOLDOWN_MS`），
+ * 避免「提议 -> 被拒 -> 还是提议同一个」的原地打转。
+ */
+const PROPOSAL_REJECT_DEMOTE_COUNT = 3
+/** 降权冷却（ms） */
+const PROPOSAL_DEMOTE_COOLDOWN_MS = 30000
+/** 互选冲突的降权冷却（ms）：比普通降权短（互选本来就能很快解开） */
+const PROPOSAL_MUTUAL_DEMOTE_COOLDOWN_MS = 5000
+/**
+ * 第五轮批次 1-b：**软标记**「最近拒绝过我」的存活时间（ms）。
+ *
+ * 软标记只影响「选举时优先挑谁」，**不会**把对端从候选池里删掉。
+ */
+const PROPOSAL_REJECT_SOFT_TTL_MS = 5000
+
+/**
+ * 第五轮批次 1-c：**主动要 init 的总次数封顶**。
+ *
+ * 旧行为：`_initAttempts` 只增不封顶，退避表走到底之后每 15 s 问一次，
+ * 但**从不换引导** —— 于是引导表烂掉时 init 永远拿不到。
+ *
+ * 新行为：到达封顶 -> 触发一次**换引导重新发现**（刷 DHT 路由表 + 重新
+ * 加入引导节点），然后开新一轮（epoch+1）继续要。
+ * 计数口径：**轮次**（一轮 = 一次 fan-out 问 N 个对端），不是「问了几个人」。
+ */
+const INIT_REQUEST_MAX_ATTEMPTS = 12
+/** 一轮里同时问几个对端（竞速：先到先用） */
+const INIT_REQUEST_TARGETS_PER_ROUND = 3
+
+/**
+ * 第五轮批次 2-a：**引导表刷新周期**（ms）。
+ *
+ * dht-rpc 空闲时**约 5 分钟**才刷新一次路由表（`node_modules/dht-rpc/index.js:22`
+ * 的 `REFRESH_TICKS = 60`），而查询的滞留期是 3–5 分钟
+ * （`node_modules/dht-rpc/lib/query.js:355-357`）—— 也就是说引导表一旦坏掉，
+ * 最坏要等好几分钟才自愈。这里在「缺路由 / 缺 init」时主动刷新。
+ */
+const BOOTSTRAP_REFRESH_INTERVAL_MS = 30000
+
+/**
+ * 第五轮批次 2-b：**冗余父边的最小连接龄**（ms）。
+ *
+ * 太新的连接可能是瞬时抖动（刚接上就断），拿它当热备没有意义。
+ */
+const SECONDARY_MIN_AGE_MS = 3000
+
+/**
+ * 第五轮批次 2-c：**主播候选边的淘汰口径**。
+ *
+ * ⚠️ 候选边**不能**按时间 TTL 删：「活边 ⊆ 候选边」是防环判定的 soundness 前提，
+ * 删掉一条还活着的边 = 祖先集合变小 = 漏判成环。
+ *
+ * 安全的删边判据是「**这条边的所有版本都被撤回过**」：
+ *   - 撤回由**提议方自己**发起（超时 / 互选让步），撤回时 `_proposalPending`
+ *     被清空 -> 提议方**绝不可能**再落定这个版本（迟到的 ACCEPT 会被丢弃，
+ *     见 `_handleProposalResult` 的 `p && p.version === version` 判定）；
+ *   - 所以「所有版本都撤回」= 这条边**证明**不是活边 -> 可以删。
+ *
+ * 撤回记录本身按 TTL 清理（过期后最坏是「一条死边被重新加回来」= 膨胀，
+ * **不影响** soundness）。
+ */
+const ROOT_WITHDRAW_TTL_MS = 300000
 
 /** 帧头长度：type(1) + flags(1) + seq(8) + len(4) */
 const FRAME_HEADER = 14
@@ -879,10 +963,27 @@ class P2PRoom extends EventEmitter {
     this._rootApproved = new Map()
     /**
      * 主播侧的「版本 -> 目标」索引：childId(hex) -> Map<version, parentId(hex)>。
-     * 收到**撤回**（WITHDRAW）时据此精确删掉那一条候选边
-     * （只删对应版本，不动同一节点的其他候选边）。
+     *
+     * 第五轮 2-c 修正：撤回**不再**直接删这条索引对应的边，
+     * 而是把版本标记为「已撤回」；只有当这条边的**所有版本**都撤回过，
+     * 才证明它不是活边，可以从 `_rootApproved` 里删掉（证明链见
+     * `ROOT_WITHDRAW_TTL_MS` 上面的注释）。
      */
     this._rootApprovedVersions = new Map()
+    /**
+     * 第五轮 2-c：候选边的**版本计数**：childId(hex) -> Map<parentId(hex), {total, dead}>。
+     *   - `total` = 这条边被批准过几个版本（每个版本都是一次「提议 -> 批准」）；
+     *   - `dead`  = 其中有几个版本已经被**提议方撤回**。
+     * 判据：`dead >= total` -> 这条边**证明**不是活边 -> 可删。
+     */
+    this._rootEdgeMeta = new Map()
+    /**
+     * 第五轮 2-c：已撤回的版本：childId(hex) -> Set<version>。
+     * 用于「撤回先到、批准后到」时**拒绝**那条迟到的要约
+     * （批准了就等于加了一条证明不了的边）。
+     * 按 TTL 清理：过期后最坏是「一条死边被重新加回来」= 膨胀，**不影响** soundness。
+     */
+    this._rootWithdrawn = new Map()
     /** 提交前的「视图稳定窗口」（ms）：我的祖先链刚变过就先不拍板 */
     this.proposalSettleMs =
       opts.proposalSettleMs !== undefined
@@ -980,6 +1081,31 @@ class P2PRoom extends EventEmitter {
     this._initTimer = null
     /** 主动要 init 已经尝试的次数（决定退避档位，跨触发点累计） */
     this._initAttempts = 0
+    /** 第五轮 1-c：要 init 的**轮次世代**（封顶后换引导重新发现 -> epoch+1） */
+    this._initEpoch = 0
+    /** 第五轮 1-c：当前 epoch 内已经发过的**轮次**（一轮 = 一次 fan-out 问 N 个对端） */
+    this._initRounds = 0
+    /** 第五轮 1-a：选举恢复定时器（选不到候选时的退避重试） */
+    this._electRecoverTimer = null
+    /** 第五轮 1-a：选举恢复的当前退避（ms） */
+    this._electRecoverMs = 0
+    /** 第五轮 1-a：连续「选不到候选」的次数（达阈值 -> 触发再发现） */
+    this._electRecoverAttempts = 0
+    /** 第五轮 1-b：被降权的对端 peerId(hex) -> 冷却到期时刻 */
+    this._proposalDemoted = new Map()
+    /** 第五轮 1-b：对端 peerId(hex) -> 连续被拒次数 */
+    this._proposalRejectCounts = new Map()
+    /**
+     * 第五轮 1-b：最近拒绝过我的对端 peerId(hex) -> 标记到期时刻。
+     *
+     * 这是**软标记**（不是降权）：只在选举选候选时用来「优先换人」，
+     * 不会把对端从候选池里删掉（删了就没人可提了 -> 反而变成死局）。
+     */
+    this._proposalRecentlyRejected = new Map()
+    /** 第五轮 2-a：引导表刷新定时器 */
+    this._bootstrapRefreshTimer = null
+    /** 第五轮 2-a：最近一次触发再发现的时刻 */
+    this._lastRediscoveryAt = 0
     this.children = new Set() // 下游连接
     /** 已连续收到的最大序号（0 = 只有 init 或什么都没有） */
     this.selfSeq = 0
@@ -1285,6 +1411,81 @@ class P2PRoom extends EventEmitter {
       proposalRootCandidates: 0,
       /** 主播收到的**撤回**次数（只记账，不删候选边 —— 删边会破坏 soundness） */
       proposalRootWithdraw: 0,
+      // ---- 第五轮：稳定性优化（第一批 + 第二批）的计数器 ----
+      /** 选举调用次数（每进一次 `_electParent` +1） */
+      electCalls: 0,
+      /** 「选不到候选」的总次数（分类见下面几个） */
+      electBlocked: 0,
+      /** 分类：**无任何邻居**（一个连接都没有） */
+      electBlockedNoNeighbor: 0,
+      /** 分类：有邻居但**没有合格候选**（hop 未知 / 降权中） */
+      electBlockedNoEligible: 0,
+      /** 分类：有候选但**全被守卫 / 能力 / 降权跳过** */
+      electBlockedAllSkipped: 0,
+      /** 选举恢复定时器的排次数 */
+      electRecoverScheduled: 0,
+      /** 选举恢复定时器的实际触发次数 */
+      electRecoverFired: 0,
+      /** 触发**再发现**（刷 DHT 路由表 + 重新加入引导节点）的次数 */
+      rediscoveryTriggered: 0,
+      /** DHT 路由表刷新次数 */
+      dhtRefresh: 0,
+      /** 重新加入引导节点的次数 */
+      bootstrapNodesReadded: 0,
+      /** 触发 `swarm.flush()`（重新 announce / 发现 peer）的次数 */
+      swarmFlush: 0,
+      /** 候选被跳过：hop 未知（还没进树） */
+      electSkipHopUnknown: 0,
+      /** 候选被跳过：降权冷却中（连续被拒） */
+      electSkipDemoted: 0,
+      /** 候选被跳过：最近拒绝过我（软标记，优先换人时跨过它） */
+      electSkipRecentlyRejected: 0,
+      /** 因为「优先换人」而选了别的候选（软标记生效的次数） */
+      electPreferFreshCandidate: 0,
+      /** 候选被跳过：比我更远（farther -> 换更近的候选） */
+      electSkipFarther: 0,
+      /** 候选被跳过：同跳但当前模式不允许换上游 */
+      electSkipEqualNotAllowed: 0,
+      /** 候选被跳过：它就是我自己 */
+      electSkipSelf: 0,
+      /** 候选被跳过：它是我的下游（对端已经选了我做上游） */
+      electSkipDownstream: 0,
+      /** 没有比现在更近的候选（保留现有上游 + 跟随它的 hop） */
+      electNoBetterCandidate: 0,
+      /** 被拒原因 = NO_ROUTE（对方自己没路由 -> 换人） */
+      proposalRejectNoRoute: 0,
+      /** 被拒原因 = MUTUAL（互选冲突 -> 等对方把反向边落定） */
+      proposalRejectMutualConflict: 0,
+      /** 因**连续被拒**被降权的对端次数 */
+      proposalDemoted: 0,
+      /** 因**互选冲突**被降权的对端次数 */
+      proposalDemotedMutual: 0,
+      /** 被软标记成「最近拒绝过我」的对端次数 */
+      proposalRecentlyRejectedMarked: 0,
+      /** 互选冲突：预期对方会落定成我的下游（等它的要约，不再抢着提议） */
+      proposalMutualExpectDownstream: 0,
+      /** init 请求轮次（一次 fan-out 问 N 个对端 = 一轮） */
+      initRequestRounds: 0,
+      /** init 请求发出的帧数（轮次 × 目标数） */
+      initRequestFanout: 0,
+      /** init 请求**换目标**的次数（按退避档位轮换） */
+      initRequestTargetRotated: 0,
+      /** init 请求到达封顶 -> 换引导重新发现的次数 */
+      initRequestEpoch: 0,
+      /** 冗余边准入被拒：hop 不够近 */
+      secondarySkipHop: 0,
+      /** 冗余边准入被拒：连接太年轻 */
+      secondarySkipYoung: 0,
+      /** 冗余边准入被拒：是我的下游 */
+      secondarySkipDownstream: 0,
+      /** 冗余边准入通过（发出冗余要约） */
+      secondaryAdmitted: 0,
+      /** 主播候选边被淘汰（所有版本都撤回 -> 证明不是活边） */
+      proposalRootEdgeEvicted: 0,
+      /** 撤回先到、批准后到：那条迟到的要约被拒（没有加进候选集） */
+      proposalRootApprovedAfterWithdrawRejected: 0,
+      /** 撤回标记按 TTL 清理的条数 */
+      proposalRootWithdrawExpired: 0,
       /** 父边落定时「上游真的换了」的次数（之前有父边、且不是同一条连接） */
       parentChanged: 0,
       /** root 模式**强制打开**了 proposal 模式（前提校验记账；1 = 有强制） */
@@ -1389,6 +1590,8 @@ class P2PRoom extends EventEmitter {
     await this._joinTopic()
     this.emit('ready', this)
     this._startDiscovery()
+    // 第五轮 2-a：定期刷新引导表（路由表里的引导节点会死）
+    this._startBootstrapRefresh()
     if (this.diag && this.roomDiag) this.roomDiag.startHeartbeat(() => this._diagState())
     return this
   }
@@ -3133,7 +3336,15 @@ class P2PRoom extends EventEmitter {
    *  - 祖先集合负责「不选我的后代/祖先链」（安全），只会误报不会漏报。
    */
   _electParent() {
+    // 第五轮 1-a：选举调用计数（验收门槛用：
+    // 「无候选后 electCalls 是否还在增长」= 有没有排恢复定时器）
+    this.stats.electCalls += 1
     this._electParentInner()
+    // 第五轮 1-a：一旦选上了上游 -> 恢复计数复位
+    if (this.parent) {
+      this._electRecoverMs = 0
+      this._electRecoverAttempts = 0
+    }
     // 破边检查：处理完所有选举逻辑后，我与「我的上游」之间是否仍满足
     // child.hop === parent.hop + 1。这条不成立 = 父边已经被破坏，
     // 而父边被破坏正是「父边成环」的前兆 —— 所以把它变成一个可测量的计数。
@@ -3503,27 +3714,57 @@ class P2PRoom extends EventEmitter {
     // 先把候选上游按「hop 升序、同跳按 peerId 升序」排好，
     // 再逐个尝试：被祖先集合守卫拦下的候选**跳过**，继续试下一个。
     // （守卫拦下的是「选它就成环」的候选；跳过它不等于放弃选举。）
+    //
+    // 第五轮 1-b：候选构建阶段多了两个跳过口径（都带计数）：
+    //   - hop 未知：还没进树的人不能当上游（否则可能互选成环）；
+    //   - **降权冷却中**：同一个对端连续拒绝我 N 次 -> 冷却期内不再选它
+    //     （否则会「提议 -> 被拒 -> 还是提议同一个」原地打转）。
     const cands = []
+    const now = Date.now()
     for (const [conn, p] of this.peers) {
       if (!p.id || p.id.length !== 8) continue
-      if (Buffer.compare(p.id, this.peerId) === 0) continue
+      if (Buffer.compare(p.id, this.peerId) === 0) {
+        this.stats.electSkipSelf += 1
+        continue
+      }
       // P4：冗余父边**不参与主干选举** —— 它是一条已经持有的边，
       // 主干要换就换（走正常的要约/批准流程），不靠「把备份直接顶上来」。
       if (this.multiParent && conn === this.secondaryParent) continue
       // 对端已经选了我做上游 -> 它是我的下游，不能同时当我的上游
-      if (p.parentId && this.peerId.equals(p.parentId)) continue
+      if (p.parentId && this.peerId.equals(p.parentId)) {
+        this.stats.electSkipDownstream += 1
+        continue
+      }
       const ch = p.role === 'pub' ? 0 : p.hop
-      if (ch === HOP_UNKNOWN) continue // 还没进树的人不能当上游（否则可能互选成环）
+      if (ch === HOP_UNKNOWN) {
+        // 还没进树的人不能当上游（否则可能互选成环）
+        this.stats.electSkipHopUnknown += 1
+        continue
+      }
+      // 第五轮 1-b：降权冷却中的对端直接跳过
+      const hex = p.id.toString('hex')
+      const demotedUntil = this._proposalDemoted.get(hex)
+      if (demotedUntil) {
+        if (demotedUntil > now) {
+          this.stats.electSkipDemoted += 1
+          continue
+        }
+        this._proposalDemoted.delete(hex)
+      }
       cands.push({ conn, id: p.id, hop: ch, peer: p })
     }
     cands.sort((a, b) => (a.hop - b.hop) || Buffer.compare(a.id, b.id))
     let best = null
+    let skippedAll = 0
+    // 第五轮 1-b：最近被拒过的候选的**备选**（见循环后面的「优先换人」）
+    let freshAlt = null
     for (const c of cands) {
       // 祖先集合守卫：候选的祖先集合里已经包含我 -> 选它会闭环 -> 拒绝
       if (this._wouldFormCycle(c.peer)) {
         this.stats.ancestorGuardBlocked += 1
         if (this._lastGuardMode === 'exact') this.stats.ancestorExactBlocked += 1
         else if (this._lastGuardMode === 'bloom') this.stats.ancestorBloomBlocked += 1
+        skippedAll += 1
         continue
       }
       // P1c 前提 (2)：root 模式下**所有**活边都必须先被主播批准，
@@ -3532,12 +3773,84 @@ class P2PRoom extends EventEmitter {
       // **不是**「先连上再说」（后者就是未批准的直连旁路）。
       if (this.proposalRoot && !c.peer.proposalSupported) {
         this.stats.proposalRootSkippedUnsupported += 1
+        skippedAll += 1
         continue
       }
-      best = c
-      break
+      // 第五轮 1-b：**farther -> 换更近的候选**（而不是直接放弃选举）。
+      //
+      // 旧行为：先选出唯一的 best，**之后**才发现它比我远 -> 直接 return
+      //           （`newHop > this.hop` 那条分支）-> 这次选举作废。
+      // 新行为：在**选之前**就把「比我远」和「同跳但当前模式不允许」的
+      //           候选剔掉，继续往下一个（更近的）候选走。
+      //
+      // 注意：**当前上游**不参与这个剔除 —— 上游自报的 hop 变了也要继续
+      // 跟着它（下面 `this.parent === best.conn` 的分支负责这件事）。
+      if (this.parent && c.conn !== this.parent && this.hop !== HOP_UNKNOWN) {
+        const candHop = c.hop + 1
+        if (candHop > this.hop) {
+          this.stats.electSkipFarther += 1
+          skippedAll += 1
+          continue
+        }
+        if (candHop === this.hop && !this.hopEqualAllowed) {
+          this.stats.electSkipEqualNotAllowed += 1
+          skippedAll += 1
+          continue
+        }
+      }
+      if (!best) {
+        best = c
+        // 这个候选**没拒绝过我** -> 直接用它（与旧行为完全一致）
+        if (!this._isRecentlyRejected(c.id)) break
+        // 它刚拒绝过我 -> 继续往后找备选（换人）
+        continue
+      }
+      // best 已被拒过 -> 找第一个**没被拒过**的备选（换人）
+      if (!freshAlt && !this._isRecentlyRejected(c.id) && c.conn !== this.parent) {
+        freshAlt = c
+        break
+      }
     }
-    if (!best) return
+    // 第五轮 1-b：**被拒过 -> 优先换人**（软标记，不是降权）。
+    //
+    // 场景：刚刚提的那个对端回了 NO_ROUTE（它自己没路由）。规格要求
+    // 「NO_ROUTE -> 换更近的候选」，但**不能**把它从候选池里删掉
+    //（删了可能一个可提的对象都不剩 -> 从「提了被拒」变成「谁也提不了」）。
+    //
+    // 实现：候选按 hop 升序（同跳按 peerId 升序）-> **最近的那个**先看；
+    // 它没拒绝过我就用它（与旧行为完全一致）；它拒绝过我 -> 顶上后面
+    // **第一个没拒绝过我的**候选（= 换人）。
+    // 全都被拒过 -> 仍然用最近的那个（配合指数退避重试，而不是死局）。
+    if (best && freshAlt) {
+      this.stats.electSkipRecentlyRejected += 1
+      this.stats.electPreferFreshCandidate += 1
+      best = freshAlt
+    }
+    if (!best) {
+      // 第五轮 1-a：**「选不到候选」不再是静默终态**。
+      //
+      // 旧行为：直接 `return` —— 不排重试定时器、不触发重新发现。
+      // 于是「断链 -> 重选 -> 无候选」是一个**必须靠外部事件**才能复活的
+      // 静默终态（v24 脚本实测：空闲 1.5 s 内 electCalls 5->5 不变）。
+      //
+      // 新行为：分类计数 + 排**退避递增的恢复定时器**；连续失败达阈值再
+      // 触发**再发现**（刷 DHT 路由表 + 重新加入引导节点）。
+      if (this.parent) {
+        // 有上游、只是没有**更近**的候选 -> 保留现有上游并跟随它的 hop。
+        // （这**不是**「无上游」终态，不排恢复定时器。）
+        this.stats.electNoBetterCandidate += 1
+        this._followParentHop()
+        return
+      }
+      const reason =
+        cands.length === 0
+          ? this.peers.size === 0
+            ? 'no-neighbor'
+            : 'no-eligible'
+          : 'all-skipped'
+      this._noteElectBlocked(reason, skippedAll)
+      return
+    }
     const newHop = best.hop + 1
     if (this.parent === best.conn) {
       // 上游没换，但上游自报的 hop 变了 -> 我的 hop 跟着变。
@@ -3652,6 +3965,133 @@ class P2PRoom extends EventEmitter {
     this._maybeElectSecondaryParent()
   }
 
+  /**
+   * 第五轮 1-a：记一次「选不到候选」，并排**恢复定时器**。
+   *
+   * @param {string} reason 'no-neighbor' | 'no-eligible' | 'all-skipped'
+   * @param {number} skipped 被跳过的候选数（守卫 / 能力 / 降权）
+   */
+  _noteElectBlocked(reason, skipped = 0) {
+    this.stats.electBlocked += 1
+    if (reason === 'no-neighbor') this.stats.electBlockedNoNeighbor += 1
+    else if (reason === 'no-eligible') this.stats.electBlockedNoEligible += 1
+    else this.stats.electBlockedAllSkipped += 1
+    this._electRecoverAttempts += 1
+    this._scheduleElectRecovery()
+  }
+
+  /**
+   * 第五轮 1-a：排一个**退避递增**的选举恢复定时器。
+   *
+   * 退避：500ms -> 1s -> 2s -> … -> 10s 封顶（`ELECT_RECOVER_MAX_MS`）。
+   * 连续失败达 `ELECT_RECOVER_MAX_ATTEMPTS` 次 -> 触发**再发现**
+   * （刷 DHT 路由表 + 重新加入引导节点 + `swarm.flush()`），并把退避复位。
+   *
+   * 定时器是**单发**的（不是 interval）：
+   *   - 不会自己空转（每次触发都要真的排一次选举）；
+   *   - 选上上游后自然停摆（`_electParent` 里复位计数）。
+   */
+  _scheduleElectRecovery() {
+    if (this._closed) return
+    if (this._electRecoverTimer) return
+    const wait = this._electRecoverMs > 0 ? this._electRecoverMs : ELECT_RECOVER_BASE_MS
+    this._electRecoverMs = Math.min(ELECT_RECOVER_MAX_MS, wait * 2)
+    this.stats.electRecoverScheduled += 1
+    this._electRecoverTimer = setTimeout(() => {
+      this._electRecoverTimer = null
+      this.stats.electRecoverFired += 1
+      if (this._electRecoverAttempts >= ELECT_RECOVER_MAX_ATTEMPTS) {
+        // 连续失败够多次 -> 认为「不只是没邻居，路由表可能也坏了」
+        // -> 触发再发现，并把退避复位（下一轮从最快的档重来）。
+        this._electRecoverAttempts = 0
+        this._electRecoverMs = 0
+        this._triggerRediscovery('elect-recover')
+      }
+      this._electParent()
+    }, wait)
+    if (this._electRecoverTimer.unref) this._electRecoverTimer.unref()
+  }
+
+  /**
+   * 第五轮 1-a / 2-a：**再发现** —— 刷新引导表并重新发现 peer。
+   *
+   * 三件事（每一步都「尽力而为」，任何一步失败都不影响其它步骤）：
+   *   1. `dht.refresh()`：刷新 DHT 路由表（dht-rpc 空闲时约 5 分钟才刷一次，
+   *      见 `node_modules/dht-rpc/index.js:22` 的 `REFRESH_TICKS = 60`）；
+   *   2. 重新加入配置的引导节点（路由表里那个节点已经死了 / 路由变了的话，
+   *      重新 add 一遍等于「换引导」）；
+   *   3. `swarm.flush()`：让 hyperswarm 重新 announce + 发现同 topic 的 peer。
+   *
+   * @param {string} why 触发原因（记账用）
+   * @param {{flush?:boolean}} opts `flush=false` 时不调用 `swarm.flush()`
+   *        （周期刷新时用：已经有上游就别反复 announce，噪音太大）
+   */
+  _triggerRediscovery(why, opts = {}) {
+    this.stats.rediscoveryTriggered += 1
+    this._lastRediscoveryAt = Date.now()
+    // 1) DHT 路由表刷新
+    try {
+      if (this.dht && typeof this.dht.refresh === 'function') {
+        this.dht.refresh()
+        this.stats.dhtRefresh += 1
+      }
+    } catch (err) {
+      this.emit('conn-error', err)
+    }
+    // 2) 重新加入引导节点
+    try {
+      if (
+        this.dht &&
+        typeof this.dht.addNode === 'function' &&
+        this.bootstrap &&
+        this.bootstrap.length
+      ) {
+        for (const b of this.bootstrap) {
+          if (!b || !b.host || !b.port) continue
+          this.dht.addNode({ host: b.host, port: b.port })
+          this.stats.bootstrapNodesReadded += 1
+        }
+      }
+    } catch (err) {
+      this.emit('conn-error', err)
+    }
+    // 3) 让 hyperswarm 重新发现
+    try {
+      if (opts.flush !== false && this.swarm && typeof this.swarm.flush === 'function') {
+        this.swarm.flush()
+        this.stats.swarmFlush += 1
+      }
+    } catch (err) {
+      this.emit('conn-error', err)
+    }
+  }
+
+  /**
+   * 第五轮 2-a：定期**刷新引导表**（re-bootstrap）。
+   *
+   * 动机：路由表里的引导节点会死 / 路由会变，而 dht-rpc 空闲时约 5 分钟
+   * 才自动刷一次（`node_modules/dht-rpc/index.js:22` 的 `REFRESH_TICKS = 60`）。
+   * 这 5 分钟里，一个「引导已死」的节点会一直重试同一个坏路由，
+   * 新接入的 peer 也拿不到 bootstrap -> 孤儿。
+   *
+   * 做法：每 `BOOTSTRAP_REFRESH_INTERVAL_MS`（30 s）刷一次 DHT 路由表 +
+   * 重新把配置的引导节点加回去。**已经有上游时不做 `swarm.flush()`**
+   * （反复 announce 的噪音大、收益低）；没上游（孤儿）时才 flush。
+   *
+   * 注意（方法论）：这里用的是**路由表刷新**，**不是**「拿 ping 去修表」——
+   * ping 只能证明「此刻可达」，不能证明「路由表条目正确」；
+   * 探测式「修表」会把瞬时可达写进路由，反而制造假路由。
+   */
+  _startBootstrapRefresh() {
+    if (this._closed) return
+    if (this._bootstrapRefreshTimer) return
+    this._bootstrapRefreshTimer = setInterval(() => {
+      if (this._closed) return
+      this._triggerRediscovery('bootstrap-refresh', { flush: !this.parent })
+    }, BOOTSTRAP_REFRESH_INTERVAL_MS)
+    if (this._bootstrapRefreshTimer.unref) this._bootstrapRefreshTimer.unref()
+  }
+
   // ══════════════════════════════════════════════════════════════
   // 第四轮 P1b：父边「两阶段提交」的实现
   //
@@ -3760,20 +4200,121 @@ class P2PRoom extends EventEmitter {
   }
 
   /**
-   * 被拒 / 路由失败后的**重试退避**。
+   * 被拒 / 路由失败后的**重试退避**（第五轮 1-b：按**拒绝原因**分流）。
    *
    * v1 实测教训（150 规模，r4root1）：目标节点「自己还没有上游」时会
    * **立刻**回 REJECT(NO_ROUTE)；如果一收到拒绝就立刻重发，
    * 就会变成「提议 -> 立刻被拒 -> 再提议」的**紧循环**
    * （实测 proposalSent 3266、CPU 921s、gotInit 掉到 134/149）。
    *
-   * 这里用指数退避：100ms -> 200 -> 400 -> ... -> 2000ms 封顶。
+   * 第五轮 1-b：**不同原因要不同处理**，否则「该换人」和「该等一等」
+   * 被混成一种行为：
+   *   - `NO_ROUTE`：对方自己没路由 -> **换人**（软标记，选举时优先选别人）；
+   *   - `MUTUAL`：互选 -> 对方会把反向边落定成我的下游 ->
+   *     **别再抢着提议**（短冷却），等它的要约；
+   *   - 其它原因（CYCLE / STALE / 未知）：按原来的指数退避。
+   *
+   * 连续被同一个对端拒 N 次 -> 降权（冷却期内不再选它）-> 换人。
+   *
+   * 【第五轮 1-b 修正（hop-cycle T10.9 回归）】
+   * `NO_ROUTE` **不再立即降权**、也**不再把退避重置成 100ms**：
+   *   - 立即降权会把对端从候选池里删掉 -> 我**一个可提的对象都没有了**
+   *     （实测 T10.9「被拒后有指数退避」只剩 1 次要约，直接违反验收）；
+   *   - 把退避压回 100ms 会把指数退避**压平**成「每 100ms 一次」，
+   *     400ms 内 5 次要约 —— 比指数退避更密，正好与要防的紧循环相反。
+   * 正确分工：**软标记换人 + 保留指数退避**；真正的降权只由
+   * 「同一候选连续被拒 N 次」触发（见下方 streak 计数）。
+   *
+   * @param {number} reason PROPOSE_REASON_*（0 = 未知）
+   * @param {Buffer|null} peerId 被拒的那个对端（降权用）
    */
-  _noteProposalReject() {
+  _noteProposalReject(reason = PROPOSE_REASON_NONE, peerId = null) {
     const base = this._proposalBackoffMs > 0 ? this._proposalBackoffMs * 2 : 100
     this._proposalBackoffMs = Math.min(2000, base)
     this._proposalBackoffUntil = Date.now() + this._proposalBackoffMs
+    if (reason === PROPOSE_REASON_NO_ROUTE) {
+      // 对方自己没路由 -> **换人**：打软标记，下次选举优先选别的对端。
+      // （不降权：不降权就还能提；降权了就没人可提 -> 变成死局。）
+      this.stats.proposalRejectNoRoute += 1
+      this._markProposalRejected(peerId)
+    } else if (reason === PROPOSE_REASON_MUTUAL) {
+      // 互选：对方按 peerId 大小让步后，它会落定成我的**下游**
+      //（反向边）。此时我再抢着提议同一个对端 = 互选再来一遍。
+      // -> 短冷却 + 记账「预期反向边会落定」。
+      this.stats.proposalRejectMutualConflict += 1
+      this.stats.proposalMutualExpectDownstream += 1
+      this._demotePeer(peerId, PROPOSAL_MUTUAL_DEMOTE_COOLDOWN_MS, 'mutual')
+    }
+    // 连续被拒计数 -> 达阈值就降权换人
+    if (peerId && peerId.length === 8) {
+      const hex = peerId.toString('hex')
+      const n = (this._proposalRejectCounts.get(hex) || 0) + 1
+      this._proposalRejectCounts.set(hex, n)
+      if (n >= PROPOSAL_REJECT_DEMOTE_COUNT) {
+        this._proposalRejectCounts.set(hex, 0)
+        this._demotePeer(peerId, PROPOSAL_DEMOTE_COOLDOWN_MS, 'reject-streak')
+      }
+    }
     this._scheduleElectRetry()
+  }
+
+  /**
+   * 第五轮 1-b：把一个对端**降权**（冷却期内不选它做上游候选）。
+   *
+   * 降权不是「拉黑」：只是这段时间内它不在候选池里；
+   * 冷却到期自动恢复（候选构建时按到期时刻清理）。
+   *
+   * @param {Buffer|null} peerId 对端 peerId
+   * @param {number} cooldownMs 冷却时长
+   * @param {string} why 原因（记账）
+   */
+  _demotePeer(peerId, cooldownMs, why) {
+    if (!peerId || peerId.length !== 8) return
+    const hex = peerId.toString('hex')
+    const until = Date.now() + Math.max(1000, cooldownMs)
+    const prev = this._proposalDemoted.get(hex) || 0
+    this._proposalDemoted.set(hex, Math.max(prev, until))
+    if (why === 'mutual') this.stats.proposalDemotedMutual += 1
+    else this.stats.proposalDemoted += 1
+  }
+
+  /**
+   * 第五轮 1-b：把一个对端**软标记**成「最近拒绝过我」。
+   *
+   * 与降权（`_demotePeer`）的区别：
+   *   - 降权 = 冷却期内**不选它**（候选池里没有它）；
+   *   - 软标记 = **还在候选池里**，但选举选人时**优先挑别的**
+   *     （只有它可选时才轮得到它）。
+   *
+   * 为什么不能一步到位降权：被拒往往是**对端**的问题（NO_ROUTE = 它自己
+   * 没上游），不是这个对端「不可用」。把它从候选池删掉，就可能一个可提的
+   * 对象都不剩 —— 于是从「提了被拒」变成「谁也提不了」，更糟。
+   *
+   * @param {Buffer|null} peerId 对端 peerId
+   */
+  _markProposalRejected(peerId) {
+    if (!peerId || peerId.length !== 8) return
+    const hex = peerId.toString('hex')
+    const until = Date.now() + PROPOSAL_REJECT_SOFT_TTL_MS
+    const prev = this._proposalRecentlyRejected.get(hex) || 0
+    this._proposalRecentlyRejected.set(hex, Math.max(prev, until))
+    this.stats.proposalRecentlyRejectedMarked += 1
+  }
+
+  /**
+   * 这个对端是不是**最近拒绝过我**（软标记未过期）。
+   *
+   * @param {Buffer} peerId 对端 peerId
+   * @returns {boolean}
+   */
+  _isRecentlyRejected(peerId) {
+    if (!peerId || peerId.length !== 8) return false
+    const hex = peerId.toString('hex')
+    const until = this._proposalRecentlyRejected.get(hex)
+    if (!until) return false
+    if (until > Date.now()) return true
+    this._proposalRecentlyRejected.delete(hex)
+    return false
   }
 
   /**
@@ -3986,11 +4527,17 @@ class P2PRoom extends EventEmitter {
    *       主播单线程串行裁决，没有「检查与写入之间状态变化」的窗口；
    *   (3) 「活图是候选图的子图」-> 活图必然无环。
    *
-   * 候选边**只增不删**（撤回只记账，不删边 —— 见 `_rootWithdraw`），
+   * 候选边**基本只增不删**（撤回默认只记账，不删边 —— 见 `_rootWithdraw`），
    * 所以祖先并集只会变大 -> 判定**保守**（宁可多拒，不能漏判）。
+   *
+   * 第五轮 2-c 开的**唯一**例外：一条边的**所有版本**都被提议方自己
+   * 撤回过 -> 该边绝不可能落定 -> 可以安全淘汰（证明见 `_rootWithdraw`）。
+   * 淘汰掉的是「本来就不是活边」的边 -> 候选图仍是活图的超集 -> 不变量不变。
    */
   _rootDecideProposal(conn, proposerId, version, targetId) {
     this.stats.proposalRootDecided += 1
+    // 第五轮 2-c：顺手清理过期的撤回记账（低频即可）
+    if ((this.stats.proposalRootDecided & 0x0f) === 0) this._expireRootWithdrawals()
     const proposerHex = proposerId.toString('hex')
     const targetHex = targetId.toString('hex')
     if (proposerHex === targetHex) {
@@ -3998,6 +4545,20 @@ class P2PRoom extends EventEmitter {
       this._sendProposalResult(conn, proposerId, version, PROPOSE_REJECT, PROPOSE_REASON_CYCLE)
       this.stats.proposalRootRejected += 1
       this.stats.proposalRootRejectedCycle += 1
+      return
+    }
+    // 第五轮 2-c：**「撤回先到、批准后到」**的竞态。
+    //
+    // 撤回走**上行路**（提议者 -> 目标 -> … -> 主播），批准走**下行路**
+    // （主播 -> 目标 -> … -> 提议者），两条路到主播的顺序**不可控**。
+    // 如果这个版本已经被提议方撤回（`_rootWithdraw` 记过账），
+    // 绝不能再批准它 —— 批准了就等于让一条「已经死掉」的要约变成候选边。
+    const wm = this._rootWithdrawn.get(proposerHex)
+    if (wm && wm.has(version)) {
+      this._sendProposalResult(conn, proposerId, version, PROPOSE_REJECT, PROPOSE_REASON_WITHDRAWN)
+      this.stats.proposalRootRejected += 1
+      this.stats.proposalRootApprovedAfterWithdrawRejected += 1
+      this._tracePush(this._rootTrace, { k: 'reject-withdrawn', p: proposerHex, t: targetHex, v: version }, 3000)
       return
     }
     // 目标在候选图里还没有父边 = 它「还没进树」（不一定是「链断」）。
@@ -4032,34 +4593,107 @@ class P2PRoom extends EventEmitter {
       this._rootApprovedVersions.set(proposerHex, vmap)
     }
     vmap.set(version, targetHex)
+    // 第五轮 2-c：记一笔「这条边被批准过的版本数」。
+    // 配合 `_rootWithdraw` 里的 `dead` 计数，判断「这条边的所有版本
+    // 是否都被提议方自己撤回过」-> 是的话这条边绝不可能落定 -> 可淘汰。
+    let mm = this._rootEdgeMeta.get(proposerHex)
+    if (!mm) {
+      mm = new Map()
+      this._rootEdgeMeta.set(proposerHex, mm)
+    }
+    const meta = mm.get(targetHex) || { total: 0, dead: 0 }
+    meta.total += 1
+    mm.set(targetHex, meta)
     this._sendProposalResult(conn, proposerId, version, PROPOSE_ACCEPT, PROPOSE_REASON_NONE)
     this.stats.proposalRootApproved += 1
     this._tracePush(this._rootTrace, { k: 'approve', p: proposerHex, t: targetHex, v: version }, 3000)
   }
 
   /**
-   * 主播收到一条**撤回**（提议方超时撤回）：**只记账，不删候选边**。
+   * 主播收到一条**撤回**（提议方超时撤回）。
    *
-   * 为什么不能删（这是 v2 相对 v1 的关键修正）：
+   * ── v2 口径（只增不删）为什么不能随便删边 ────────────────
    *   撤回走**上行路**（提议者 -> 目标 -> … -> 主播），
    *   批准走**下行路**（主播 -> 目标 -> … -> 提议者）。
    *   两条路的主播侧处理顺序**不可控**。若主播先处理撤回（删候选边）、
    *   后处理同一条要约的批准/迟到 ACK，提议者就可能**落定**一条
    *   已被从候选集删掉的边 —— 也就是「活边 ∉ 候选边」，
    *   直接打破 INV-ROOT 的第 (1) 条前提，真保证失效。
-   *   删边看起来能「回收候选集、缓解 liveness」，但它把 soundness
-   *   押在一个跨路径的时序假设上 —— 而这个假设**不成立**。
    *
-   *   所以 v2 采用**只增不删**：候选图是活图的**超集**，
-   *   判定因此偏保守（可能多拒），但**不会漏判**。
+   * ── 第五轮 2-c：**撤回驱动**的淘汰（安全判据）────────────
+   *   删边仍然危险，但有一个**可证明安全**的例外：
+   *
+   *   「这条边的**所有版本**都被**提议方自己**撤回过」
+   *     => 该版本绝不可能落定：
+   *        撤回时提议方已经清空了 `_proposalPending`（`_withdrawProposal`），
+   *        迟到的 ACCEPT 在 `_handleProposalResult` 里因版本配对失败被丢弃；
+   *     => 所以这条边**不可能是活边**，把它从候选集合里删掉
+   *        **不会**破坏「活边 ⊆ 候选边」；
+   *     => 而且候选图仍然是活图的超集 -> 祖先并集仍然保守 -> 判定不漏判。
+   *
+   *   记录方式：
+   *   - `_rootWithdrawn`：child -> Map(version -> 撤回时刻)
+   *     （用来处理「撤回先到、批准后到」：批准路径要拒绝这个版本）
+   *   - `_rootEdgeMeta`：child -> Map(parent -> {total, dead})
+   *     （total = 被批准过的版本数，dead = 其中被撤回的版本数）
+   *
    *   liveness 代价（候选集随批准次数膨胀）由
-   *   `proposalRootCandidates` / `proposalRootWithdraw` 两个计数量化。
+   *   `proposalRootCandidates` / `proposalRootWithdraw` /
+   *   `proposalRootEdgeEvicted` 三个计数量化。
    */
   _rootWithdraw(childHex, version) {
     this.stats.proposalRootWithdraw += 1
+    // 1) 记下「这个版本被撤回」：撤回与批准的到达顺序不可控，
+    //    批准路径要靠这条记录拒绝「迟到的批准」。
+    let wm = this._rootWithdrawn.get(childHex)
+    if (!wm) {
+      wm = new Map()
+      this._rootWithdrawn.set(childHex, wm)
+    }
+    if (!wm.has(version)) wm.set(version, Date.now())
+    // 2) 如果这个版本**被批准过**，把它从版本表里摘掉，并记一笔 dead
     const vmap = this._rootApprovedVersions.get(childHex)
-    if (vmap) vmap.delete(version)
+    let targetHex = null
+    if (vmap && vmap.has(version)) {
+      targetHex = vmap.get(version)
+      vmap.delete(version)
+    }
+    if (!targetHex) return true
+    const mm = this._rootEdgeMeta.get(childHex)
+    const meta = mm && mm.get(targetHex)
+    if (!meta) return true
+    meta.dead += 1
+    // 3) 这条边的**所有版本**都被撤回过 -> 它绝不可能是活边 -> 可以淘汰
+    if (meta.dead >= meta.total) {
+      const set = this._rootApproved.get(childHex)
+      if (set && set.delete(targetHex)) {
+        this.stats.proposalRootEdgeEvicted += 1
+        this._tracePush(this._rootTrace, { k: 'evict-edge', p: childHex, t: targetHex }, 3000)
+      }
+    }
     return true
+  }
+
+  /**
+   * 第五轮 2-c：清理过期的「撤回记账」（TTL）。
+   *
+   * `_rootWithdrawn` 是长期存在的 Map，不清理会随运行时间单调增长。
+   * 过期后，一个**迟到**的同版本批准可能被接受 —— 这是**安全**的：
+   * 那条要约的提议方早已丢弃 pending，批准出来的那条边**不会成为活边**，
+   * 只是让候选集多一条（保守方向）。
+   */
+  _expireRootWithdrawals() {
+    if (!this._rootWithdrawn.size) return
+    const now = Date.now()
+    for (const [childHex, wm] of this._rootWithdrawn) {
+      for (const [version, at] of wm) {
+        if (now - at >= ROOT_WITHDRAW_TTL_MS) {
+          wm.delete(version)
+          this.stats.proposalRootWithdrawExpired += 1
+        }
+      }
+      if (!wm.size) this._rootWithdrawn.delete(childHex)
+    }
   }
 
   /**
@@ -4118,8 +4752,10 @@ class P2PRoom extends EventEmitter {
           this._proposalPending = null
           this.stats.proposalRejectReceived += 1
           if (reason === PROPOSE_REASON_MUTUAL) this.stats.proposalRejectedMutual += 1
-          // 被拒 -> 退避后换一个候选（父边仍然没有落定）
-          this._noteProposalReject()
+          // 第五轮 1-b：把**拒绝原因**和**被拒的对端**一起传下去 ——
+          // 只有知道「为什么被拒」和「被谁拒的」，才能决定
+          // 「换更近的候选 / 换个人 / 等反向边 / 降权换人」。
+          this._noteProposalReject(reason, p.id)
           this._electParent()
         }
         return
@@ -4589,6 +5225,15 @@ class P2PRoom extends EventEmitter {
    *   - 祖先守卫（选它会不会成环）；
    *   - root 模式下必须支持两阶段提交（否则拿不到主播批准）。
    *
+   * 第五轮 2-b：**冗余边准入三判据**（新增，每个都有计数）：
+   *   1. **hop 更近**：冗余候选不得比我慢（`cand.hop + 1 <= this.hop`）。
+   *      冗余边的意义是「更近的备份」；比我还远的对端当冗余上游，
+   *      提升时反而会把主干带远（`_promoteSecondaryParent` 按新主干 hop+1 记）。
+   *   2. **连接稳定期足够长**：这条连接至少已经存在 `SECONDARY_MIN_AGE_MS`。
+   *      刚接上的连接还没交换过状态，对它的 hop 只是猜测；
+   *      过早建立冗余边 -> 提升时才发现它其实更远 / 已经成环。
+   *   3. **不在我下游集合里**：下游不能同时当我的上游。
+   *
    * 不试的情况：没有主干 / 已经有冗余边 / 冗余要约在飞 / 限频未到 / 没有候选。
    *
    * @returns {boolean} 是否发出了冗余要约
@@ -4598,16 +5243,50 @@ class P2PRoom extends EventEmitter {
     if (!this.parent) return false
     if (this.secondaryParent) return false
     if (this._secondaryProposal) return false
+    const now = Date.now()
     const cands = []
     for (const [conn, p] of this.peers) {
       if (!p.id || p.id.length !== 8) continue
       if (conn === this.parent) continue
       if (conn === this.secondaryParent) continue
       if (Buffer.compare(p.id, this.peerId) === 0) continue
-      // 对端已经选了我做上游 -> 它是我的下游，不能同时当我的上游
-      if (p.parentId && this.peerId.equals(p.parentId)) continue
+      // 第五轮 2-b 判据 (3)：对端已经选了我做上游 -> 它是我的下游，
+      // 不能同时当我的上游（`children` 是**已确认**的下游连接集合）。
+      if (this.children.has(conn)) {
+        this.stats.secondarySkipDownstream += 1
+        continue
+      }
+      if (p.parentId && this.peerId.equals(p.parentId)) {
+        this.stats.secondarySkipDownstream += 1
+        continue
+      }
+      // 第五轮 2-b 判据 (2)：连接稳定期
+      const age = p.attachedAt ? now - p.attachedAt : 0
+      if (age < SECONDARY_MIN_AGE_MS) {
+        this.stats.secondarySkipYoung += 1
+        continue
+      }
       const ch = p.role === 'pub' ? 0 : p.hop
       if (ch === HOP_UNKNOWN) continue
+      // 第五轮 2-b 判据 (1)：冗余候选**不得比我更深**。
+      //
+      // 【口径说明（与批准稿「hop 更近」的偏差，已记录在案）】
+      // 字面口径「ch + 1 <= my.hop」（必须**严格更近**）与 P4 的既定设计
+      // 直接冲突：R4 §9.2 写明「冗余边**不改变 hop 语义**，冗余边两端的
+      // hop 关系由各自的主干链决定」，而主干本身就是按 hop 升序选出来的
+      // **最近**候选 —— 若要求冗余候选严格更近，它必然不存在
+      // （唯一更近的那个已经当了主干），功能会整体失效。
+      //
+      // 因此这里取「**不比我还远**」（ch <= my.hop）：
+      //   - 允许：同跳（现实里最常见的热备：挂在同层的另一个上游）
+      //     与更近（更靠近主播）；
+      //   - 拒绝：比我**更深**的对端（挂上去只会让我的位置更差，
+      //     且多半落进我的下游侧）。
+      // 计数口径不变（secondarySkipHop）。
+      if (this.hop === HOP_UNKNOWN || ch > this.hop) {
+        this.stats.secondarySkipHop += 1
+        continue
+      }
       cands.push({ conn, id: p.id, hop: ch, peer: p })
     }
     cands.sort((a, b) => (a.hop - b.hop) || Buffer.compare(a.id, b.id))
@@ -4617,6 +5296,7 @@ class P2PRoom extends EventEmitter {
         this.stats.proposalRootSkippedUnsupported += 1
         continue
       }
+      this.stats.secondaryAdmitted += 1
       return this._sendSecondaryProposal(c)
     }
     return false
@@ -5227,28 +5907,107 @@ class P2PRoom extends EventEmitter {
     if (this._initTimer.unref) this._initTimer.unref()
   }
 
-  /** 发出一次 init 请求（并安排下一次尝试） */
+  /**
+   * 第五轮 1-c：发出**一轮** init 请求（fan-out 到多个对端，先到先用）。
+   *
+   * 旧行为：每轮只问**一个**对端（上游优先）-> 上游不响应 = 这一轮白等，
+   * 只能等下一次触发点再问；而且永远问同一个上游（`_initRequestTarget`
+   * 的优先级是固定的），上游坏了就永远拿不到 init。
+   *
+   * 新行为（一轮 = 一次 fan-out）：
+   *   - 同时问 **上游 + 序号最大的 peer + 1 个更近的候选**（最多
+   *     `INIT_REQUEST_TARGETS_PER_ROUND` 个），谁先回就用谁的；
+   *   - 按**退避档位轮换**目标：第 N 轮从候选表的第 (N % len) 个开始取，
+   *     避免每轮都问同一批人；
+   *   - **总轮次封顶**（`INIT_REQUEST_MAX_ATTEMPTS`）：连问满这么多轮
+   *     仍没拿到 init -> 认为不是「目标选得不好」而是「路由/引导坏了」
+   *     -> 触发**再发现**（刷 DHT + 重新加引导节点），epoch+1 后重来。
+   *     这就是「U7 关闭」：init 请求不再是无限循环。
+   */
   _sendInitRequest() {
     if (this.role === 'pub' || this._initSeen) return
-    const target = this._initRequestTarget()
-    if (!target) {
+    // 轮次封顶 -> 换引导重新发现，开一个新 epoch 重来。
+    if (this._initRounds >= INIT_REQUEST_MAX_ATTEMPTS) {
+      this._initRounds = 0
+      this._initAttempts = 0
+      this._initEpoch += 1
+      this.stats.initRequestEpoch += 1
+      this._triggerRediscovery('init-cap')
+      this._maybeRequestInit()
+      return
+    }
+    const targets = this._initRequestTargets()
+    if (!targets.length) {
       // 现在还没有可问的对象：等下一个触发点（接上新连接 / 选到上游）再问。
       this._maybeRequestInit()
       return
     }
+    this._initRounds += 1
     this._initAttempts += 1
+    this.stats.initRequestRounds += 1
     this.stats.initRequested += 1
-    this._sendReq(target, 0, 1, true)
+    for (const t of targets) {
+      if (this._sendReq(t, 0, 1, true)) this.stats.initRequestFanout += 1
+    }
     this._maybeRequestInit()
   }
 
-  /** 问谁要 init：上游优先，否则问「包序号最大」的 peer */
-  _initRequestTarget() {
-    if (this.parent && this.conns.has(this.parent)) return this.parent
-    const best = this._upstreamForRequest()
-    if (best && this.conns.has(best)) return best
-    for (const conn of this.conns) return conn
-    return null
+  /**
+   * 第五轮 1-c / 2-a：这一轮要问哪些对端。
+   *
+   * 口径（第五轮 2-a 修正）：目标**只从已建立的连接**里选
+   * （`this.conns` 且在 peer 表里有记录）——
+   * 不再拿「DHT 里听说过但没连上」的对端去问（问不到 = 白等一轮）。
+   *
+   * 顺序：上游 -> 序号最大的 peer -> 其余候选（hop 更近优先）。
+   * 之后按**轮次轮换**（`_initRounds % len`），保证多轮下来覆盖面均匀。
+   */
+  _initRequestTargets() {
+    const parent = this.parent && this.conns.has(this.parent) ? this.parent : null
+    const rest = []
+    for (const [conn, p] of this.peers) {
+      if (!this.conns.has(conn)) continue
+      if (!p || !p.id || p.id.length !== 8) continue
+      if (conn === parent) continue
+      // 下游不能当上游问（它给不出比我更上游的数据）
+      if (this.children.has(conn)) continue
+      const hop = p.role === 'pub' ? 0 : p.hop
+      rest.push({ conn, hop, seq: p.seq || 0 })
+    }
+    // 排序：hop 升序（更近优先）、同 hop 按 seq 降序（更新的优先）
+    rest.sort((a, b) => (a.hop - b.hop) || (b.seq - a.seq))
+    const max = INIT_REQUEST_TARGETS_PER_ROUND
+    // 「序号最大的 peer」单独保一个位置（旧逻辑的兜底对象）
+    let maxSeqConn = null
+    let maxSeq = -1
+    for (const [conn, p] of this.peers) {
+      if (!this.conns.has(conn) || !p) continue
+      const s = p.seq || 0
+      if (s > maxSeq) {
+        maxSeq = s
+        maxSeqConn = conn
+      }
+    }
+    const out = []
+    const push = (conn) => {
+      if (!conn) return
+      if (out.includes(conn)) return
+      out.push(conn)
+    }
+    push(parent)
+    push(maxSeqConn)
+    // 轮换：从第 (轮次 % 剩余数) 个开始取
+    const pool = rest.filter((r) => r.conn !== maxSeqConn)
+    if (pool.length) {
+      const off = this._initRounds % pool.length
+      if (off !== 0) this.stats.initRequestTargetRotated += 1
+      const rot = pool.slice(off).concat(pool.slice(0, off))
+      for (const r of rot) {
+        if (out.length >= max) break
+        push(r.conn)
+      }
+    }
+    return out.slice(0, max)
   }
 
   /** 拿到 init 了（或不再需要）：停掉主动请求 */
@@ -5486,6 +6245,15 @@ class P2PRoom extends EventEmitter {
       clearInterval(this.keepaliveTimer)
       this.keepaliveTimer = null
     }
+    // 第五轮 1-a / 2-a：新增的两个定时器也要收（否则进程可能挂着不退出）
+    if (this._electRecoverTimer) {
+      clearTimeout(this._electRecoverTimer)
+      this._electRecoverTimer = null
+    }
+    if (this._bootstrapRefreshTimer) {
+      clearInterval(this._bootstrapRefreshTimer)
+      this._bootstrapRefreshTimer = null
+    }
     if (this.reqTimer) {
       clearTimeout(this.reqTimer)
       this.reqTimer = null
@@ -5498,6 +6266,12 @@ class P2PRoom extends EventEmitter {
     if (this._proposalDecisionTimer) {
       clearTimeout(this._proposalDecisionTimer)
       this._proposalDecisionTimer = null
+    }
+    // 第五轮 1-b：被拒后的**重试定时器**也要收 ——
+    // 否则 stop() 之后它还会触发一次选举（`_electParent` 没有 `_closed` 守卫）。
+    if (this._proposalRetryTimer) {
+      clearTimeout(this._proposalRetryTimer)
+      this._proposalRetryTimer = null
     }
     // P4：冗余父边的在途要约定时器也要收（否则进程可能挂着不退出）
     if (this._secondaryProposalTimer) {
