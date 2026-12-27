@@ -11,5 +11,6 @@ The README covers what the app is and how to use it. Everything about the intern
 | [Configuration and tooling](configuration.md) | [中文](configuration.zh-CN.md) | Environment variables, config file, automation hooks, GUI-less checks |
 | [Verification results (2026-12-24)](verification.md) | [中文](verification.zh-CN.md) | Cross-machine runs, 30-peer mesh, dropout/recovery, candidate reserve, evidence hashes |
 | [Troubleshooting and known limitations](troubleshooting.md) | [中文](troubleshooting.zh-CN.md) | Failure modes seen in practice and what is still unverified |
+| [P2P mesh scale-experiment reports archive](stablility/README.md) | [中文](stablility/README.md) | All 13 reports of the P2P mesh scale-experiment series, archived; start with the consolidated report |
 
 Back to the [English README](../README.md) · [中文 README](../README.zh-CN.md)

@@ -11,5 +11,6 @@ README 只讲这是什么、怎么用；内部实现与开发过程都放在这�
 | [配置与验证脚本](configuration.zh-CN.md) | [English](configuration.md) | 环境变量、配置文件、自动化钩子、不开 GUI 的验证 |
 | [验证结论（2026-12-24）](verification.zh-CN.md) | [English](verification.md) | 跨机实测、30 peer 组网、掉线/恢复、候选储备、证据 sha256 |
 | [排错与已知限制](troubleshooting.zh-CN.md) | [English](troubleshooting.md) | 实际遇到过的故障与仍未验证的部分 |
+| [P2P Mesh 规模实验系列报告归档](stablility/README.md) | [English](stablility/README.md) | 规模实验系列全部 13 份报告的归档副本，入口是汇总报告 |
 
 回到 [中文 README](../README.zh-CN.md) · [English README](../README.md)
