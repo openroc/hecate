@@ -952,6 +952,14 @@ async function main() {
       : 0,
     /** 持有冗余父边的节点数 */
     secondaryParentPeers: instances.filter((s) => s.room.secondaryParentPeerId).length,
+    /**
+     * **主干与冗余指向同一个对端**的节点数（`secondaryAlsoPrimary`）。
+     * 同一个对端既是主干又是冗余 = 冗余形同虚设（断链时没有第二条边可提升），
+     * 且「冗余活边 ⊆ 候选边」的核对口径自相矛盾。必须恒为 0。
+     */
+    secondaryAlsoPrimaryPeers: instances.filter((s) =>
+      s.room.secondaryParentPeerId && s.room.parentPeerId &&
+      s.room.secondaryParentPeerId.toString('hex') === s.room.parentPeerId.toString('hex')).length,
     multiParentSecondarySentTotal: instances.reduce((n, s) => n + (s.room.stats.multiParentSecondarySent || 0), 0),
     multiParentSecondaryAcceptedTotal: instances.reduce((n, s) => n + (s.room.stats.multiParentSecondaryAccepted || 0), 0),
     multiParentSecondaryRejectedTotal: instances.reduce((n, s) => n + (s.room.stats.multiParentSecondaryRejected || 0), 0),
@@ -967,6 +975,13 @@ async function main() {
     /** 冗余边回应「对不上目标」被拒的次数（回应串台；应为 0） */
     multiParentSecondaryTargetMismatchTotal: instances.reduce(
       (n, s) => n + (s.room.stats.multiParentSecondaryTargetMismatch || 0), 0),
+    /**
+     * 主干落定到与冗余相同的对端时，冗余边被丢弃的次数。
+     * 正常应为 0；非 0 说明确实发生过「两条要约打同一个对端」的竞态
+     * （冗余 ACCEPT 先回、主干 ACCEPT 后回）。
+     */
+    multiParentSecondaryDroppedByPrimaryTotal: instances.reduce(
+      (n, s) => n + (s.room.stats.multiParentSecondaryDroppedByPrimary || 0), 0),
     /**
      * P4 诊断轨迹：每个节点的冗余边事件（send / commit / conflict / mismatch）。
      * 与 `rootTrace` 对齐用：只有「同一个 (提议者, 目标, 版本)」两边都有记录，
@@ -1144,6 +1159,15 @@ async function main() {
       ok: proposalRoot && multiParent ? summary.secondaryLiveEdgesNotApproved === 0 : true,
       detail: `root=${proposalRoot ? 'on' : 'off'} multiParent=${multiParent ? 'on' : 'off'} secondaryPeers=${summary.secondaryParentPeers} secondaryEdges=${summary.secondaryEdgeList.length} secondaryNotApproved=${summary.secondaryLiveEdgesNotApproved} sent=${summary.multiParentSecondarySentTotal} accepted=${summary.multiParentSecondaryAcceptedTotal} rejected=${summary.multiParentSecondaryRejectedTotal} committed=${summary.multiParentSecondaryCommittedTotal} timeout=${summary.multiParentSecondaryTimeoutTotal} lost=${summary.multiParentSecondaryLostTotal} broken=${summary.multiParentSecondaryBrokenTotal}`,
     },
+    {
+      // P4：**同一个对端不能既是主干又是冗余**。
+      // 成因：冗余要约与主干要约同时在飞且打同一个对端时，
+      // 若冗余的 ACCEPT 先回、主干的 ACCEPT 后回，
+      // 就会出现「parent == secondaryParent」。修复后主干落定会丢弃冗余边。
+      name: '主干与冗余不指向同一个对端（secondaryAlsoPrimary = 0）',
+      ok: multiParent ? summary.secondaryAlsoPrimaryPeers === 0 : true,
+      detail: `multiParent=${multiParent ? 'on' : 'off'} alsoPrimary=${summary.secondaryAlsoPrimaryPeers} droppedByPrimary=${summary.multiParentSecondaryDroppedByPrimaryTotal}`,
+    },
   ]
 
   const report = {
@@ -1193,6 +1217,8 @@ async function main() {
       parent: parentOf.get(s.peerIdHex),
       /** P4：冗余（热备）父边的对端 peerId（null = 没有冗余边） */
       secondaryParent: s.room.secondaryParentPeerId ? s.room.secondaryParentPeerId.toString('hex') : null,
+      /** P4：冗余边因「与主干同对端」被丢弃的次数（正常应为 0） */
+      secondaryDroppedByPrimary: s.room.stats.multiParentSecondaryDroppedByPrimary || 0,
       children: childrenCount.get(s.peerIdHex) || 0,
       conns: s.room.conns.size,
       selfSeq: s.room.selfSeq,
@@ -1284,6 +1310,27 @@ async function main() {
       hopEdgeDesync: s.room.stats.hopEdgeDesync || 0,
       hopEqualSwitch: s.room.stats.hopEqualSwitch || 0,
       dialHopRelaxedAdmit: s.room.stats.dialHopRelaxedAdmit || 0,
+      // ── 父边要约链路（**逐 peer**，每个 peer 一个独立 room）──
+      // 这是「孤儿 peer 为什么没拿到父边」归因的关键证据：
+      // 要约发不出去（sent 高 / timeout 高）= 时延/路由问题；
+      // 要约被拒（rejected / mutual / cycle 高）= 选举逻辑问题。
+      proposalSent: s.room.stats.proposalSent || 0,
+      proposalReceived: s.room.stats.proposalReceived || 0,
+      proposalAccepted: s.room.stats.proposalAccepted || 0,
+      proposalRejected: s.room.stats.proposalRejected || 0,
+      proposalRejectedCycle: s.room.stats.proposalRejectedCycle || 0,
+      proposalRejectedMutual: s.room.stats.proposalRejectedMutual || 0,
+      proposalRejectReceived: s.room.stats.proposalRejectReceived || 0,
+      proposalCommitted: s.room.stats.proposalCommitted || 0,
+      proposalTimeout: s.room.stats.proposalTimeout || 0,
+      proposalStale: s.room.stats.proposalStale || 0,
+      proposalWithdrawn: s.room.stats.proposalWithdrawn || 0,
+      proposalSettleDelayed: s.room.stats.proposalSettleDelayed || 0,
+      proposalRouteFailed: s.room.stats.proposalRouteFailed || 0,
+      ancestorGuardBlocked: s.room.stats.ancestorGuardBlocked || 0,
+      ancestorExactBlocked: s.room.stats.ancestorExactBlocked || 0,
+      ancestorBloomBlocked: s.room.stats.ancestorBloomBlocked || 0,
+      parentCycleDetected: s.room.stats.parentCycleDetected || 0,
       // 邻居成分（孤儿卡在哪用）
       neighborTotal: neighborStats(s.room).total,
       neighborKnownHop: neighborStats(s.room).knownHop,

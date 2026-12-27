@@ -1310,6 +1310,17 @@ class P2PRoom extends EventEmitter {
        */
       multiParentSecondaryConflictPrimary: 0,
       /**
+       * 冗余边与主干边**指向同一个对端**时，冗余边被丢弃的次数。
+       *
+       * 成因：冗余要约与主干要约**同时在飞**且打同一个对端时
+       * （冗余边还没落定 -> 主干选举的「排除冗余边」条件不生效），
+       * 若冗余的 ACCEPT 先回、主干的 ACCEPT 后回，
+       * 就会出现「同一个对端既是主干又是冗余」。
+       * 修复：主干落定到同一对端时**丢冗余、保主干**（主干是转发主干）。
+       * 正常情况下应为 0；非 0 说明确实发生过这个竞态。
+       */
+      multiParentSecondaryDroppedByPrimary: 0,
+      /**
        * 冗余边的回应**对不上目标**（回应的到达连接上的对端 ≠ 我发要约的对端），
        * 因此拒绝落定的次数。理论上应为 0 —— 非 0 说明存在「回应串台」。
        */
@@ -3607,13 +3618,17 @@ class P2PRoom extends EventEmitter {
       return
     }
     if (this.parent) this.children.delete(this.parent)
+    // P4：对称守卫（与 `_commitParent` 同一套）：主干要落的这个对端
+    // **已经有冗余边**时，丢掉冗余边（同一个对端不能既是主干又是冗余）。
+    const droppedSecondary = this._dropSecondaryIfSamePeer(best.conn, best.id)
     this.parent = best.conn
     this.parentPeerId = best.id
     this.hop = newHop
     // 换了上游 -> 我的祖先集合整个变了 -> 重新算，并告诉我的下游
     // （下游要靠我的祖先集合判断「能不能选我」，集合过期就会误判）。
-    this._refreshAncestorBloom()
-    this._refreshAncestorSet()
+    const bloomChanged = this._refreshAncestorBloom()
+    const setChanged = this._refreshAncestorSet()
+    if (droppedSecondary && (bloomChanged || setChanged)) this._broadcastChainChange()
     // 候选连上的连接被选为上游 -> 候选交换真的接进了转发树
     // 口径：**独立连接数**（同一条连接来回换上游时只记一次），不是选举次数。
     const bestPeer = this.peers.get(best.conn)
@@ -4277,6 +4292,52 @@ class P2PRoom extends EventEmitter {
   }
 
   /**
+   * P4：**对称守卫** —— 主干边与冗余边不能指向同一个对端。
+   *
+   * 成因（跨机 c1 轮实测到的 `secondaryAlsoPrimary = 1` 的机制）：
+   *   冗余要约与主干要约**同时在飞**、且打的是同一个对端时，
+   *   由于冗余边**还没落定**（`this.secondaryParent` 仍是 null），
+   *   主干选举里的「排除冗余边」条件（`_electParentInner`）**不生效**
+   *   -> 主干要约也发给了同一个对端。
+   *   两个 ACCEPT 按到达顺序处理：
+   *     - 冗余先回 -> `_commitSecondaryParent()` 落定冗余边；
+   *     - 主干后回 -> `_commitParent()` 把主干也设成同一个对端。
+   *   结果：同一个对端**同时是主干和冗余** —— 冗余形同虚设（断链时
+   *   没有第二条可提升的边），而且「冗余活边 ⊆ 候选边」的核对口径
+   *   自相矛盾（一条边既是主干又是冗余）。
+   *
+   * 对称性：`_commitSecondaryParent()` 里已有反向守卫（主干先落定时
+   * 冗余会被拒并记 `multiParentSecondaryConflictPrimary`），
+   * 但 `_commitParent()` 之前**没有**对称的那一半 —— 就是这个缺口。
+   *
+   * 语义选择：**丢冗余、保主干**。
+   *   - 主干是转发主干（hop / STATE.parentId / 取媒体都靠它），不能丢；
+   *   - 冗余边的唯一价值是「断链时有第二条可提升的边」，
+   *     而同一个对端当主干时这条边**已经就是主干**，
+   *     再保留一条同对端的冗余边没有任何收益，只会让核对口径自相矛盾。
+   *
+   * @param {object} conn 主干候选连接
+   * @param {Buffer} id 主干候选对端的 peerId
+   * @returns {boolean} 是否丢弃了冗余边
+   */
+  _dropSecondaryIfSamePeer(conn, id) {
+    if (!this.multiParent) return false
+    if (!this.secondaryParent) return false
+    const idHex = id ? Buffer.from(id).toString('hex') : null
+    const same =
+      this.secondaryParent === conn ||
+      (!!idHex &&
+        !!this.secondaryParentPeerId &&
+        this.secondaryParentPeerId.toString('hex') === idHex)
+    if (!same) return false
+    this.secondaryParent = null
+    this.secondaryParentPeerId = null
+    this.stats.multiParentSecondaryDroppedByPrimary += 1
+    this._tracePush(this._mpTrace, { k: 'drop-primary', t: idHex, c: this._connPeerHex(conn) }, 400)
+    return true
+  }
+
+  /**
    * 父边**落定**（收到 ACCEPT）：这才是「我有了上游」的时刻。
    *
    * 落定之后做的事和第三轮的旧路径完全一致（记 hop、重算祖先链、
@@ -4286,6 +4347,10 @@ class P2PRoom extends EventEmitter {
   _commitParent(conn, id) {
     const peer = this.peers.get(conn)
     const prev = this.parent
+    // P4：对称守卫 —— 主干要落的这个对端**已经有冗余边**时，丢掉冗余边。
+    // （必须在赋 `this.parent` **之前**做：祖先集合是按「主干 + 冗余」的
+    //  并集算的，先丢冗余再重算，集合才不会把一条已经不存在的边算进去。）
+    const droppedSecondary = this._dropSecondaryIfSamePeer(conn, id)
     if (prev && prev !== conn) {
       this.children.delete(prev)
       // 父边**真的换了**（不是首次落定）：用于观测重挂载频率
@@ -4295,8 +4360,11 @@ class P2PRoom extends EventEmitter {
     this.parentPeerId = Buffer.from(id)
     const ph = peer ? peer.hop : HOP_UNKNOWN
     this.hop = ph === undefined || ph === HOP_UNKNOWN ? HOP_UNKNOWN : ph + 1
-    this._refreshAncestorBloom()
-    this._refreshAncestorSet()
+    const bloomChanged = this._refreshAncestorBloom()
+    const setChanged = this._refreshAncestorSet()
+    // P4：丢了冗余边 -> 祖先并集**变小** -> 必须告诉下游重新判定
+    // （下游拿着旧的并集做防环判定，可能漏判一条成环边）。
+    if (droppedSecondary && (bloomChanged || setChanged)) this._broadcastChainChange()
     this.stats.proposalCommitted += 1
     // 恢复口径（**对照与实验两组同一套**）：
     // 如果之前刚断过主干父边，这次落定就是「恢复」-> 记下断链到恢复的耗时。

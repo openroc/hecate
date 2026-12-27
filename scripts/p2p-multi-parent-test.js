@@ -463,6 +463,79 @@ async function t11_15_targetMismatch() {
   stopAll(s)
 }
 
+// ════════════════════════════════════════════════════════════════
+// T11.16  **竞态**：冗余 ACCEPT 先回、主干 ACCEPT 后回，两条要约打同一个对端
+//
+// 复现路径（全部走真实协议代码，不直接调内部方法）：
+//   1) A 的主干是 B；A 发出**冗余要约**给 C（此时在飞，尚未落定）；
+//   2) A 的主干 B 断链 -> 重新选举；
+//      关键：此时冗余边**还没落定**（`this.secondaryParent` 仍是 null），
+//      所以主干选举的「排除冗余边」条件（`_electParentInner` :3501）**不生效**
+//      -> 主干要约也发给了 C（两个槽位、两个版本、两条要约、同一个对端）。
+//   3) C 按收到的先后依次回 ACCEPT：先回冗余的那条（版本小），
+//      再回主干的那条（版本大）。
+//   4) 冗余 ACCEPT 先到 -> `_commitSecondaryParent()` 落定冗余边 = C；
+//      主干 ACCEPT 后到 -> `_commitParent()` 把主干也设成 C。
+//      => 同一个对端**同时是主干和冗余**，冗余形同虚设，
+//         且「冗余活边 ⊆ 候选边」的核对口径自相矛盾（一条边既是主干又是冗余）。
+//
+// 这就是跨机 c1 轮实测到的 `secondaryAlsoPrimary = 1` 的机制。
+// 修复前必须能**确定性复现**（本条断言在修复前失败）。
+// ════════════════════════════════════════════════════════════════
+async function t11_16_primaryCommitSamePeerAsSecondary() {
+  const s = buildScenario({ mode: 'local', multiParent: true, settleMs: 150 })
+  // 1) 冗余要约发给 C（**在飞**，不落定）
+  s.A._maybeElectSecondaryParent()
+  await pumpAll(s, 20)
+  const secInFlight = !!s.A._secondaryProposal && s.A._secondaryProposal.id.equals(s.C.peerId)
+  check('T11.16 前置：冗余要约在飞且目标是 C', secInFlight,
+    `secondaryProposal=${s.A._secondaryProposal ? s.A._secondaryProposal.id.toString('hex') : null}`)
+  // 2) 主干 B 断链 -> 重新选举 -> 主干要约也发给 C
+  s.lAB.a.destroy()
+  await pumpAll(s, 40)
+  const priInFlight = !!s.A._proposalPending && s.A._proposalPending.id.equals(s.C.peerId)
+  check('T11.16 前置：主干要约也在飞且目标同样是 C', priInFlight,
+    `proposalPending=${s.A._proposalPending ? s.A._proposalPending.id.toString('hex') : null}`)
+  // 3) 等两条 ACCEPT 都回来
+  await pumpAll(s, 1200)
+  check('T11.16 冗余边曾落定过（multiParentSecondaryCommitted ≥ 1）',
+    s.A.stats.multiParentSecondaryCommitted >= 1, `got ${s.A.stats.multiParentSecondaryCommitted}`)
+  check('T11.16 主干曾落定过（proposalCommitted ≥ 1）',
+    s.A.stats.proposalCommitted >= 1, `got ${s.A.stats.proposalCommitted}`)
+  // 4) 关键断言：主干与冗余**不能**指向同一个对端
+  const samePeer = !!(s.A.parentPeerId && s.A.secondaryParentPeerId &&
+    s.A.parentPeerId.equals(s.A.secondaryParentPeerId))
+  check('T11.16 主干与冗余**不是**同一个对端（不存在 secondaryAlsoPrimary）', !samePeer,
+    `parent=${s.A.parentPeerId ? s.A.parentPeerId.toString('hex') : null} secondary=${s.A.secondaryParentPeerId ? s.A.secondaryParentPeerId.toString('hex') : null}`)
+  // 5) 修复后的语义：主干落定到同一对端时，冗余边必须被**丢弃**（它已无意义）
+  check('T11.16 冗余边被丢弃（secondaryParent 清空）', s.A.secondaryParent === null && s.A.secondaryParentPeerId === null,
+    `secondaryParent=${s.A.secondaryParent ? 'set' : null}`)
+  check('T11.16 丢弃计数 multiParentSecondaryDroppedByPrimary = 1',
+    s.A.stats.multiParentSecondaryDroppedByPrimary === 1,
+    `got ${s.A.stats.multiParentSecondaryDroppedByPrimary}`)
+  stopAll(s)
+}
+
+// ════════════════════════════════════════════════════════════════
+// T11.17  **对称守卫**：主干落定到与冗余相同的对端时，只丢冗余，不丢主干
+//   （直接调内部方法构造：先落定冗余边，再让主干落到同一对端）
+// ════════════════════════════════════════════════════════════════
+async function t11_17_symmetricGuard() {
+  const s = buildScenario({ mode: 'local', multiParent: true })
+  const ok = s.A._commitSecondaryParent(s.lAC.a, s.C.peerId, 950)
+  check('T11.17 前置：冗余边落定成功（对端 C）', ok === true, `returned=${ok}`)
+  check('T11.17 前置：冗余父 = C', s.A.secondaryParentPeerId && s.A.secondaryParentPeerId.equals(s.C.peerId))
+  // 主干落定到**同一个对端 C**
+  s.A._commitParent(s.lAC.a, s.C.peerId)
+  check('T11.17 主干落定成功（parent = C）', s.A.parentPeerId && s.A.parentPeerId.equals(s.C.peerId),
+    `parent=${s.A.parentPeerId ? s.A.parentPeerId.toString('hex') : null}`)
+  check('T11.17 冗余边被丢弃（secondaryParent 清空）', s.A.secondaryParent === null && s.A.secondaryParentPeerId === null)
+  check('T11.17 丢弃计数 = 1', s.A.stats.multiParentSecondaryDroppedByPrimary === 1,
+    `got ${s.A.stats.multiParentSecondaryDroppedByPrimary}`)
+  check('T11.17 主干没有被这次丢弃影响（parent 仍是 C，hop 按新主干算）', s.A.parentPeerId.equals(s.C.peerId))
+  stopAll(s)
+}
+
 // ── 主流程 ───────────────────────────────────────────────────────
 async function main() {
   console.log('第四轮 P4：多父边 / 冗余上游（热备父边）专项测试')
@@ -481,6 +554,8 @@ async function main() {
   await t11_13_rateLimit()
   await t11_14_conflictWithPrimary()
   await t11_15_targetMismatch()
+  await t11_16_primaryCommitSamePeerAsSecondary()
+  await t11_17_symmetricGuard()
   console.log('')
   console.log(`通过 ${passed} 条断言，失败 ${failures.length} 条`)
   if (failures.length) {
