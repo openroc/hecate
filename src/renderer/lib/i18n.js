@@ -176,6 +176,9 @@ const DICT = {
         'bv.mute': 'Mute',
         'bv.restore': 'Restore',
         'bv.maximize': 'Maximize',
+        'bv.camera': 'Camera',
+        'bv.cameraAuto': 'System default',
+        'bv.cameraUnnamed': 'Camera {n}',
 
         // ---------------------------------------------------------- 错误
         'err.roomEmptyCreate': 'Room code is empty — create a room first',
@@ -185,6 +188,9 @@ const DICT = {
         'err.bootstrapPortInvalid': 'Bootstrap node "{value}" has an invalid port',
         'err.dhtPortInvalid': 'Invalid local DHT port (expected 0-65535; 0 means automatic)',
         'err.p2pBootstrapInfoUnsupported': 'This version does not support p2pBootstrapInfo',
+        'err.cameraFallback': 'The selected camera is unavailable — switched to the system default',
+        'err.cameraDenied': 'Camera access was denied (check Windows privacy settings)',
+        'err.cameraGone': 'The selected camera was disconnected — switched to the system default',
     },
     zh: {
         // ---------------------------------------------------------- 顶栏
@@ -329,6 +335,9 @@ const DICT = {
         'bv.mute': '静音',
         'bv.restore': '还原',
         'bv.maximize': '最大化',
+        'bv.camera': '摄像头',
+        'bv.cameraAuto': '系统默认',
+        'bv.cameraUnnamed': '摄像头 {n}',
 
         // ---------------------------------------------------------- 错误
         'err.roomEmptyCreate': '房间码为空，请先创建直播间',
@@ -338,6 +347,9 @@ const DICT = {
         'err.bootstrapPortInvalid': '引导节点「{value}」的端口无效',
         'err.dhtPortInvalid': '本机 DHT 端口无效（应为 0~65535，0 表示自动）',
         'err.p2pBootstrapInfoUnsupported': '当前版本不支持 p2pBootstrapInfo',
+        'err.cameraFallback': '所选摄像头不可用，已回退到系统默认',
+        'err.cameraDenied': '摄像头权限被拒绝（请检查 Windows 隐私设置）',
+        'err.cameraGone': '所选摄像头已断开，已回退到系统默认',
     },
 }
 

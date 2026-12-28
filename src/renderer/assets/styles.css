@@ -590,6 +590,42 @@ input[type='number'] {
   border-color: rgba(255, 140, 140, 0.35);
 }
 
+/* 主播端的摄像头选择（只在开播前出现）。
+   放在舞台工具条里，和静音/最大化按钮同一层级，方便和预览画面对照。 */
+.stage-device {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 260px;
+  padding: 4px 8px;
+  border-radius: 9px;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  background: rgba(255, 255, 255, 0.08);
+  color: #fff;
+}
+
+.device-select {
+  appearance: none;
+  background: transparent;
+  border: none;
+  color: #fff;
+  font-size: 12px;
+  max-width: 200px;
+  cursor: pointer;
+  outline: none;
+}
+
+/* Windows 下拉列表是系统配色，选项文字要用深色才看得清 */
+.device-select option {
+  color: #1a1d21;
+  background: #fff;
+}
+
+.device-select:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
 /* 页内最大化：视频占满内容区。
    注意不能用 position:fixed —— 那会盖住顶栏和底部「退出房间」按钮，
    而用户要的是「保留标题栏与退出按钮」，所以这里走文档流：

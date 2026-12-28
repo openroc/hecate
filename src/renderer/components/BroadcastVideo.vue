@@ -42,6 +42,42 @@
         >
           <AppIcon :name="maximized ? 'minimize' : 'maximize'" size="sm" />
         </button>
+
+        <!--
+          主播端：开播前选摄像头。
+
+          为什么直播中不让换：MediaRecorder 在 recorder.start() 时就绑定了轨道集合，
+          没有 replaceTrack 这类 API。换设备只能停掉重建 recorder，那会打断 WebM
+          分片的连续性，观众端的 SourceBuffer 会花屏/报错。所以这里只在**未开播**时显示。
+
+          为什么点开才去拿 label：Chromium 在摄像头权限授予前不给 label（枚举得到设备，
+          但认不出是哪个）。要拿到 label 就得先开一次流，那会点亮摄像头指示灯——
+          所以不无条件探测，等用户真的要用这个下拉框时再探。
+        -->
+        <label
+          v-if="mode === 'server' && !isBroadcast"
+          class="stage-device"
+          :title="t('bv.camera')"
+          @mousedown="ensureCameraLabels"
+          @focusin="ensureCameraLabels"
+        >
+          <AppIcon name="camera" size="sm" />
+          <select
+            class="device-select"
+            :value="cameraDeviceId"
+            :disabled="cameras.length === 0"
+            @change="onCameraChange"
+          >
+            <option value="">{{ t('bv.cameraAuto') }}</option>
+            <option v-for="c in cameraOptions" :key="c.deviceId" :value="c.deviceId">{{ c.name }}</option>
+          </select>
+        </label>
+
+        <!-- 直播中显示实际在用的摄像头（可能与用户所选不同：降级回默认时） -->
+        <span v-if="mode === 'server' && isBroadcast && cameraName" class="stage-chip">
+          {{ cameraName }}
+        </span>
+
         <span v-if="roomId" class="stage-chip">{{ roomId }}</span>
       </div>
     </div>
@@ -51,7 +87,10 @@
 <script>
 
 import {
-    getUserMediaStream,
+    tryGetUserMediaStream,
+    listVideoInputs,
+    probeVideoInputs,
+    buildVideoConstraint,
     pickBroadcastMimeType,
     buildWsUri,
 } from "../lib/media.js"
@@ -116,6 +155,100 @@ export default {
         setId(id) {
             console.log('set current bv id to', id)
             this.bvid = id
+        },
+        // =============================================================
+        // 摄像头选择（主播端）
+        //
+        // =============================================================
+        //
+        /**
+         * 枚举摄像头列表（不点亮摄像头）。
+         * 只在页面进入时做一次；label 拿不到时留给 ensureCameraLabels 兜底。
+         */
+        async loadCameras() {
+            if (this.mode !== 'server') return
+            const list = await listVideoInputs()
+            this.cameras = list
+            this.applySavedCamera(list)
+        },
+        /**
+         * 用户真正要用下拉框时再来拿 label。
+         *
+         * Chromium 在摄像头权限授予前只给 deviceId、不给 label，
+         * 拿 label 必须开一次流（会点亮摄像头指示灯），所以延迟到这里做。
+         */
+        async ensureCameraLabels() {
+            if (this.mode !== 'server') return
+            if (this.cameraLabelsProbed) return
+            if (!this.cameras.length) {
+                // 连设备都没枚举到，先再枚举一次
+                await this.loadCameras()
+                if (!this.cameras.length) return
+            }
+            if (this.cameras.some((c) => c.label)) {
+                this.cameraLabelsProbed = true
+                return
+            }
+            const list = await probeVideoInputs()
+            this.cameras = list
+            this.cameraLabelsProbed = true
+            this.applySavedCamera(list)
+        },
+        /**
+         * 恢复上次的选择：先按 deviceId 精确匹配，再按 label 兜底
+         * （deviceId 可能因为换 USB 口 / 驱动更新而变，label 相对稳定）。
+         */
+        applySavedCamera(list) {
+            const saved = this.loadCameraPreference()
+            if (!saved.deviceId && !saved.label) return
+            if (saved.deviceId && list.some((c) => c.deviceId === saved.deviceId)) {
+                this.cameraDeviceId = saved.deviceId
+                return
+            }
+            if (saved.label) {
+                const byLabel = list.find((c) => c.label === saved.label)
+                if (byLabel) {
+                    this.cameraDeviceId = byLabel.deviceId
+                }
+            }
+        },
+        /** 用户换了选择：记下来（下次进房沿用） */
+        onCameraChange(e) {
+            const id = e && e.target ? e.target.value : ''
+            this.cameraDeviceId = id || ''
+            const dev = this.cameras.find((c) => c.deviceId === this.cameraDeviceId)
+            this.saveCameraPreference({ deviceId: this.cameraDeviceId, label: dev ? dev.label : '' })
+        },
+        /** 设备热插拔：重新枚举，当前选中的设备没了就退回「系统默认」 */
+        async onDeviceChange() {
+            if (this.mode !== 'server') return
+            const list = await listVideoInputs()
+            this.cameras = list
+            if (this.cameraDeviceId && !list.some((c) => c.deviceId === this.cameraDeviceId)) {
+                this.cameraDeviceId = ''
+                this.saveCameraPreference({ deviceId: '', label: '' })
+                this.$emit('error', 'err.cameraGone')
+            }
+        },
+        /** 读上次的选择（localStorage：和语言选择一样，机器本地、立即生效） */
+        loadCameraPreference() {
+            try {
+                return {
+                    deviceId: window.localStorage.getItem('hecate.cameraDeviceId') || '',
+                    label: window.localStorage.getItem('hecate.cameraLabel') || '',
+                }
+            } catch (e) {
+                return { deviceId: '', label: '' }
+            }
+        },
+        /** 存这次的选择 */
+        saveCameraPreference(pref) {
+            try {
+                window.localStorage.setItem('hecate.cameraDeviceId', pref.deviceId || '')
+                window.localStorage.setItem('hecate.cameraLabel', pref.label || '')
+            } catch (e) {
+                /* localStorage 不可用时忽略：只是不记忆而已 */
+            }
         },
         // =============================================================
         // transport (P2P 优先，WebSocket 回退)
@@ -241,14 +374,35 @@ export default {
             const self = this
             self.status = "opening"
 
-            const stream = await getUserMediaStream({
-                audio: { echoCancellation: { exact: false }, },
-                video: { width: 600, height: 300, }
+            const audioConstraint = { echoCancellation: { exact: false } }
+            // 用用户选的摄像头（deviceId 精确匹配）；没选就由系统挑默认设备
+            let attempt = await tryGetUserMediaStream({
+                audio: audioConstraint,
+                video: buildVideoConstraint(self.cameraDeviceId),
             })
 
+            // 指定的摄像头不可用（被拔了 / deviceId 失效）→ 退回系统默认再试一次
+            if (!attempt.stream && self.cameraDeviceId) {
+                console.warn('selected camera unavailable, fallback to default:', attempt.error && attempt.error.name)
+                attempt = await tryGetUserMediaStream({
+                    audio: audioConstraint,
+                    video: buildVideoConstraint(''),
+                })
+                if (attempt.stream) {
+                    self.$emit('error', 'err.cameraFallback')
+                }
+            }
+
+            const stream = attempt.stream
             if (!stream) {
                 self.status = "idle"
-                self.$emit('error', 'err.noDevices')
+                const errName = attempt.error && attempt.error.name
+                if (errName === 'NotAllowedError' || errName === 'SecurityError') {
+                    // 系统层面禁用/拒绝权限：退回默认也没用，提示去改系统设置
+                    self.$emit('error', 'err.cameraDenied')
+                } else {
+                    self.$emit('error', 'err.noDevices')
+                }
                 return
             }
 
@@ -266,6 +420,8 @@ export default {
                     ' fps=' + (vs ? vs.frameRate : 'none') +
                     ' audio label=' + (at ? at.label : 'none')
                 )
+                // 实际用到的设备名（降级回默认时可能与用户所选不同，直播中要显示真实值）
+                self.cameraName = (vt && vt.label) || (vs && vs.deviceId) || ''
             } catch (e) {
                 console.warn('HE:CAM probe failed', e)
             }
@@ -681,6 +837,19 @@ export default {
     },
     //
     computed: {
+        /**
+         * 下拉框里的摄像头选项。
+         *
+         * 显示名优先用设备自己的 label（用户认得出来）；
+         * label 拿不到（权限未授予）时退化成「摄像头 1 / 摄像头 2」这类序号名。
+         * 同名设备靠 deviceId 区分，所以这里不把 label 当唯一标识。
+         */
+        cameraOptions() {
+            return this.cameras.map((c, i) => ({
+                deviceId: c.deviceId,
+                name: c.label || t('bv.cameraUnnamed', { n: i + 1 }),
+            }))
+        },
         /** 空状态提示 */
         emptyText() {
             if (this.mode === 'server') {
@@ -739,12 +908,25 @@ export default {
             datalist: [],
             isJoinRoom: false,
             stuckTimer: null,
+            // 摄像头选择（主播端）
+            cameras: [],
+            cameraDeviceId: "",
+            cameraName: "",
+            cameraLabelsProbed: false,
         }
     },
     mounted() {
         console.log('on mounted', this.uid, 'mimeType =', this.mimeType)
         this.setId(`bv_${this.uid}`)
         window.addEventListener('focus', this.onWindowFocus)
+
+        // 主播端：枚举摄像头 + 监听热插拔
+        if (this.mode === 'server') {
+            this.loadCameras()
+            if (navigator.mediaDevices && navigator.mediaDevices.addEventListener) {
+                navigator.mediaDevices.addEventListener('devicechange', this.onDeviceChange)
+            }
+        }
 
         // 把初始状态也推给父组件（watcher 只在「变化」时触发）
         this.$emit('status-change', this.status)
@@ -779,6 +961,9 @@ export default {
     },
     beforeUnmount() {
         window.removeEventListener('focus', this.onWindowFocus)
+        if (navigator.mediaDevices && navigator.mediaDevices.removeEventListener) {
+            navigator.mediaDevices.removeEventListener('devicechange', this.onDeviceChange)
+        }
         this.stopStuckWatch()
         this.stopTransport()
         this.cleanupMediaSource()

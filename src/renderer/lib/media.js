@@ -67,6 +67,95 @@ async function _getUserMediaStream(constraints) {
 }
 
 /**
+ * 取流，**不吞错误**。
+ *
+ * 为什么单独有一个版本：选摄像头要区分失败原因——
+ *  - OverconstrainedError / NotFoundError：用户选的设备没了（拔了 / ID 失效）→ 可以退回系统默认
+ *  - NotAllowedError：系统层面禁用了摄像头 → 退回默认也没用，得提示用户去改系统设置
+ * `_getUserMediaStream` 把错误吃掉了，只剩一个 null，区分不了。
+ *
+ * @param {object} constraints
+ * @returns {Promise<{stream:MediaStream|null, error:Error|null}>}
+ */
+async function _tryGetUserMediaStream(constraints) {
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia(constraints)
+    return { stream, error: null }
+  } catch (e) {
+    return { stream: null, error: e }
+  }
+}
+
+/**
+ * 列出摄像头（videoinput）。
+ *
+ * 注意两点：
+ *  1. videoinput **没有** 'default' / 'communications' 这类伪 deviceId
+ *     （那两个只有 audioinput / audiooutput 才有），别照抄音频的过滤逻辑。
+ *  2. label 在权限授予前是空串，这里原样返回，由 UI 决定怎么显示。
+ *
+ * @returns {Promise<Array<{deviceId:string, label:string}>>}
+ */
+async function _listVideoInputs() {
+  const out = []
+  try {
+    const devs = await _getMediaDevicesByType('videoinput')
+    for (const dev of devs) {
+      if (!dev || !dev.deviceId) continue
+      out.push({ deviceId: dev.deviceId, label: dev.label || '' })
+    }
+  } catch (e) {
+    console.error('enumerate videoinput failed:', e)
+  }
+  return out
+}
+
+/**
+ * 拿到带 label 的摄像头列表。
+ *
+ * Chromium 只有在摄像头权限已授予后才给 label，否则 label 是空串
+ * （设备本身还是能枚举到，只是认不出是哪个）。
+ * 所以：先枚举，若所有 label 都为空，就开一个**短命**的流拿授权，
+ * 随即停掉轨道，再枚举一次。
+ *
+ * 注意：这个函数会真的点亮摄像头指示灯，所以只在需要展示 label 时才调
+ * （例如用户点开设备下拉框），不要在页面加载时无条件调用。
+ *
+ * @returns {Promise<Array<{deviceId:string, label:string}>>}
+ */
+async function _probeVideoInputs() {
+  let list = await _listVideoInputs()
+  if (list.length === 0) return list
+  if (list.some((d) => d.label)) return list
+
+  // 权限还没拿到：开一个短命流去换授权
+  const { stream } = await _tryGetUserMediaStream({ video: true })
+  if (stream) {
+    stream.getTracks().forEach((t) => {
+      try { t.stop() } catch (e) { /* ignore */ }
+    })
+  }
+  list = await _listVideoInputs()
+  return list
+}
+
+/**
+ * 组装视频采集约束。
+ *
+ * @param {string} deviceId 摄像头 deviceId；空串 = 不指定，由系统挑默认设备
+ * @returns {object} MediaTrackConstraints
+ */
+function _buildVideoConstraint(deviceId) {
+  const video = { width: 600, height: 300 }
+  if (deviceId) {
+    // exact：必须精确匹配这台设备。匹配不上会抛 OverconstrainedError，
+    // 由调用方决定要不要退回默认设备。
+    video.deviceId = { exact: deviceId }
+  }
+  return video
+}
+
+/**
  * 录制端与播放端必须使用同一个 MIME 串，否则 SourceBuffer 解不出音轨。
  * 候选顺序固定，保证主控端与观众端算出同一个结果。
  */
@@ -131,6 +220,10 @@ export {
   _getSupportedMimeTypes as getSupportedMimeTypes,
   _getMediaDevicesByType as getMediaDevicesByType,
   _getUserMediaStream as getUserMediaStream,
+  _tryGetUserMediaStream as tryGetUserMediaStream,
+  _listVideoInputs as listVideoInputs,
+  _probeVideoInputs as probeVideoInputs,
+  _buildVideoConstraint as buildVideoConstraint,
   _pickBroadcastMimeType as pickBroadcastMimeType,
   _buildWsUri as buildWsUri,
 }
