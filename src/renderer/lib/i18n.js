@@ -179,6 +179,18 @@ const DICT = {
         'bv.camera': 'Camera',
         'bv.cameraAuto': 'System default',
         'bv.cameraUnnamed': 'Camera {n}',
+        'bv.sourceCamera': 'Camera',
+        'bv.sourcePlaylist': 'Local playlist',
+        'bv.playlistTitle': 'Broadcast a folder of local videos',
+        'bv.playlistDir': 'Folder',
+        'bv.playlistBrowse': 'Browse…',
+        'bv.playlistDirPlaceholder': 'e.g. S:/share',
+        'bv.playlistEmpty': 'This folder has no playable videos',
+        'bv.playlistCount': '{n} files',
+        'bv.playlistNoDir': 'Pick a folder first',
+        'bv.playlistNowPlaying': 'Now playing: {name}',
+        'bv.playlistSkip': 'Skip',
+        'bv.playlistUse': 'Use this folder',
 
         // ---------------------------------------------------------- 错误
         'err.roomEmptyCreate': 'Room code is empty — create a room first',
@@ -191,6 +203,12 @@ const DICT = {
         'err.cameraFallback': 'The selected camera is unavailable — switched to the system default',
         'err.cameraDenied': 'Camera access was denied (check Windows privacy settings)',
         'err.cameraGone': 'The selected camera was disconnected — switched to the system default',
+        'err.playlistEmpty': 'That folder has no playable videos',
+        'err.playlistDirFailed': 'Could not read that folder',
+        'err.playlistFailed': 'Could not start the playlist player',
+        'err.playlistAllFailed': 'Every video in that folder failed to decode',
+        'err.playlistAutoplay': 'Autoplay was blocked — click the picture once',
+        'err.playlistFileFailed': 'A video in the playlist failed to decode',
     },
     zh: {
         // ---------------------------------------------------------- 顶栏
@@ -338,6 +356,18 @@ const DICT = {
         'bv.camera': '摄像头',
         'bv.cameraAuto': '系统默认',
         'bv.cameraUnnamed': '摄像头 {n}',
+        'bv.sourceCamera': '摄像头',
+        'bv.sourcePlaylist': '本地轮播',
+        'bv.playlistTitle': '轮播本地视频目录',
+        'bv.playlistDir': '目录',
+        'bv.playlistBrowse': '浏览…',
+        'bv.playlistDirPlaceholder': '例如 S:/share',
+        'bv.playlistEmpty': '这个目录里没有可播的视频',
+        'bv.playlistCount': '共 {n} 个文件',
+        'bv.playlistNoDir': '先选一个目录',
+        'bv.playlistNowPlaying': '正在播：{name}',
+        'bv.playlistSkip': '跳过',
+        'bv.playlistUse': '用这个目录',
 
         // ---------------------------------------------------------- 错误
         'err.roomEmptyCreate': '房间码为空，请先创建直播间',
@@ -350,6 +380,12 @@ const DICT = {
         'err.cameraFallback': '所选摄像头不可用，已回退到系统默认',
         'err.cameraDenied': '摄像头权限被拒绝（请检查 Windows 隐私设置）',
         'err.cameraGone': '所选摄像头已断开，已回退到系统默认',
+        'err.playlistEmpty': '该目录里没有可播的视频',
+        'err.playlistDirFailed': '目录读取失败',
+        'err.playlistFailed': '轮播播放器启动失败',
+        'err.playlistAllFailed': '目录里的视频全部解码失败',
+        'err.playlistAutoplay': '浏览器拦截了自动播放，请点一下画面',
+        'err.playlistFileFailed': '播放列表里有一个视频解码失败',
     },
 }
 

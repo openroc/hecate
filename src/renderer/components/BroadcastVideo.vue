@@ -44,6 +44,35 @@
         </button>
 
         <!--
+          源选择：摄像头 / 本地轮播（互斥）。
+
+          为什么放在工具条里、而且只有开播前能切：MediaRecorder 在
+          recorder.start() 时就绑定了轨道集合，没有 replaceTrack 这类 API，
+          换源只能停掉重建 recorder —— 那会打断分片的连续性，观众端会花屏。
+          轮播源**完全不调用 getUserMedia**，所以用它开播不需要摄像头权限。
+        -->
+        <div v-if="mode === 'server' && !isBroadcast" class="stage-source">
+          <button
+            type="button"
+            class="stage-btn stage-src-btn"
+            :class="{ 'is-on': sourceMode === 'camera' }"
+            :title="t('bv.sourceCamera')"
+            @click="setSourceMode('camera')"
+          >
+            <AppIcon name="camera" size="sm" />
+          </button>
+          <button
+            type="button"
+            class="stage-btn stage-src-btn"
+            :class="{ 'is-on': sourceMode === 'playlist' }"
+            :title="t('bv.sourcePlaylist')"
+            @click="setSourceMode('playlist')"
+          >
+            <AppIcon name="play" size="sm" />
+          </button>
+        </div>
+
+        <!--
           主播端：开播前选摄像头。
 
           为什么直播中不让换：MediaRecorder 在 recorder.start() 时就绑定了轨道集合，
@@ -55,7 +84,7 @@
           所以不无条件探测，等用户真的要用这个下拉框时再探。
         -->
         <label
-          v-if="mode === 'server' && !isBroadcast"
+          v-if="mode === 'server' && !isBroadcast && sourceMode === 'camera'"
           class="stage-device"
           :title="t('bv.camera')"
           @mousedown="ensureCameraLabels"
@@ -78,7 +107,44 @@
           {{ cameraName }}
         </span>
 
+        <!-- 直播中显示正在播的文件（轮播源） -->
+        <span v-if="mode === 'server' && isBroadcast && playlistNowPlaying" class="stage-chip">
+          {{ playlistNowPlaying }}
+        </span>
+
         <span v-if="roomId" class="stage-chip">{{ roomId }}</span>
+      </div>
+
+      <!--
+        本地轮播的目录面板：只在主播端、开播前、选了「本地轮播」时出现。
+        路径可以手填，也可以点「浏览」让主进程弹目录选择框。
+      -->
+      <div v-if="mode === 'server' && !isBroadcast && sourceMode === 'playlist'" class="pl-panel">
+        <div class="pl-title">{{ t('bv.playlistTitle') }}</div>
+        <div class="pl-row">
+          <input
+            class="pl-input"
+            type="text"
+            :value="playlistDir"
+            :placeholder="t('bv.playlistDirPlaceholder')"
+            @change="onPlaylistDirInput"
+            @keyup.enter="onPlaylistDirInput"
+          />
+          <button type="button" class="pl-btn" @click="pickPlaylistDir">
+            {{ t('bv.playlistBrowse') }}
+          </button>
+        </div>
+        <div class="pl-list">
+          <div v-if="!playlistDir" class="pl-hint">{{ t('bv.playlistNoDir') }}</div>
+          <div v-else-if="!playlistFiles.length" class="pl-hint">{{ t('bv.playlistEmpty') }}</div>
+          <template v-else>
+            <div v-for="f in playlistFiles.slice(0, 8)" :key="f.id" class="pl-file">
+              <span class="pl-file-name">{{ f.name }}</span>
+              <span class="pl-file-size">{{ formatSize(f.size) }}</span>
+            </div>
+            <div class="pl-hint">{{ t('bv.playlistCount', { n: playlistFiles.length }) }}</div>
+          </template>
+        </div>
       </div>
     </div>
   </div>
@@ -94,6 +160,9 @@ import {
     pickBroadcastMimeType,
     buildWsUri,
 } from "../lib/media.js"
+
+// 本地视频轮播播放器（不开摄像头，轮播本地目录里的视频）
+import { PlaylistPlayer } from "../lib/playlist.js"
 
 import { t } from "../lib/i18n.js"
 
@@ -251,6 +320,151 @@ export default {
             }
         },
         // =============================================================
+        // 直播源：摄像头 / 本地轮播
+        // =============================================================
+        //
+        // 切源只在开播前允许（见模板里的注释：MediaRecorder 一旦 start 就绑定了轨道集合）。
+        //
+        setSourceMode(mode) {
+            if (this.isBroadcast) return
+            if (this.sourceMode === mode) return
+            this.sourceMode = mode
+            console.log('source mode ->', mode)
+            if (mode === 'playlist' && !this.playlistDir) {
+                // 预填上次用的目录
+                const saved = this.loadPlaylistDirPref()
+                if (saved) this.applyPlaylistDir(saved)
+            }
+        },
+        /** 读上次用的轮播目录（localStorage：机器本地、立即生效） */
+        loadPlaylistDirPref() {
+            try {
+                return window.localStorage.getItem('hecate.playlistDir') || ''
+            } catch (e) {
+                return ''
+            }
+        },
+        savePlaylistDirPref(dir) {
+            try {
+                window.localStorage.setItem('hecate.playlistDir', dir || '')
+            } catch (e) {
+                /* localStorage 不可用时忽略：只是不记忆而已 */
+            }
+        },
+        /** 「浏览」按钮：主进程弹目录选择框 */
+        async pickPlaylistDir() {
+            if (!window.main || !window.main.mediaPickDirectory) {
+                this.$emit('error', 'err.playlistDirFailed')
+                return
+            }
+            let res
+            try {
+                res = await window.main.mediaPickDirectory()
+            } catch (e) {
+                console.warn('mediaPickDirectory failed', e)
+                this.$emit('error', 'err.playlistDirFailed')
+                return
+            }
+            if (!res || !res.ok) {
+                if (res && res.cancelled) return // 用户取消，不是错误
+                this.$emit('error', 'err.playlistDirFailed')
+                return
+            }
+            this.applyPlaylistDir(res.dir)
+        },
+        /** 路径输入框：回车或失焦 */
+        onPlaylistDirInput(e) {
+            const v = e && e.target ? e.target.value : this.playlistDir
+            this.applyPlaylistDir(String(v || '').trim())
+        },
+        /** 枚举目录里的视频（走主进程的 media:listDirectory） */
+        async applyPlaylistDir(dir) {
+            if (!dir) {
+                this.playlistDir = ''
+                this.playlistFiles = []
+                return
+            }
+            let listing
+            try {
+                listing = window.main && window.main.mediaListDirectory
+                    ? await window.main.mediaListDirectory(dir)
+                    : { ok: false, error: 'mediaListDirectory unavailable' }
+            } catch (e) {
+                console.warn('mediaListDirectory failed', e)
+                listing = { ok: false, error: String((e && e.message) || e) }
+            }
+            if (!listing || !listing.ok) {
+                this.playlistDir = dir
+                this.playlistFiles = []
+                this.$emit('error', 'err.playlistDirFailed')
+                return
+            }
+            this.playlistDir = listing.dir || dir
+            this.playlistFiles = listing.files || []
+            this.savePlaylistDirPref(this.playlistDir)
+            console.log('playlist dir', this.playlistDir, 'files', this.playlistFiles.length)
+        },
+        /** 起一个轮播源：返回合成好的 MediaStream，失败返回 null */
+        async startPlaylistSource() {
+            const self = this
+            if (!self.playlistFiles.length) {
+                self.$emit('error', 'err.playlistEmpty')
+                return null
+            }
+
+            const player = new PlaylistPlayer({ width: 1280, height: 720, fps: 30 })
+            player.onFileChange((name, index, total) => {
+                self.playlistNowPlaying = t('bv.playlistNowPlaying', { name })
+                console.log('playlist file ->', index + 1 + '/' + total, name)
+            })
+            player.onError((code, detail) => {
+                console.warn('playlist error', code, detail)
+                // playlist.js 的错误码统一映射到 err.* 键
+                const key = 'err.' + String(code || '')
+                if (code === 'playlistFileFailed') {
+                    // 单个文件坏了就跳过，不打断整场
+                    console.warn('skip broken file, continue playlist')
+                    return
+                }
+                self.$emit('error', key)
+            })
+            player.load(self.playlistFiles)
+
+            let stream
+            try {
+                stream = await player.start()
+            } catch (e) {
+                console.warn('playlist start failed', e)
+                try { player.stop() } catch (e2) { /* ignore */ }
+                self.$emit('error', 'err.playlistFailed')
+                return null
+            }
+            self.playlistPlayer = player
+            self.playlistNowPlaying = ''
+            console.log('HE:PL source=playlist files=' + self.playlistFiles.length)
+            return stream
+        },
+        /** 收尾：停掉轮播播放器 */
+        stopPlaylistSource() {
+            const player = this.playlistPlayer
+            this.playlistPlayer = null
+            this.playlistNowPlaying = ''
+            if (!player) return
+            try {
+                player.stop()
+            } catch (e) {
+                console.warn('playlist stop failed', e)
+            }
+        },
+        /** 文件大小显示 */
+        formatSize(bytes) {
+            const n = Number(bytes) || 0
+            if (n < 1024) return n + ' B'
+            if (n < 1024 * 1024) return (n / 1024).toFixed(1) + ' KB'
+            if (n < 1024 * 1024 * 1024) return (n / 1024 / 1024).toFixed(1) + ' MB'
+            return (n / 1024 / 1024 / 1024).toFixed(2) + ' GB'
+        },
+        // =============================================================
         // transport (P2P 优先，WebSocket 回退)
         // =============================================================
         //
@@ -374,57 +588,71 @@ export default {
             const self = this
             self.status = "opening"
 
-            const audioConstraint = { echoCancellation: { exact: false } }
-            // 用用户选的摄像头（deviceId 精确匹配）；没选就由系统挑默认设备
-            let attempt = await tryGetUserMediaStream({
-                audio: audioConstraint,
-                video: buildVideoConstraint(self.cameraDeviceId),
-            })
+            let stream
+            // 码率按源区分：256 kb/s 是给摄像头预览选的，用在 1280×720 的片子上会很难看
+            let videoBitsPerSecond = 256000
 
-            // 指定的摄像头不可用（被拔了 / deviceId 失效）→ 退回系统默认再试一次
-            if (!attempt.stream && self.cameraDeviceId) {
-                console.warn('selected camera unavailable, fallback to default:', attempt.error && attempt.error.name)
-                attempt = await tryGetUserMediaStream({
+            if (self.sourceMode === "playlist") {
+                // 本地轮播：**完全不调用 getUserMedia**，所以用它开播不需要摄像头权限
+                stream = await self.startPlaylistSource()
+                if (!stream) {
+                    self.status = "idle"
+                    return
+                }
+                videoBitsPerSecond = 1500000
+            } else {
+                const audioConstraint = { echoCancellation: { exact: false } }
+                // 用用户选的摄像头（deviceId 精确匹配）；没选就由系统挑默认设备
+                let attempt = await tryGetUserMediaStream({
                     audio: audioConstraint,
-                    video: buildVideoConstraint(''),
+                    video: buildVideoConstraint(self.cameraDeviceId),
                 })
-                if (attempt.stream) {
-                    self.$emit('error', 'err.cameraFallback')
-                }
-            }
 
-            const stream = attempt.stream
-            if (!stream) {
-                self.status = "idle"
-                const errName = attempt.error && attempt.error.name
-                if (errName === 'NotAllowedError' || errName === 'SecurityError') {
-                    // 系统层面禁用/拒绝权限：退回默认也没用，提示去改系统设置
-                    self.$emit('error', 'err.cameraDenied')
-                } else {
-                    self.$emit('error', 'err.noDevices')
+                // 指定的摄像头不可用（被拔了 / deviceId 失效）→ 退回系统默认再试一次
+                if (!attempt.stream && self.cameraDeviceId) {
+                    console.warn('selected camera unavailable, fallback to default:', attempt.error && attempt.error.name)
+                    attempt = await tryGetUserMediaStream({
+                        audio: audioConstraint,
+                        video: buildVideoConstraint(''),
+                    })
+                    if (attempt.stream) {
+                        self.$emit('error', 'err.cameraFallback')
+                    }
                 }
-                return
+
+                stream = attempt.stream
+                if (!stream) {
+                    self.status = "idle"
+                    const errName = attempt.error && attempt.error.name
+                    if (errName === 'NotAllowedError' || errName === 'SecurityError') {
+                        // 系统层面禁用/拒绝权限：退回默认也没用，提示去改系统设置
+                        self.$emit('error', 'err.cameraDenied')
+                    } else {
+                        self.$emit('error', 'err.noDevices')
+                    }
+                    return
+                }
+
+                // 记录真实采集轨道（设备 label / 分辨率 / 帧率），便于确认用的是真摄像头
+                try {
+                    const vt = stream.getVideoTracks()[0]
+                    const at = stream.getAudioTracks()[0]
+                    const vs = vt ? vt.getSettings() : null
+                    console.log(
+                        'HE:CAM video label=' + (vt ? vt.label : 'none') +
+                        ' deviceId=' + (vs ? vs.deviceId : 'none') +
+                        ' size=' + (vs ? vs.width + 'x' + vs.height : 'none') +
+                        ' fps=' + (vs ? vs.frameRate : 'none') +
+                        ' audio label=' + (at ? at.label : 'none')
+                    )
+                    // 实际用到的设备名（降级回默认时可能与用户所选不同，直播中要显示真实值）
+                    self.cameraName = (vt && vt.label) || (vs && vs.deviceId) || ''
+                } catch (e) {
+                    console.warn('HE:CAM probe failed', e)
+                }
             }
 
             self.stream = stream
-
-            // 记录真实采集轨道（设备 label / 分辨率 / 帧率），便于确认用的是真摄像头
-            try {
-                const vt = stream.getVideoTracks()[0]
-                const at = stream.getAudioTracks()[0]
-                const vs = vt ? vt.getSettings() : null
-                console.log(
-                    'HE:CAM video label=' + (vt ? vt.label : 'none') +
-                    ' deviceId=' + (vs ? vs.deviceId : 'none') +
-                    ' size=' + (vs ? vs.width + 'x' + vs.height : 'none') +
-                    ' fps=' + (vs ? vs.frameRate : 'none') +
-                    ' audio label=' + (at ? at.label : 'none')
-                )
-                // 实际用到的设备名（降级回默认时可能与用户所选不同，直播中要显示真实值）
-                self.cameraName = (vt && vt.label) || (vs && vs.deviceId) || ''
-            } catch (e) {
-                console.warn('HE:CAM probe failed', e)
-            }
 
             const video = self.$refs.video
             if (video) {
@@ -435,7 +663,7 @@ export default {
 
             const recorder = new MediaRecorder(stream, {
                 mimeType: self.mimeType,
-                videoBitsPerSecond: 256000, // 256kb/s
+                videoBitsPerSecond: videoBitsPerSecond,
                 audioBitsPerSecond: 128000, // 128kb/s
             });
 
@@ -487,6 +715,8 @@ export default {
                 this.stream.getTracks().forEach((t) => t.stop())
                 this.stream = null
             }
+            // 轮播源：解码器元素与 AudioContext 要一起释放
+            this.stopPlaylistSource()
             const video = this.$refs.video
             if (video) {
                 video.srcObject = null
@@ -913,6 +1143,14 @@ export default {
             cameraDeviceId: "",
             cameraName: "",
             cameraLabelsProbed: false,
+            // 直播源：摄像头 / 本地轮播（互斥）
+            sourceMode: "camera",
+            // 本地轮播（主播端）
+            playlistDir: "",
+            playlistFiles: [],
+            playlistPlayer: null,
+            playlistNowPlaying: "",
+            playlistBusy: false,
         }
     },
     mounted() {
@@ -967,6 +1205,7 @@ export default {
         this.stopStuckWatch()
         this.stopTransport()
         this.cleanupMediaSource()
+        this.stopPlaylistSource()
         if (this.stream) {
             this.stream.getTracks().forEach((t) => t.stop())
             this.stream = null
@@ -996,5 +1235,113 @@ export default {
     height: 100%;
     min-height: 0;
     display: flex;
+}
+
+/* 源切换（摄像头 / 本地轮播）：与工具条里的按钮同一层级 */
+.stage-source {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+}
+
+.stage-src-btn.is-on {
+    background: rgba(47, 91, 255, 0.55);
+    border-color: rgba(255, 255, 255, 0.45);
+}
+
+/* 本地轮播的目录面板：浮在舞台底部工具条之上 */
+.pl-panel {
+    position: absolute;
+    left: 12px;
+    right: 12px;
+    bottom: 56px;
+    max-width: 520px;
+    padding: 12px;
+    border-radius: 12px;
+    border: 1px solid var(--border);
+    background: var(--surface);
+    box-shadow: 0 8px 28px rgba(0, 0, 0, 0.28);
+    color: var(--ink);
+}
+
+.pl-title {
+    font-size: 12.5px;
+    font-weight: 600;
+    margin-bottom: 8px;
+}
+
+.pl-row {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+}
+
+.pl-input {
+    flex: 1;
+    min-width: 0;
+    height: 30px;
+    padding: 0 9px;
+    border-radius: 8px;
+    border: 1px solid var(--border-strong);
+    background: var(--bg);
+    color: var(--ink);
+    font-size: 12.5px;
+    outline: none;
+}
+
+.pl-input:focus {
+    border-color: var(--accent);
+}
+
+.pl-btn {
+    height: 30px;
+    padding: 0 12px;
+    border-radius: 8px;
+    border: 1px solid var(--border-strong);
+    background: var(--bg);
+    color: var(--ink);
+    font-size: 12.5px;
+    cursor: pointer;
+    white-space: nowrap;
+}
+
+.pl-btn:hover {
+    background: var(--accent-soft);
+    border-color: var(--accent);
+}
+
+.pl-list {
+    margin-top: 8px;
+    max-height: 132px;
+    overflow-y: auto;
+}
+
+.pl-hint {
+    font-size: 12px;
+    color: var(--muted);
+    padding: 3px 0;
+}
+
+.pl-file {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    font-size: 12px;
+    padding: 2px 0;
+    color: var(--ink);
+}
+
+.pl-file-name {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.pl-file-size {
+    font-family: var(--mono);
+    font-size: 11px;
+    color: var(--faint);
 }
 </style>

@@ -158,8 +158,19 @@ function _buildVideoConstraint(deviceId) {
 /**
  * 录制端与播放端必须使用同一个 MIME 串，否则 SourceBuffer 解不出音轨。
  * 候选顺序固定，保证主控端与观众端算出同一个结果。
+ *
+ * MP4/H.264 排在最前：实测（docs/playlist-broadcast.zh-CN.md §13）
+ *   - WebM/VP9 在 Chromium 156 与独立 Chrome 159 上，**录制器冷启动那一轮必然卡死**
+ *     （产物里视频轨开头有大空档且横跨 cluster 边界，判据 38 样本零反例）；
+ *   - MP4/H.264 走硬件编码（负载从 renderer 搬到 gpu-process），
+ *     Windows 上 18 轮全部正常播放，产物是 moov 在头的分片 MP4（fMP4）。
+ *
+ * 注意：macOS 的 Chrome 把 **Opus** 写进 MP4（Windows 写 AAC），
+ * 所以这一行在 macOS 上与实际产物对不上 —— 那是信令层的问题（要把主播
+ * 实际用的 mime 告诉观众端），已记在文档 §10。
  */
 const BROADCAST_MIME_CANDIDATES = [
+  'video/mp4;codecs=avc1.42001f,mp4a.40.2',
   'video/webm;codecs=vp9,opus',
   'video/webm;codecs=vp8,opus',
   'video/webm;codecs=vp9',
