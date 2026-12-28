@@ -52,7 +52,7 @@ const Hyperswarm = require('hyperswarm')
 const HyperDHT = require('hyperdht')
 
 const { diagEnabled, installDhtDiagnostics, installSwarmDiagnostics, RoomDiag, fmtAddr } = require('./p2p-diag')
-const { WebMFramer } = require('./webm')
+const { ContainerFramer, detectContainer } = require('./container-framer')
 
 /** 帧类型 */
 const FRAME_MEDIA = 0x01
@@ -411,10 +411,11 @@ const CANDIDATE_DIAL_TIMEOUT_MS = 8000
 const CAND_REL_UPSTREAM = 1
 const CAND_REL_DOWNSTREAM = 2
 
-/** EBML 头魔数：WebM 流的第一个元素（1a45dfa3） */
-const EBML_MAGIC = Buffer.from([0x1a, 0x45, 0xdf, 0xa3])
-/** Cluster 元素 ID（1f43b675）：bootstrap 尾段必须从一个 Cluster 开始 */
-const CLUSTER_MAGIC = Buffer.from([0x1f, 0x43, 0xb6, 0x75])
+/**
+ * 容器魔数现在由 src/main/container-framer.js 统一处理
+ * （WebM 的 EBML 头 / MP4 的 ftyp，按魔数自动判别），
+ * 这里不再写死 WebM 的常量。
+ */
 /**
  * 主动要 init 的退避表（ms）。
  *
@@ -5795,7 +5796,7 @@ class P2PRoom extends EventEmitter {
    */
   _relayFramerGet() {
     if (this.role === 'pub') return null
-    if (!this.relayFramer) this.relayFramer = new WebMFramer()
+    if (!this.relayFramer) this.relayFramer = new ContainerFramer()
     return this.relayFramer
   }
 
@@ -5814,7 +5815,7 @@ class P2PRoom extends EventEmitter {
     if (this.role === 'pub') return
     if (!payload || !payload.length) return
     if (reset) {
-      this.relayFramer = new WebMFramer()
+      this.relayFramer = new ContainerFramer()
       this._relayFramerChecked = false
       this._relayFramerOff = false
       this._relayFramerEndSeq = 0
@@ -5825,12 +5826,14 @@ class P2PRoom extends EventEmitter {
     if (!framer) return
     let chunk = payload
     if (!this._relayFramerChecked) {
-      // 头还没攒够 4 字节 -> 先攒着（不能因为一次喂的字节太少就放弃判断）
+      // 头还没攒够 -> 先攒着（不能因为一次喂的字节太少就放弃判断）
       this._relayFramerHead = Buffer.concat([this._relayFramerHead, payload])
-      if (this._relayFramerHead.length < 4) return
-      if (!this._relayFramerHead.subarray(0, 4).equals(EBML_MAGIC)) {
-        // 不是 WebM：framer 的 prune() 解析不出 Cluster 时是 no-op，
-        // buffer 会无限增长 -> 整个关掉，别拿它当中继自产的原料。
+      if (this._relayFramerHead.length < 8) return
+      // 认容器：WebM 的 EBML 头，或 MP4 的 'ftyp'。
+      // 两种都认不出来 → 关掉（framer 的 prune/解析对未知容器没有意义，
+      // buffer 会无限增长，别拿它当中继自产的原料）。
+      const kind = detectContainer(this._relayFramerHead)
+      if (!kind) {
         this._relayFramerOff = true
         this.relayFramer = null
         this._relayFramerHead = Buffer.alloc(0)
@@ -5852,13 +5855,18 @@ class P2PRoom extends EventEmitter {
   }
 
   /**
-   * 中继自产的 bootstrap：init 段 + 从**最近关键帧 Cluster** 开始的尾段。
+   * 中继自产的 bootstrap：init 段 + 从**最近关键帧片段**开始的尾段。
    *
    * 水位线 = 我自己已连续收到的最后一个包序号 selfSeq。
    * 关键约束：尾段的最后一个字节必须正好是「selfSeq 那一片的最后一个字节」，
    * 否则下游会收到重复或断裂的字节（bootstrap 的 seq 语义是「覆盖到的最后一个包」）。
    * 这一点由「只喂 _advance 交付的连续包」+「接受 bootstrap 时 reset」保证，
    * 这里用 _relayFramerEndSeq === selfSeq 把它钉死。
+   *
+   * 容器有两种（ContainerFramer 按魔数自动判别）：
+   *   - WebM：init 段以 EBML 头开头，尾段以 Cluster 头开头
+   *   - MP4 ：init 段 = ftyp + moov，尾段是一个完整 fragment（moof + mdat）
+   * 合法性校验交给 framer 自己做（bootstrap()），这里不再写死 WebM 的魔数。
    */
   _ownBootstrap() {
     if (this.role === 'pub') return null
@@ -5866,13 +5874,10 @@ class P2PRoom extends EventEmitter {
     if (!framer) return null
     if (this.selfSeq <= 0) return null
     if (this._relayFramerEndSeq !== this.selfSeq) return null
-    const init = framer.initSegment
-    // 尾段必须用 keyframeTail()（没有关键帧就返回 null），
-    // 不能用 lateJoinTail()——后者会退化到普通 Cluster，迟到观众会一直黑屏。
-    const tail = framer.keyframeTail()
-    if (!init || init.length < 4 || !init.subarray(0, 4).equals(EBML_MAGIC)) return null
-    if (!tail || tail.length < 4 || !tail.subarray(0, 4).equals(CLUSTER_MAGIC)) return null
-    return { bytes: Buffer.concat([init, tail]), watermark: this.selfSeq }
+    if (typeof framer.bootstrap !== 'function') return null
+    const boot = framer.bootstrap()
+    if (!boot || !boot.init || !boot.tail) return null
+    return { bytes: Buffer.concat([boot.init, boot.tail]), watermark: this.selfSeq }
   }
 
   /**

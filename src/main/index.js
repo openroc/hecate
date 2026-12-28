@@ -60,7 +60,7 @@ const { app, ipcMain, globalShortcut, BrowserWindow, clipboard, nativeTheme } = 
 
 const { logger, setLoggerLevel } = require('./log')
 const { addShortKeys } = require('./misc')
-const { WebMFramer } = require('./webm')
+const { ContainerFramer } = require('./container-framer')
 const { P2PHub } = require('./p2p-hub')
 const { parseBootstrap } = require('./p2p')
 const settingsStore = require('./settings')
@@ -107,17 +107,26 @@ const SETTINGS_RESOLUTION = settingsStore.resolveSettings({
 settingsStore.applyToEnv(SETTINGS_RESOLUTION, process.env)
 
 // ---------------------------------------------------------------------------
-// WebM 分帧
+// 直播分帧
 //
-// MediaRecorder 的分片边界不落在 Cluster 边界上（实测第 2 片以 `43 c3 82`
+// MediaRecorder 的分片边界不落在容器的片段边界上（实测第 2 片以 `43 c3 82`
 // 开头，第 4 片甚至把 Cluster ID `1f 43 b6 75` 劈成两半）。
 // 迟到加入的观众如果先收到初始化段、再收到「从 Cluster 中间开始」的分片，
 // Chromium 的 WebM 解析器还停在「等待 Cluster」状态，会直接报解码错误。
 //
-// 所以这里用 WebMFramer 按 Cluster 边界重新分帧：
+// 所以这里按**片段边界**重新分帧：
 //  - room.framer 持续吃进分片，定位每个 Cluster 的起止并标记关键帧；
 //  - 新客户端接入时补发「初始化段 + 从最近关键帧 Cluster 开始的连续字节」，
 //    它的开头一定是一个完整的 Cluster ID，解析器可以正常进入 Cluster 状态。
+//
+// 容器有两种（ContainerFramer 按魔数自动判别）：
+//  - WebM/VP9：旧的摄像头链路（src/main/webm.js）
+//  - MP4/H.264：新的轮播链路（src/main/mp4-framer.js），初始化段 = ftyp + moov，
+//    而 MediaRecorder 的第 1 片往往只有 36 B 的 ftyp、moov 在第 2 片 ——
+//    所以初始化段必须**等 moov 到齐**才拼得出来。
+//
+// 实时广播仍是「原始字节逐片转发」（零延迟，与探针实测一致）；
+// framer 只用于迟到观众的补发。
 // ---------------------------------------------------------------------------
 
 /** 诊断用：设置 HECATE_DUMP_DIR=<目录> 后把每个分片落盘，便于离线分析 */
@@ -134,13 +143,13 @@ const WS_ADVERTISE_HOST = process.env.HECATE_WS_ADVERTISE_HOST || '127.0.0.1'
 
 const wss = new WebSocket.Server({ host: WS_HOST, port: WS_PORT })
 
-/** roomId -> { clients:Set<ws>, framer:WebMFramer, dumpIndex:number } */
+/** roomId -> { clients:Set<ws>, framer:ContainerFramer, dumpIndex:number } */
 const rooms = new Map()
 
 function getRoom(roomId) {
   let room = rooms.get(roomId)
   if (!room) {
-    room = { clients: new Set(), framer: new WebMFramer(), dumpIndex: 0 }
+    room = { clients: new Set(), framer: new ContainerFramer(), dumpIndex: 0 }
     rooms.set(roomId, room)
   }
   return room
@@ -168,15 +177,16 @@ wss.on('connection', (ws, req) => {
 
   logger.info(`ws connected uid=${uid} room=${roomId} from=${req.socket.remoteAddress} clients=${room.clients.size}`)
 
-  // 迟到加入的观众：补发「初始化段 + 从最近关键帧 Cluster 开始的连续字节」。
-  // tail 的开头一定是完整的 Cluster ID（1f 43 b6 75），客户端的 WebM 解析器
-  // 才能从「等待 Cluster」状态正常进入 Cluster 状态。
+  // 迟到加入的观众：补发「初始化段 + 从最近关键帧片段开始的连续字节」。
+  // WebM 的尾段开头一定是完整的 Cluster ID（1f 43 b6 75），客户端的 WebM 解析器
+  // 才能从「等待 Cluster」状态正常进入 Cluster 状态；
+  // MP4 的尾段是一个完整的 fragment（moof + mdat），初始化段是 ftyp + moov。
   const init = room.framer.initSegment
   if (init) {
     ws.send(init)
-    logger.info(`sent init segment to uid=${uid} room=${roomId} (${init.byteLength} B)`)
+    logger.info(`sent init segment to uid=${uid} room=${roomId} (${init.byteLength} B, ${room.framer.kind})`)
   }
-  const tail = room.framer.lateJoinTail()
+  const tail = room.framer.joinTail()
   if (tail && tail.byteLength > 0) {
     ws.send(tail)
     logger.info(`sent live tail to uid=${uid} room=${roomId} (${tail.byteLength} B)`)
@@ -191,7 +201,8 @@ wss.on('connection', (ws, req) => {
 
     const buf = Buffer.isBuffer(message) ? message : Buffer.from(message)
 
-    // 按 Cluster 边界分帧：定位初始化段、Cluster 起止与关键帧
+    // 按容器片段边界分帧：定位初始化段、片段起止与关键帧
+    // （WebM 是 Cluster，MP4 是 moof+mdat；容器由魔数自动判别）
     room.framer.push(buf)
 
     if (DUMP_DIR) {

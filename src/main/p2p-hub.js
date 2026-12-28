@@ -20,7 +20,11 @@ const dns = require('dns').promises
 const net = require('net')
 
 const { P2PRoom, publicBootstrapNodes } = require('./p2p')
-const { WebMFramer } = require('./webm')
+// 主播侧的「迟到观众补发」要用容器无关的分帧器：
+// WebM（摄像头链路）和 MP4（本地轮播链路）的初始化段/尾段格式完全不同，
+// 写死 WebMFramer 的话，MP4 流永远解析不出 init 段 -> 迟到观众在 P2P 上
+// 拿不到 bootstrap（表现为「连上了但一直没有任何画面」）。
+const { ContainerFramer } = require('./container-framer')
 
 const noop = () => {}
 
@@ -47,7 +51,7 @@ async function resolveIp(host) {
   }
 }
 
-/** roomId -> { room:P2PRoom, framer:WebMFramer, subscribers:Set<webContents> } */
+/** roomId -> { room:P2PRoom, framer:ContainerFramer, subscribers:Set<webContents> } */
 class P2PHub {
   /**
    * @param {object} [opts]
@@ -150,7 +154,7 @@ class P2PHub {
     }
 
     // 先把占位 entry 放进 map，避免并发调用各建一个房间
-    entry = { room: null, framer: new WebMFramer(), subscribers: new Set(), ready: null }
+    entry = { room: null, framer: new ContainerFramer(), subscribers: new Set(), ready: null }
     this.rooms.set(roomId, entry)
     entry.ready = this._createRoom(roomId, entry)
     await entry.ready
@@ -167,9 +171,13 @@ class P2PHub {
       logger: this.logger,
       // 主播侧提供「init 段 + 关键帧尾巴」：中继没有这个能力，
       // 会把 wantInit 请求往上游转，直到传到主播。
+      //
+      // 尾段的取法按容器走（joinTail）：WebM 是「最近的 Cluster」，
+      // MP4 是「从最近的关键帧 fragment 开始」（fragment 第一个 sample
+      // 必须是同步 sample，否则观众会花屏）。
       getBootstrap: () => {
         const init = entry.framer.initSegment
-        const tail = entry.framer.lateJoinTail()
+        const tail = entry.framer.joinTail()
         if (!init && !tail) return null
         const parts = []
         if (init) parts.push(init)
@@ -419,12 +427,16 @@ class P2PHub {
   diagnostics(roomId) {
     const entry = this.rooms.get(roomId)
     if (!entry || !entry.room) return null
+    // clusters/keyframes 是「分段统计」：WebM 的分段单位是 Cluster，
+    // MP4 的分段单位是 fragment（moof+mdat），口径一致但容器不同。
+    const st = entry.framer.stats ? entry.framer.stats() : { kind: '', segments: 0, keyframes: 0 }
     return {
       ...entry.room.diagnostics(),
       subscribers: entry.subscribers.size,
       initBytes: entry.framer.initSegment ? entry.framer.initSegment.byteLength : 0,
-      clusters: entry.framer.clusters.length,
-      keyframes: entry.framer.clusters.filter((c) => c.keyframe).length
+      container: st.kind || '',
+      clusters: st.segments,
+      keyframes: st.keyframes
     }
   }
 
