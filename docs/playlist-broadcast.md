@@ -1,0 +1,1082 @@
+# Local Video Playlist Broadcast
+
+## What this document covers
+
+A new broadcast source for hecate: instead of opening a camera, the broadcaster plays a
+list of local video files back-to-back and pushes the result to the room as a normal
+live stream.
+
+This document is the **design** for that feature. Every claim marked *measured* was
+verified in the real Electron 45 build on this machine; claims marked *unverified* are
+listed explicitly in [§10](#10-what-is-still-unverified) and must not be treated as
+proven.
+
+---
+
+## 1. Goal and non-goals
+
+### Goal
+
+When the broadcaster starts a broadcast they pick **Local playlist** instead of
+**Camera**. The app then:
+
+1. enumerates the video files in a directory the user selected (for example `S:/share`),
+2. plays them one after another without a gap in the stream,
+3. pushes the composite (picture + sound) through the existing live pipeline unchanged,
+4. keeps showing which file is currently on air.
+
+The camera path must keep working exactly as it does today.
+
+### Non-goals
+
+- No transcoding on the host. The file is decoded by Chromium and re-encoded to WebM by
+  `MediaRecorder`, exactly like a camera frame is.
+- No playlist file format (`.m3u`, `.pls`). A directory *is* the playlist.
+- No multi-file audio crossfade.
+- No change to `src/main/webm.js` (see [§9](#9-compatibility-with-the-existing-webm-pipeline)).
+
+---
+
+## 2. Architecture at a glance
+
+```
+┌──────────────────────── main process ────────────────────────┐
+│                                                              │
+│  media-source.js  (NEW)                                      │
+│    ├─ ipc 'media:pickDirectory'  → dialog.showOpenDialog     │
+│    ├─ ipc 'media:listDirectory'  → scan + sort + assign ids  │
+│    └─ protocol 'hecate-media://' → serve file bytes           │
+│         · Range requests (206)                               │
+│         · Access-Control-Allow-Origin: *                     │
+│         · id → absolute path lookup table (no path in URL)   │
+│                                                              │
+│  index.js  (MODIFIED, minimal)                               │
+│    └─ registerSchemesAsPrivileged('hecate-media')            │
+│                                                              │
+│  webm.js  (UNCHANGED)                                        │
+└──────────────────────────────┬───────────────────────────────┘
+                               │ preload bridge
+┌──────────────────────────────┴───────────────────────────────┐
+│                         renderer                              │
+│                                                              │
+│  lib/playlist.js  (NEW)                                      │
+│    class PlaylistPlayer                                      │
+│      ├─ <video> decoder  (hidden, crossorigin=anonymous)     │
+│      ├─ AudioContext → MediaElementSource →                  │
+│      │      MediaStreamAudioDestinationNode  → audio track   │
+│      ├─ <canvas>  → captureStream(30)        → video track   │
+│      ├─ Worker timer → drawImage loop (not rAF)              │
+│      └─ switch / skip / loop logic                           │
+│                                                              │
+│  components/BroadcastVideo.vue  (MODIFIED)                   │
+│    ├─ source selector (camera | playlist)                    │
+│    ├─ folder picker + file list                              │
+│    └─ "now playing" chip while broadcasting                  │
+│                                                              │
+│  lib/i18n.js  (MODIFIED)  → new en/zh keys                   │
+└──────────────────────────────────────────────────────────────┘
+```
+
+The composite `MediaStream` (canvas video track + WebAudio audio track) is handed to the
+**existing** `MediaRecorder` in `BroadcastVideo.vue`. Everything downstream — chunk
+publishing, P2P transport, the WebM framer, the viewer-side `MediaSource` — is untouched.
+
+---
+
+## 3. Measured facts this design rests on
+
+All probes live under `.smoke/fileprobe/` (git-ignored). Electron 45.8.2 /
+Chromium 156.0.8078.159 on Windows, asset `S:/share/八仙.mp4`
+(H.264 High / AAC, 1920×810, 25 fps, 2 h 24 m, 2.3 GB), cut into two 10 s clips.
+
+| # | Question | Result | Consequence |
+|---|---|---|---|
+| P1 | Can a local file be decoded by the renderer at all? | Yes. `probe://` custom scheme + `Range` → `206`, `Content-Range: bytes 0-1023/7533966`, `ACAO: *`; H.264/AAC MP4 decoded to 1920×810. | A custom scheme with Range support is the file-access layer. |
+| P2 | Does the canvas get tainted by the local file? | No. `getImageData` returned non-zero pixels because the response carries `ACAO: *` and the element carries `crossorigin="anonymous"`. | `canvas.captureStream()` output can be re-encoded. |
+| P3 | Does `MediaRecorder` survive switching the source file mid-recording? | Yes. 22 chunks / 1.29 MB, track `live`, no `recorder.error`, new file reached `readyState 4`. | **The recorder must never be rebuilt.** Switching files only changes `video.src`. |
+| P4 | Does the WebAudio track survive the same switch? | Yes. `audioTrackState` `live` before and after the switch, `AudioContext` `running`. | One `MediaElementSource` node, one audio track, for the whole broadcast. |
+| P5 | Is the produced WebM actually decodable? | Yes. `ffprobe` reads VP9 640×360 (and Opus 48 kHz stereo where audio was mixed in); `ffmpeg -f null -` reports **0 real decode errors**. | The viewer-side `SourceBuffer` will get valid WebM. |
+| P6 | Is there sound in the mixed stream? | Yes. `volumedetect` → `mean_volume -25.7 dB`, `max_volume -9.7 dB`. | Audio reaches the wire. |
+| P7 | What does `element.muted` / `element.volume = 0` do to the audio graph? | **Both silence it** (`peakAmplitude` 0 vs 0.1297 unmuted). | Never mute or zero the volume of the *decoder* element. Local silence must be achieved by not connecting the graph to `ac.destination` — see [§6.3](#63-audio). |
+| P8 | Does the stream keep running while the window is in the background? | Yes, with the right driver. `requestAnimationFrame` degrades from 57.6 → 22.1 fps when the window is backgrounded; `setInterval` and a **Worker** timer hold **30.1 fps**. In a genuinely `hidden` window the Worker-driven loop painted **30.2 fps**, emitted **3 chunks/s / 129 KB/s**, and the produced file contains **241 frames** with `videoPaused: false`. | Drive the canvas from a **Worker** timer, not `rAF`. |
+| P9 | Are the recorded artifacts byte-valid? | Yes. `switch-continuous.webm` (1.29 MB), `audio-across-switch.webm` (1.47 MB), `hidden-auto30.webm` (976 KB), `manual-frames.webm`, `hidden-frames.webm` all parse with `ffprobe`; only the two round-1 files are corrupt (7 bytes, a base64-over-IPC truncation that was fixed by passing `Uint8Array` instead). | The IPC transport for the probe was repaired; production uses the normal chunk path. |
+
+### What the measurements mean for the design
+
+The single most important result is **P3 + P4 together**: neither the video track nor the
+audio track dies when the source file changes, as long as the `MediaRecorder` and the
+`MediaElementSource` node are created **once** and live for the entire broadcast. That
+is the same constraint the camera feature already hit ("`MediaRecorder` has no
+`replaceTrack`, so it cannot be rebuilt mid-broadcast"), and the playlist design inherits
+it — it simply never rebuilds anything.
+
+---
+
+## 4. Main process: `src/main/media-source.js` (new)
+
+### 4.1 Directory selection and enumeration
+
+Two IPC entry points:
+
+| IPC | Payload | Result |
+|---|---|---|
+| `media:pickDirectory` | – | `{ ok, dir }` — `dialog.showOpenDialog({ properties: ['openDirectory'] })`. Cancelled → `{ ok: false, cancelled: true }`. |
+| `media:listDirectory` | `{ dir }` | `{ ok, dir, files: [{ id, name, path, size }] }` |
+
+`media:listDirectory` also accepts a **typed path** (e.g. `S:/share`) so the user is not
+forced into a file dialog; the broadcaster panel gets a text field plus a *Browse* button.
+
+Enumeration rules:
+
+- Extension whitelist: `mp4 m4v mkv webm mov avi flv wmv mpg mpeg ts m2ts`.
+- Only regular files, depth 1 (no recursion — a movie folder is flat; recursion would
+  make the UI unpredictable).
+- Sort by name using a **natural** comparison (`第2部` before `第10部`), not raw
+  lexicographic order.
+- Every file gets a short opaque `id` (a monotonically increasing counter rendered as
+  base36). The id → absolute path map lives in the main process only.
+
+### 4.2 The `hecate-media://` scheme
+
+Registered with:
+
+```js
+protocol.registerSchemesAsPrivileged([{
+  scheme: 'hecate-media',
+  privileges: {
+    standard: true, secure: true, supportFetchAPI: true,
+    stream: true, bypassCSP: true, corsEnabled: true,
+  },
+}])
+```
+
+`registerSchemesAsPrivileged` **must be called at module load time**, before
+`app.whenReady()` — Electron throws otherwise. `src/main/index.js` therefore gains one
+top-level call.
+
+`protocol.handle('hecate-media', …)` serves `hecate-media://f/<id>`:
+
+- Look the id up in the table → absolute path. An unknown id → `404`.
+- Respond with `Content-Type: video/mp4` (or `application/octet-stream`),
+  `Accept-Ranges: bytes`, `Access-Control-Allow-Origin: *`.
+- Honour `Range` with `206` + `Content-Range` — required, because a 2.3 GB file must be
+  seekable and must not be buffered whole.
+- **The URL never contains a filesystem path.** There is no user-supplied path to
+  traverse. This is deliberate: the id table makes directory traversal, `..` sequences
+  and symlink/junction escapes structurally impossible rather than filtered by a
+  blocklist.
+
+The id table is **not** cleared on every enumeration. The original rule was "clear it when the
+user picks a different folder", and the probe showed that rule has a side effect: as soon as
+the renderer enumerates any other directory (e.g. the user hits *rescan*), the id of the file
+that is currently playing stops resolving, the decoder errors out and the whole playlist
+breaks. The rule is now: **an id stays valid once it has been handed out**, until
+`clearDirectory()` is called explicitly (when the broadcast stops). The id is opaque and only
+ever points at a file the user has explicitly listed, so keeping it grants no extra access.
+Enumerating the same directory again reuses the existing ids (via the `pathIndex` map).
+
+### 4.3 Why not `file://` or `webSecurity: false`
+
+- `file://` gives the renderer opaque origins and taints the canvas, so
+  `canvas.captureStream()` cannot be re-encoded (P2).
+- `webSecurity: false` would disable the same-origin policy for the whole app.
+
+The custom scheme keeps `webSecurity` on and still yields an origin-clean canvas (P2).
+
+---
+
+## 5. Renderer: `src/renderer/lib/playlist.js` (new)
+
+A single class owns the whole playlist side of the broadcast.
+
+```js
+class PlaylistPlayer {
+  // --- lifecycle ---
+  async load(files)          // take the enumerated list, keep it
+  async start()              // build graph, start decoder, return MediaStream
+  stop()                     // tear everything down
+  // --- transport ---
+  async playFile(index)      // point the decoder at a file and start playing it
+  next() / skip()            // manual controls
+  // --- events ---
+  onFileChange(cb)           // (name, index, total) → UI
+  onError(cb)                // (code, detail) → UI
+}
+```
+
+### 5.1 The two media elements
+
+There are **two** `<video>`-ish sources and they must not be confused:
+
+| Element | Purpose | `muted` / `volume` |
+|---|---|---|
+| **Decoder** `<video>` (hidden) | decodes the local file | **never muted, never volume 0** (P7) |
+| **Stage** `<video>` (existing, in `BroadcastVideo.vue`) | shows the composite to the broadcaster | may be muted freely — it carries no audio of its own |
+
+This distinction is the single easiest thing to get wrong: muting the *decoder* kills the
+audio of the whole broadcast (P7), while muting the *stage* element is harmless.
+
+The decoder element gets `crossorigin="anonymous"` so the response's `ACAO: *` keeps the
+canvas clean (P2).
+
+### 5.2 Picture path
+
+```
+decoder <video>  ──drawImage──▶  <canvas>  ──captureStream(30)──▶  video track
+```
+
+- Canvas size: fixed output resolution, **1280×720** by default, with the source fitted
+  inside it (letterbox, aspect preserved). The camera path keeps its own 600×300.
+- `captureStream(30)` — the *automatic* mode, not `captureStream(0)` + `requestFrame()`.
+  Both were measured to work. **Caveat:** the container frame-rate metadata is not
+  meaningful here — both outputs (automatic mode and manual `requestFrame`) report
+  `r_frame_rate=1000/1` (variable frame rate), so **judge the frame rate by the number of
+  frames actually recorded in the window, not by that field.**
+  Measured: a 15 s recording window produced **422 frames ≈ 28 fps** (the canvas is driven
+  by the Worker at 30 fps).
+- **The draw loop is driven by a `Worker` timer, not `requestAnimationFrame`.** P8:
+  `rAF` degrades to ~22 fps when the window is backgrounded, while a Worker timer holds
+  30 fps and keeps the encoder fed in a genuinely hidden window.
+
+### 5.3 Audio
+
+```
+decoder <video> ──createMediaElementSource──▶ node
+                                                ├─▶ MediaStreamAudioDestinationNode ──▶ audio track
+                                                └─▶ (optionally) ac.destination
+```
+
+- `MediaElementAudioDestinationNode` gives a live track that stays live across source
+  switches (P4).
+- **Do not** connect the node to `ac.destination` if the broadcaster should not hear the
+  movie on their own machine. Not connecting it means the sound goes into the broadcast
+  only. (P5/P6 confirmed the mixed file carries audible Opus; the "no local sound" part
+  follows from not connecting to `ac.destination` and still needs an end-to-end check.)
+- If local playback *is* wanted, connect through a `GainNode` so a "mute preview" toggle
+  can be implemented without touching the decoder element.
+
+### 5.4 Track assembly
+
+```js
+const mixed = new MediaStream([
+  ...canvasStream.getVideoTracks(),
+  ...audioDest.stream.getAudioTracks(),
+])
+```
+
+`mixed` is what `BroadcastVideo.vue` hands to `new MediaRecorder(mixed, …)`.
+
+---
+
+## 6. Broadcast flow
+
+### 6.1 Choosing the source
+
+Before broadcasting, the stage bar gains a source selector:
+
+```
+[ Camera ▾ ]   ← existing device dropdown, unchanged
+[ Local playlist ]   ← new
+```
+
+Selecting *Local playlist* reveals a panel with:
+
+- a path field (pre-filled with the last used folder, e.g. `S:/share`) and a *Browse*
+  button,
+- the enumerated file list with sizes and the total count,
+- the count of files that will be played.
+
+Selecting *Camera* hides the panel and restores today's behaviour unchanged.
+
+The camera and playlist paths are **mutually exclusive**: choosing one resets the other.
+The playlist never calls `getUserMedia`, so a broadcaster using it needs **no camera
+permission at all**.
+
+### 6.2 Start
+
+```js
+// in BroadcastVideo.vue
+if (this.sourceMode === 'playlist') {
+    stream = await this.playlist.start()      // composite MediaStream
+} else {
+    stream = await tryGetUserMediaStream(...)  // unchanged
+}
+const recorder = new MediaRecorder(stream, {
+    mimeType: self.mimeType,                   // unchanged: pickBroadcastMimeType()
+    videoBitsPerSecond: this.videoBitrate,     // 256000 for camera, 1_500_000 for playlist
+    audioBitsPerSecond: 128000,
+})
+recorder.start(300)                            // unchanged
+```
+
+`mimeType` stays `pickBroadcastMimeType()` so the broadcaster and every viewer agree on
+`video/webm;codecs=vp9,opus` — the existing rule that the recorder and the `SourceBuffer`
+must share one MIME string.
+
+The bitrate differs per source because 256 kb/s was chosen for a 600×300 camera preview
+and would look terrible for a 1280×720 movie.
+
+### 6.3 Switch behaviour
+
+Trigger: the decoder element fires `ended`, or the user presses *Skip*.
+
+```
+ended
+  └─▶ canvas filled black (transition frame)
+  └─▶ decoder.src = next file; decoder.load()
+  └─▶ await 'loadeddata'  → canvas cleared to black, drawing resumes
+  └─▶ decoder.play()
+  └─▶ emit onFileChange(name, index, total)
+```
+
+- The `MediaRecorder` is **never** touched. That is the whole point (P3).
+- The audio track keeps running (P4); the new file's sound starts as soon as it decodes.
+  There is a short silent gap at the cut — inherent to concatenating two files, and
+  acceptable for a movie playlist.
+- If `play()` is rejected (autoplay policy) the player falls back to: `unmuted` attempt →
+  wait for a user gesture → retry. If the retry also fails, emit `err.playlistAutoplay`
+  and skip to the next file. *This path is not yet exercised on the real app — see
+  [§10](#10-what-is-still-unverified).*
+
+### 6.4 Loop
+
+The playlist wraps: after the last file, it returns to the first. Playback order is the
+natural-sorted enumeration order from [§4.1](#41-directory-selection-and-enumeration).
+A "shuffle" mode is explicitly **out of scope** for the first cut.
+
+### 6.5 End of broadcast
+
+`closeBroadcast()` already stops the recorder, waits for pending sends and then clears
+the stream. The playlist adds one step: `playlist.stop()` releases the decoder element,
+closes the `AudioContext` and clears the id table in the main process. The existing
+`MediaRecorder` shutdown order must not change — the last chunk still has to be flushed.
+
+---
+
+## 7. Error handling
+
+| Situation | Behaviour | i18n key |
+|---|---|---|
+| Folder does not exist / unreadable | List stays empty, inline hint on the panel | `err.playlistFolderUnreadable` |
+| Folder has no video files | Inline hint, broadcast button disabled | `err.playlistEmptyFolder` |
+| A file fails to decode | Skip it, count it, show the count in the status line | `err.playlistFileFailed` |
+| **Every** file failed to decode | Stop the broadcast and report | `err.playlistAllFailed` |
+| File disappeared mid-playback | Same as "failed to decode" | `err.playlistFileFailed` |
+| `play()` rejected by autoplay policy | Prompt for a gesture, then retry once | `err.playlistAutoplay` |
+| Main-process IPC error | Generic error toast | `err.playlistFailed` |
+
+A file that fails is **skipped, not fatal** — one corrupt file in a 30-file folder must
+not end the broadcast. Only "every file failed" stops it.
+
+---
+
+## 8. UI and i18n
+
+New keys, added to **both** `en` and `zh` tables of `src/renderer/lib/i18n.js`
+(the two tables must stay key-for-key identical; the current count is 135 each):
+
+```
+bv.source                 bv.sourceCamera       bv.sourcePlaylist
+bv.pickFolder             bv.browseFolder       bv.folderHint
+bv.playlistEmpty          bv.playlistFiles      bv.playlistSelected
+bv.nowPlaying             bv.playlistSkip       bv.playlistEmptyHint
+err.playlistFolderUnreadable  err.playlistEmptyFolder  err.playlistFileFailed
+err.playlistAllFailed         err.playlistAutoplay     err.playlistFailed
+```
+
+While broadcasting in playlist mode the stage bar shows a chip with the current file
+name and its position, next to the existing room-id chip:
+
+```
+[ 八仙.mp4  1/3 ]   [ room-1234 ]
+```
+
+The broadcaster can also press *Skip* to jump to the next file without stopping the
+broadcast.
+
+---
+
+## 9. Compatibility with the existing WebM pipeline
+
+**No change to `src/main/webm.js`.**
+
+The `WebMFramer` re-splits `MediaRecorder` output on Cluster boundaries so that late
+joiners receive an init segment plus a keyframe-aligned tail. The playlist produces
+output from the *same* `MediaRecorder` with the *same* MIME string; the only difference
+is that the picture content changes at file boundaries. Cluster boundaries and keyframe
+placement are decided by the VP9 encoder, not by the source, so the framer's assumptions
+still hold.
+
+The same argument covers the viewer side: `sb.mode = "sequence"` and the existing
+`appendBuffer` queue keep working, because the byte stream is still one continuous WebM
+stream. A source switch is just "the picture changed".
+
+**This file is currently being modified by a parallel work stream. This design does not
+touch it, and the implementation must not either.**
+
+---
+
+## 10. What is still unverified
+
+These are open items. They are *not* covered by the probes and must not be reported as
+proven:
+
+1. **End-to-end viewer continuity across a file switch — measured (equivalent chain). The
+   conclusion: the current WebM pipeline is _unreliable_ on Chromium 156 (the recorder's cold
+   start always produces a large timeline gap; whether the viewer stalls depends on where that
+   gap falls relative to the cluster boundaries), while the MP4/fMP4 route passes
+   **12/12 rounds**.**
+   - **WebM side:** repeated recordings through the real product path (real `playlist.js` →
+     `captureStream` → `MediaRecorder`). In every group, **round 1 — the cold-start recording —
+     stalls**: only 9–11 frames presented, stopping at 0.31–0.33 s. Rounds 2–6 in the same
+     process are fine: 256–265 frames presented, with the colour timeline crossing three file
+     switches. Four independent groups (VP9 synthetic ×2, VP8 synthetic ×1, VP9 real source ×1)
+     all show exactly this shape.
+   - Those five "working" rounds also show that **"WebM can never show a picture" is wrong** —
+     same code, same machine, same container: sometimes it plays, sometimes it does not.
+   - Whether it plays depends on whether the artifact's video track opens with a large gap and
+     whether that gap **straddles a cluster boundary** (the criterion holds with **zero
+     counterexamples over 38 samples**, see §13 "Why the viewer sometimes shows no picture"). The cold-start
+     gap is produced by the encoder warming up inside `MediaRecorder`; **the product cannot
+     control it** ⇒ the pipeline is unreliable, and **no bitrate/frame-rate knob fixes it**.
+   - **MP4/fMP4 side:** 6/6 rounds pass with synthetic clips (230–257 frames presented) and
+     6/6 rounds pass with the real 1920×810 source, crossing three switch points with no
+     SourceBuffer errors. Details in §13 "The MP4/fMP4 route".
+2. **Long-file behaviour.** `S:/share/八仙.mp4` is 2 h 24 m / 2.3 GB. The probes used
+   10 s clips. A 30-minute run is needed to confirm memory stays flat, chunk cadence
+   stays at 3/s, and no drift accumulates between the decoder clock and the encoder clock.
+3. **Autoplay policy on `play()` after a source switch** in the real app.
+4. **Audio/video sync at the cut.** The audio track stays live across the switch (P4),
+   but the resulting offset at the boundary has not been measured.
+5. **Encoder cost is now quantified (two independent, aligned measurements).** Like-for-like
+   (same product path, same machine, recording phase and playback phase measured separately,
+   same source material):
+   - **Real source (1920×810)**: MP4/H.264 recording phase **≈0.41 cores** (gpu-process ≈0.27 /
+     renderer ≈0.11 → **hardware encoding**) vs VP9 recording phase **≈0.99 cores**
+     (renderer ≈0.82 → **software encoding**). Viewer-side decoding/playback: MP4 ≈0.46 cores
+     vs VP9 ≈0.64 cores.
+   - **Synthetic small clips**: MP4 ≈0.39 cores vs VP9 ≈0.51 cores.
+   ⇒ Switching to H.264 removes about **0.58 cores** of total load and **~87 %** of the
+   renderer-process load (0.82 → 0.11 cores). Full numbers in §13 "Encoder cost and GPU
+   acceleration".
+   **Cross-runtime re-run (Chrome 159):** same machine, same day, plain Chrome 159.0.8154.112 —
+   MP4 recording phase ≈0.40 cores (renderer ≈0.10 / gpu ≈0.26), VP9 ≈0.94 cores
+   (renderer ≈0.81) ⇒ **changing the browser version does not change the conclusion.**
+   See §13 "Platform and version coverage (measured)".
+   **Caveat: these levers (lower resolution / lower frame rate / VP8) only mean something for
+   the WebM container; since item 1 measured the WebM pipeline unreliable, they cannot rescue
+   the current pipeline — cost comes down by switching to MP4/fMP4 + H.264 (hardware encoding).**
+6. **GPU acceleration: only H.264 / HEVC have hardware encoders; this machine has none for
+   VP9 / VP8 / AV1.** `chrome://gpu` reports `Video Encode: Hardware accelerated`, but its
+   encode-capability table lists only h264 and hevc — consistent with the hardware (GTX 1080 /
+   Pascal, whose NVENC covers H.264 and HEVC only). **The current VP9/WebM pipeline therefore
+   cannot use GPU-accelerated encoding.** H.264 on the hardware path costs only ≈0.41 cores in
+   the recording phase (load moves from renderer to gpu-process), and the viewer's
+   `MediaSource` accepts H.264-in-MP4 (see item 9).
+7. **A real directory has been exercised on the real machine**: `S:/share` lists one file
+   (`八仙.mp4`) and a bad directory returns `stat failed: ENOENT`. Scanning a folder with
+   thousands of files is still unmeasured (see item 9).
+8. **Confirming that not connecting the graph to `ac.destination` really keeps the
+   broadcaster's machine silent** while the stream keeps its audio.
+9. **Switching to MP4/fMP4 to unlock hardware encoding — measured; the route works and is
+   stable (12/12 rounds pass).** Chromium 156's `MediaRecorder` produces
+   `video/mp4;codecs=avc1.42001f,mp4a.40.2` directly; the artifact is fragmented MP4
+   (fMP4, `moov` at the head). All three viewer-side `MediaSource` modes play continuously
+   and cross the switch, and the encoding load lands in the gpu-process = hardware encoding.
+   Repeatability: 6/6 rounds with synthetic clips and 6/6 rounds with the real 1920×810
+   source play continuously. Details in §13 "The MP4/fMP4 route".
+   What is **not** done yet is the **product-side wiring**: the MIME candidate table, the WebM
+   fragmenter → fMP4 fragmenter, MIME consistency between the two ends, and the **fMP4
+   late-joiner catch-up** (`ftyp + moov` plus the most recent `moof`).
+   Also **the MP4 chunk granularity / end-to-end latency is unmeasured**: measured at ≈2.2 s per
+   chunk (WebM ≈0.3 s per chunk).
+10. **Directory scanning performance** on a folder with thousands of files.
+11. **Platform and version coverage — partly measured (details in §13 "Platform and version
+    coverage (measured)").**
+    - **macOS MP4 support: recording works, the viewer side does not (yet).**
+      On macmini (macOS 12.7.6 / Intel Iris / Chrome 150) `MediaRecorder` produces a
+      1.9 MB / 8.94 s H.264 fMP4 and `chrome://gpu` reports
+      `Video Encode: Hardware accelerated`. But ① **the audio codec differs per platform**
+      (Windows writes AAC, macOS writes Opus), so a hard-coded
+      `avc1.42001f,mp4a.40.2` fails on macOS; ② appending the macOS fragments to the viewer's
+      `MediaSource` **intermittently loses a fragment** inside Chrome's demuxer, so `buffered`
+      splits into two ranges and the viewer stalls (the file itself is fine: ffprobe reads
+      251 frames with no timeline hole).
+      ⇒ **the MP4 route cannot be called "verified" on macOS.**
+    - **Chrome 158+ D3D12 hardware-encoding path: not verifiable on this machine** (not
+      "untested" — *untestable* here). `chrome://gpu` shows Chrome's own workaround
+      `disable_d3d12_video_encoder` (*Disable D3D12 video encoder on Windows versions older
+      11 24H2*); this machine runs Windows 10 22H2 ⇒ **the D3D12 video-encoding path is not
+      even enabled here.** All we can show is that hardware encoding still works (Chrome 159:
+      MP4 recording phase ≈0.40 cores, load in the gpu-process).
+      **Verifying the D3D12 path itself needs Windows 11 24H2 or newer — the item stays open.**
+    - Side result: **the WebM cold-start stall reproduces in standalone Chrome 159**
+      (round 1 STALL, rounds 2–6 PLAY) but **did not reproduce on macOS Chrome 150**
+      (6/6 rounds PLAY) ⇒ so far the failure is only observed on Windows.
+
+---
+
+## 11. Implementation steps
+
+Each step is independently verifiable.
+
+| Step | Content | Verification |
+|---|---|---|
+| 1 | `src/main/media-source.js`: id table, `media:listDirectory`, `media:pickDirectory`, `hecate-media://` with Range. Register the scheme in `index.js`. | IPC returns a file list; `curl`-style Range fetch returns `206`. |
+| 2 | `src/renderer/lib/playlist.js`: decoder element, `MediaElementSource` → destination node, canvas + `captureStream(30)`, **Worker-driven** draw loop. | Standalone probe page: composite stream has one live video track and one live audio track. |
+| 3 | Switch and loop logic, black transition frame, skip handling. | Recording across a switch produces continuous chunks with no `recorder.error` (re-run of P3). |
+| 4 | `BroadcastVideo.vue`: source selector, folder panel, file list, "now playing" chip, per-source bitrate, teardown in `closeBroadcast`. | Manual UI pass in the packaged app. |
+| 5 | `i18n.js`: the new keys in `en` and `zh`. | Key sets identical (currently 135 each; +18 here). |
+| 6 | End-to-end: broadcaster runs a playlist, a viewer joins, the cut happens live. | Viewer keeps playing through the cut; the viewer's `videoerror` stays clear. |
+| 7 | Long-run soak (≥30 min) on a real 2 h 24 m file. | Flat memory, steady 3 chunks/s, no viewer stall. |
+
+Steps 1–3 are testable with a small standalone probe page (the pattern already used by
+`.smoke/fileprobe/`) and do not require the full app.
+
+---
+
+## 12. Files touched
+
+| File | Change |
+|---|---|
+| `src/main/media-source.js` | **new** — directory enumeration + `hecate-media://` |
+| `src/main/index.js` | **modified** — one `registerSchemesAsPrivileged` call, require the new module |
+| `src/preload/preload.js` | **modified** — expose `mediaPickDirectory` / `mediaListDirectory` |
+| `src/renderer/lib/playlist.js` | **new** — `PlaylistPlayer` |
+| `src/renderer/components/BroadcastVideo.vue` | **modified** — source selector, folder panel, now-playing chip, teardown |
+| `src/renderer/lib/i18n.js` | **modified** — new en/zh keys |
+| `src/main/webm.js` | **unchanged** (parallel work stream) |
+
+---
+
+## 13. Implementation record (steps 1–3)
+
+Steps 1–3 of §11 are implemented and were exercised on a real Electron 45.8.2 run.
+This round additionally quantified the **encoder CPU cost** (§10 item 5), investigated
+**GPU acceleration feasibility**, and **measured §10 items 1 and 9** (viewer continuity across a
+switch, and the MP4/fMP4 route) — see the last three subsections of this section.
+
+### What exists now
+
+| Piece | Where | Notes |
+|---|---|---|
+| Enumeration + id table + protocol | `src/main/media-source.js` | `listDirectory()`, `pickDirectory()`, `clearDirectory()`, `hecate-media://f/<id>` with Range. |
+| Scheme registration | `src/main/index.js` | the module is required at module level (so `registerSchemesAsPrivileged` runs before ready) and `installMediaProtocol()` is called inside `app.whenReady()` before `createWindow()`. |
+| IPC bridge | `src/preload/preload.js` | `mediaPickDirectory()` / `mediaListDirectory(dir)`. |
+| Player | `src/renderer/lib/playlist.js` | `PlaylistPlayer`: hidden decoder, `MediaElementSource` → `MediaStreamAudioDestinationNode` + zero-gain monitor branch, 1280×720 canvas, `captureStream(30)`, **Worker-driven** draw loop, switch / loop / skip, black transition frame, skip-on-decode-failure, 15 s per-file load timeout. |
+
+Steps 4 (`BroadcastVideo.vue` UI) and 5 (i18n keys) are **not** implemented yet.
+
+### What was measured on the real machine
+
+Probe harness: `.smoke/playlist/` (git-ignored). It reuses the **product** modules — the probe
+`main.js` requires the real `src/main/media-source.js`, the probe page imports the real
+`src/renderer/lib/playlist.js`, and the probe preload wraps the real `src/preload/preload.js` —
+so a probe pass cannot hide a product-code bug. The probe page is served over a local HTTP
+server because `file://` pages cannot do ESM imports.
+
+- `media:listDirectory` → 4 files, natural order `broken.mp4, clipA.mp4, clipB.mp4, clipC.mp4`;
+  `S:/share` → 1 file; a bad directory → `{ ok: false, error: 'stat failed: ENOENT' }`.
+- Range request → `206`, `Content-Range: bytes 0-1023/538444`, `Content-Length: 1024`,
+  `ACAO: *`, `content-type: video/mp4`; an unknown id → `404`.
+- `broken.mp4` → `playlistFileFailed` (skipped, not fatal), playback continues with `clipA`.
+- Auto-switch `clipA → clipB → clipC`; `skip()` switches immediately; `playFile(files.length)`
+  wraps back to index 0.
+- Composite stream stayed `live` on both tracks, `AudioContext` state `running`, and the
+  centre 64×64 pixels of the canvas were non-zero in 4096/4096 samples (`getImageData`
+  did not throw → the canvas was not tainted).
+- Recording produced 45 chunks / 2,661,740 B with no `recorder.error`, MIME
+  `video/webm;codecs=vp9,opus`.
+- Product check of the artifact: `ffprobe -count_frames` → VP9 1280×720, 422 frames;
+  `ffmpeg -f null -` → 0 real decode errors; `volumedetect` → `mean_volume -30.1 dB`,
+  `max_volume -14.7 dB`.
+- `npm run build` succeeded (21 modules); a 20 s `electron .` boot logged
+  `media-source: protocol hecate-media:// installed` with no errors from the new modules.
+
+### Encoder cost and GPU acceleration (measured this round)
+
+**Harness**: still `.smoke/playlist/`. The external sampler (`run-cpu2.ps1`) reads process CPU
+once per second and splits the Electron processes into browser / renderer / gpu-process / utility
+using the `--type=` flag in `Win32_Process` command lines, then aligns them with the probe's phase
+boundaries (`out\phases-<tag>.log`, wall-clock epoch ms) to get "total cores per phase" and
+"cores per process type". The unit is **occupied logical cores** (40 on this machine); 1.0 core
+means one core fully busy. The probe page reuses the real `playlist.js`, and the encoding path is
+the product path (canvas → `captureStream` → `MediaRecorder`).
+
+**(1) What the production path actually costs** (VP9, 1280×720@30, source 1920×810)
+
+| Phase | Cores | Meaning |
+|---|---|---|
+| `p1_idle` | 0.243 | idle |
+| `p2_decode_only` | 0.164 | decode only, no draw, no record |
+| `p3_draw720_norec` | 0.178 | decode + letterbox scale + canvas draw |
+| **`p4_draw720_rec`** | **1.114** | **production path: plus MediaRecorder(VP9)** |
+| `p5_draw360_rec` | 0.460 | same, but output 640×360 |
+| `p6_draw810_noscale` | 0.223 | draw at 1920×810, no scaling |
+| `p11_draw720_rec_hidden` | 1.069 | same as `p4`, but window minimised |
+
+- `p4 − p3 = +0.936 cores` → essentially all of the cost is VP9 **software** encoding.
+- `p3 − p2 = +0.014 cores` → decoding + scaling + `captureStream` are nearly free (decode goes
+  through NVDEC, scaling through Skia Ganesh GL — both already on the GPU).
+- `p6 − p3 = +0.045 cores` → drawing at 1920×810 *without* scaling actually costs 0.045 cores
+  **more**, so the bottleneck is not scaling / pixel movement.
+- `p11 − p4 = −0.045 cores` → minimising the window does **not** save CPU (the Worker timer keeps
+  running, as designed in §5.2).
+
+**(2) Backend determination: by process attribution, not by API return value**
+
+`VideoEncoder.isConfigSupported(..., {hardwareAcceleration:'prefer-hardware'})` returning true
+does **not** mean a hardware encoder was selected; same for `MediaRecorder.isTypeSupported`. The
+real criterion is *where the load lands*: software encoding burns CPU in the renderer, hardware
+encoding moves it to the gpu-process.
+
+| Round | Codec | Total cores | renderer | gpu-process | browser | utility |
+|---|---|---|---|---|---|---|
+| r3-s1 | VP9 720p30 | **1.099** | **0.871** | 0.174 | 0.047 | 0.007 |
+| r3-s2 | H.264(avc1) 720p30 | **0.408** | 0.132 | **0.245** | 0.030 | 0.001 |
+| r3-s3 | VP9 360p30 | 0.460 | 0.336 | 0.095 | 0.028 | 0 |
+| r3-s4 | H.264 360p30 | 0.323 | 0.159 | 0.112 | 0.052 | 0.001 |
+| r3-s5 | VP9 720p15 | 0.615 | 0.526 | 0.054 | 0.031 | 0.005 |
+| r3-s6 | WebCodecs avc prefer-hardware | 0.487 | 0.153 | 0.269 | 0.060 | 0.005 |
+| r3-s7 | WebCodecs avc prefer-software | 0.444 | 0.322 | 0.105 | 0.017 | 0 |
+| r3-s8 | WebCodecs vp9 prefer-software | 0.968 | 0.820 | 0.114 | 0.028 | 0.006 |
+| r3-s9 | WebCodecs vp9 prefer-hardware | — | — | — | — | — |
+| u1-u1 | **H.264-in-WebM** 720p30 | **0.393** | 0.090 | **0.293** | 0.103 | 0.021 |
+| u1-u2 | HEVC(MP4) 720p30 | **0.381** | 0.069 | **0.269** | 0.038 | 0.005 |
+| u1-u3 | AV1(MP4) 720p30 | **1.629** | **1.502** | 0.091 | 0.033 | 0.002 |
+| u1-u4 | VP8-in-WebM 720p30 | 0.668 | 0.545 | 0.095 | 0.026 | 0.002 |
+
+r3-s9 is `supported: false` (this machine has no VP9 hardware encoder), so that row has no numbers.
+
+Conclusion: on the VP9 path, 79% of the CPU (0.871 / 1.099) sits in the renderer = software
+encoding; on the H.264 path the renderer drops to 0.13 and the load moves to the gpu-process =
+hardware encoding. Same spec, difference of **0.691 cores** (VP9 1.099 → H.264 0.408).
+
+**Independent reproduction (probe23 / 24, real material, recording phase and playback phase
+measured separately)**: MP4/H.264 recording phase **≈0.41 cores** (renderer ≈0.11 / gpu ≈0.27),
+VP9 recording phase **≈0.99 cores** (renderer ≈0.82) — consistent with the 0.408 / 1.099 above
+within the 0.1-core precision. See "Repeatability and the final CPU comparison" below.
+
+**(3) Which hardware encoders this machine actually has** (`chrome://gpu` + WebCodecs matrix)
+
+`chrome://gpu` → `Video Encode: Hardware accelerated`; but **Video Acceleration Information →
+Encoding lists only h264 and hevc main** — no vp9 / vp8 / av1 — consistent with the hardware:
+NVIDIA GTX 1080 (Pascal, GP104), whose NVENC covers H.264 and HEVC only. (The same page also
+shows `GL_RENDERER = ANGLE (NVIDIA GeForce GTX 1080 … Direct3D11)` and
+`Driver D3D12 feature level : D3D 12.1`, but ANGLE itself reports `supportsDx12: false`, so the
+D3D11 backend is what is actually used.)
+
+| codec | prefer-hardware | prefer-software | no-preference |
+|---|---|---|---|
+| `vp09.00.10.08` | **false** | true | true |
+| `vp8` | **false** | true | true |
+| `avc1.42E01F` | **true** | true | true |
+| `avc1.640028` | **true** | true | true |
+| `hev1.1.6.L93.B0` | **true** | **false** | true |
+| `av01.0.08M.08` | **false** | true | true |
+
+HEVC's `prefer-software` being false confirms it: HEVC has only a hardware path on this machine.
+
+**(4) Why "use the hardware encoder" is not a one-line MIME change**
+
+The H.264 hardware artifact does record fine (`video/webm;codecs=h264,opus` → ffprobe: h264
+1280×720 / 339 frames / opus 200 frames), but the viewer cannot play it:
+
+| MIME | `MediaRecorder.isTypeSupported` | `MediaSource.isTypeSupported` |
+|---|---|---|
+| `video/webm;codecs=vp9,opus` | true | **true** |
+| `video/webm;codecs=vp8,opus` | true | **true** |
+| `video/webm;codecs=h264,opus` | true | **false** |
+| `video/webm` (no codecs) | true | **false** |
+| `video/mp4;codecs=hev1.1.6.L93.B0,mp4a.40.2` | true | true |
+| `video/mp4;codecs=avc1.42001f,mp4a.40.2` | true | true |
+| `video/mp4;codecs=av01.0.08M.08` | true | true |
+
+Replaying the real artifacts recorded in probe8 the way a viewer does (MediaSource →
+`addSourceBuffer(mime)` → `appendBuffer` → `<video>` produces frames):
+
+- VP9 artifact: `readyState 4`, `videoWidth 1280`, `playing=true`, played to 1.95 s ✅
+- VP8 artifact: `readyState 4`, `videoWidth 1280`, `playing=true`, played to 1.96 s ✅
+- **H.264-in-WebM artifact: `addSourceBuffer` cannot even be called** (`isTypeSupported=false`) ❌
+
+`src/main/webm.js` itself is **codec-agnostic** (it parses only EBML / Segment / Cluster /
+SimpleBlock and never looks at the CodecID inside Tracks), so structurally it can fragment
+H.264-in-WebM; the blocker is the viewer's `addSourceBuffer(self.mimeType)`. To make use of
+H.264 hardware encoding the container has to become MP4/fMP4, which touches the WebM
+fragmenter, the P2P chunk format and the viewer-side MediaSource at once — an architectural
+change. **That route was verified later this round** (see "The MP4/fMP4 route" below):
+`MediaSource.isTypeSupported('video/mp4…')=true` turned out to be the case for the chunks
+`MediaRecorder` really produces, and the viewer played them continuously across the switch.
+
+**(5) Levers that fit the current architecture** (same WebM container, same pipeline)
+**⚠ But these levers cannot rescue the current pipeline**: §10 item 1 measured the viewer
+behaviour as **unreliable** (the cold-start round stalls permanently); they only matter until
+the container changes.
+
+| Lever | Total cores | vs production path | Notes |
+|---|---|---|---|
+| Status quo: VP9 1280×720@30 | 1.099 (r3-s1) / 1.247 (knob1-q1) / **0.99 (probe24, real material)** | — | software encoding |
+| **Output 640×360** | 0.460 (r3-s3) | **−0.639 cores** | artifact ffprobe: VP9 640×360 / 357 frames |
+| **Drop to 15 fps** | 0.615 (r3-s5) | **−0.484 cores** | artifact ffprobe: VP9 1280×720 / **175 frames** (≈15 fps — the knob really takes effect) |
+| **VP8 instead of VP9** | 0.668 (u1-u4) / 0.758 (knob1-q2) | **−0.43 … −0.58 cores** | same WebM container, viewer-side MSE proven to play it — but on the **product real path it stalls too** (probe20 round 1: gap 308→737 ms straddling a cluster boundary), and higher bitrate / lower quality at the same target rate |
+| AV1 | 1.629 (u1-u3) | **+0.53 cores** | Chromium only has a software AV1 encoder — more expensive than VP9, avoid |
+
+**(6) Measurement caveats**
+
+- The unit is "occupied logical cores" (40 on this machine), not a percentage; 1.0 core = one core
+  fully busy.
+- Phases are aligned by wall-clock epoch ms with a maximum skew of 1.44 s (phases themselves are
+  12.7–13.2 s), so the numbers are readable to roughly 0.1 core — not sub-second precision. The
+  raw CSV and phase logs are archived with the evidence.
+- `kbps` is approximate: the byte count is taken before `rec.stop()`, so the final flush is missed.
+- All conclusions cover **this machine** only (GTX 1080 / Pascal / ANGLE-D3D11 / Chromium 156).
+  Chrome 158 switched Windows to the D3D12 video encoding API, which changes the encoder
+  capability table (https://developer.chrome.com/blog/d3d12-video-encoding ); Electron 45.8.2 here
+  is Chromium 156 and still uses the Media Foundation (MFT) path.
+- Probe correction (to avoid a wrong conclusion): using `new VideoFrame(canvas)` as a WebCodecs
+  frame source makes the canvas readback drag the main thread down to ~1 fps, and then hw / sw /
+  vp9 all look equally slow — **that setup cannot be used to compare encoder speed**. Switching
+  to `MediaStreamTrackProcessor` (taking VideoFrames straight off the video track) restored 30 fps,
+  and every WebCodecs number above comes from the corrected setup.
+
+### Why the viewer sometimes shows no picture: the WebM cluster boundary lands on the video track's timeline gap (measured this round)
+
+**Conclusion first**: this is not about bitrate, frame rate, or the "PTS gap"; it is a
+**container structure** problem — specifically, **whether the video track's timeline gap
+straddles a cluster boundary**. The criterion: a gap that straddles a boundary stalls; a gap
+that falls entirely inside one cluster plays (zero counter-examples across **38 samples**).
+That condition is decided by `MediaRecorder` itself and the product cannot control it ⇒ the
+current WebM pipeline is **unreliable**, not "always fails to show a picture" — the same code
+sometimes plays and sometimes stalls.
+
+How it was isolated (one variable per round; "does it play" is judged by the number of
+frames presented through `requestVideoFrameCallback`):
+
+| Round | File | What changed | Viewer-side MSE result |
+|---|---|---|---|
+| probe13 | `rec-switch-span.webm` | as-is | presents **11** frames, mediaTime stuck at 0.32 s ❌ |
+| probe13 | same | `<video src=blob>` directly (bypasses MSE) | presents **308** frames, plays to 10.98 s ✅ |
+| probe14 r2 | `rec-switch2.webm` (re-recorded on the real product path) | — | presents **9** frames ❌ |
+| probe14 r4 | `remux-copy.webm` | `ffmpeg -c copy` (the gap preserved verbatim) | presents **226** frames, crosses the switch ✅ |
+| probe15 B | `fix-cluster.webm` | only the Cluster size made explicit | 11 frames ❌ |
+| probe15 C | `fix-all.webm` | Segment + Cluster sizes both explicit | 11 frames ❌ |
+| probe15 D | `live-copy.webm` | `ffmpeg -live 1` (Segment still unknown-size) | presents **286** frames ✅ |
+| probe16 F | `recluster-1000.webm` | **only the cluster grouping changed** (1 s clusters), every other byte identical | presents **283** frames ✅ |
+| probe16 G | `recluster-350.webm` | only the cluster grouping changed (350 ms clusters) | 11 frames ❌ |
+| probe17 H | `videoalign-min350.webm` | regrouped so that every cluster starts with a video frame | 11 frames ❌ |
+| probe17 I | `videoalign-350.webm` | one frame per cluster (317 clusters) | 11 frames ❌ |
+| probe18 J | `recluster-800.webm` | only the cluster grouping changed (800 ms clusters) | presents **285** frames ✅ |
+| probe18 K | `recluster-700.webm` | only the cluster grouping changed (700 ms clusters) | 11 frames ❌ |
+
+- **The "PTS gap" is ruled out**: `ffmpeg -c copy` preserves exactly the same 0.32→0.749 gap
+  and yet plays 226 frames and crosses the switch. ⇒ the gap by itself is not the cause.
+- **"unknown-size" is ruled out**: making every Segment / Cluster size explicit changes the
+  behaviour not at all.
+- **A testable criterion** (`out/predict3.js`): cut out each sample's video-track timeline, find
+  every gap larger than 200 ms, and check whether **the last video frame before the gap and the
+  first video frame after it live in the same cluster**:
+
+  > **If the gap straddles a cluster boundary the viewer stalls; if the gap falls entirely inside
+  > one cluster it plays.**
+
+  The criterion has **zero counter-examples across all 38 samples**. The first 14 are the
+  "same artifact, one variable changed" debugging samples:
+
+  | File | Measured | Gap (video track) | Cluster before → after | Predicted |
+  |---|---|---|---|---|
+  | `rec-switch-span.webm` | stall (11 frames) | 320→749 ms | c0 → c2 | stall ✅ |
+  | `rec-switch2.webm` | stall (9 frames) | 305→800 ms | c0 → c2 | stall ✅ |
+  | `fix-cluster.webm` | stall (11 frames) | 320→749 ms | c0 → c2 | stall ✅ |
+  | `fix-all.webm` | stall (11 frames) | 320→749 ms | c0 → c2 | stall ✅ |
+  | `recluster-350.webm` | stall (11 frames) | 320→749 ms | c0 → c2 | stall ✅ |
+  | `recluster-700.webm` | stall (11 frames) | 320→749 ms | c0 → c1 | stall ✅ |
+  | `videoalign-min350.webm` | stall (11 frames) | 320→749 ms | c0 → c1 | stall ✅ |
+  | `videoalign-350.webm` | stall (11 frames) | 320→749 ms | c10 → c11 | stall ✅ |
+  | `remux-copy.webm` | plays (226 frames) | 320→749 ms | c0 → c0 | plays ✅ |
+  | `live-copy.webm` | plays (286 frames) | 320→749 ms | c0 → c0 | plays ✅ |
+  | `recluster-1000.webm` | plays (283 frames) | 320→749 ms | c0 → c0 | plays ✅ |
+  | `recluster-800.webm` | plays (285 frames) | 320→749 ms | c0 → c0 | plays ✅ |
+  | `rec-vp9-360p30.webm` | plays (263 frames) | no gap | — | plays ✅ |
+  | `remux-vp9-fps.webm` | plays (270 frames) | no gap | — | plays ✅ |
+
+  The other 24 are **product-real-path repeatability samples** (probe19 / 20 / 22 / 24: the real
+  `playlist.js` recording, then immediately replaying the very same chunks through the
+  viewer-side MSE) — these are the direct answer to "can this product code actually play?":
+
+  | Round | Codec / material | Measured | Gap (video track) | Cluster before → after | Predicted |
+  |---|---|---|---|---|---|
+  | probe19 r1 | VP9 / synthetic | stall (10 frames) | 317→810 ms | c0 → c2 | stall ✅ |
+  | probe19 r2–r6 | VP9 / synthetic | plays (256–263 frames) | no gap > 200 ms | — | plays ✅ |
+  | probe20 r1 | VP8 / synthetic | stall (10 frames) | 308→737 ms | c0 → c2 | stall ✅ |
+  | probe20 r2–r6 | VP8 / synthetic | plays (257–263 frames) | no gap > 200 ms | — | plays ✅ |
+  | probe22 r1 | VP9 / synthetic | stall (9 frames) | 322→751 ms | c0 → c2 | stall ✅ |
+  | probe22 r2–r6 | VP9 / synthetic | plays (258–264 frames) | no gap > 200 ms | — | plays ✅ |
+  | probe24 r1 | VP9 / **real material** | stall (11 frames) | 327→623 ms | c0 → c1 | stall ✅ |
+  | probe24 r2–r6 | VP9 / **real material** | plays (258–265 frames) | no gap > 200 ms | — | plays ✅ |
+
+  **The key pattern**: across 4 independent experiments, **the first round of every group (the
+  recorder cold start) stalls**, while rounds 2–6 never do. On the cold-start round the video
+  track opens with a **296–493 ms gap** (encoder warm-up); on later rounds the gap is only
+  15–67 ms (well below the 200 ms threshold). **The product is always cold at the start of a
+  broadcast** ⇒ the viewer may stall permanently within the first seconds.
+
+  This explains what separates "800 ms works" from "700 ms stalls": under 800 ms grouping
+  cluster 0 reaches 782 ms, so the 320→749 ms gap falls **entirely inside one cluster**; under
+  700 ms grouping cluster 0 stops at 699 ms, so the gap **straddles the 0/1 boundary**.
+- **This is correlational evidence, not a mechanism.** The criterion separates every sample, but
+  the internal reason Chromium stalls was **not located**; do not read it as "Chromium's WebM
+  decoder cannot handle a gap across clusters".
+- Every rewritten artifact was cross-checked with `ffprobe`: 317 frames, and the video PTS
+  is **point-for-point identical** to the original file, so the variants differ in exactly
+  one variable — the position of the cluster boundary.
+- The readings while stalled are typical: presentation stops at 11 frames,
+  `totalVideoFrames=11`, `buffered=[[0,0.355],[0.768,10.99]]` (all the data is buffered) yet
+  `currentTime` keeps advancing to 3.34 s — the audio moves on while video decoding is
+  stuck. **Looking only at `currentTime` misreports this as "playing"**.
+- Scope: this is a measured conclusion for **this machine's Chromium 156 + VP9-in-WebM**;
+  it is **not extrapolated to Chrome 158+**.
+
+**What it means for the product**: the cluster boundaries and the cold-start gap are written by
+`MediaRecorder` itself and the product cannot control them. The artifact produced on the real
+product path already has this gap at the head on the **cold start** (true in all 4 experiment
+groups), and whether that gap **straddles a cluster boundary** depends on how `MediaRecorder`
+happened to write that round ⇒ the viewer may stall permanently from the first second of a
+broadcast, or may not. **This pipeline is unreliable on Chromium 156 and cannot be the default.**
+
+### The MP4/fMP4 route (§10 item 9)
+
+Chromium 156's `MediaRecorder` **supports MP4 directly**, with no external tool:
+
+- Recording: `mimeUsed = 'video/mp4;codecs=avc1.42001f,mp4a.40.2'`, 4 chunks / 142,743 B,
+  `recorderError: null`.
+- Artifact structure (top-level boxes walked with strict size handling):
+  `ftyp, moov, moof, mdat, moof, mdat, moof, mdat` → **fragmented MP4 (fMP4)**, `moov` at the
+  head, each later chunk a `moof + mdat` pair. The chunk boundaries do not always land on
+  moof boundaries: chunk 0 = `ftyp`, chunk 1 = `moov`, chunk 2 = `moof,mdat,moof,mdat`,
+  chunk 3 = `moof,mdat`.
+- All three viewer-side MSE modes played **continuously and crossed the switch**:
+
+| Variant | Presented frames | maxMediaTime | buffered | Colour timeline | SourceBuffer error |
+|---|---|---|---|---|---|
+| per-chunk append | 145 | 5.965 | `[[0,9.939]]` | black→blue@0.058→**green@2.994** | none |
+| whole-file append | 147 | — | — | green@3.027 | none |
+| segments mode | 150 | — | — | green@3.027 | none |
+| VP9/WebM control in the same round | 146 | — | — | green@3.001 / 3.042 | none |
+
+- CPU attribution: the `y1_record_mp4_avc` phase costs **0.469 cores**
+  (browser 0.110 / **gpu-process 0.398** / utility 0.032 / renderer 0.071) ⇒ the load is in
+  the GPU process = **hardware encoding**; the VP9 product path measures 1.099 cores with
+  0.871 in the renderer = software encoding. (Read the two as ≈0.47 vs ≈1.10 cores — the
+  phase alignment is good to about 0.1 core; the earlier standalone H.264 round measured
+  0.408 cores, which is the same figure within that precision.)
+- Artifact re-check: ffprobe → avc1 1280×720, aac LC 48 kHz 2ch, duration 9.99 s.
+
+**Repeatability and the final CPU comparison (probe21 / 22 / 23 / 24)**
+
+To pin down both "can it play" and "how much CPU", 4 more experiments were added, **6 rounds
+each**, with the recording phase and the playback phase measured as **separate** phases — so
+the reading is the encoding cost alone, not encoding and decoding mixed together:
+
+| Experiment | Codec | Material | Viewer-side MSE | Recording phase CPU (total / renderer / gpu) | Playback phase CPU (median) |
+|---|---|---|---|---|---|
+| probe21 | MP4/H.264 | 3 synthetic clips (3 switches) | **6/6 pass**, 230–257 frames presented | **≈0.39 cores** / 0.07 / 0.29 | ≈0.41 cores |
+| probe22 | WebM/VP9 | 3 synthetic clips (3 switches) | **1/6 stall** (round 1), 5/6 present 258–264 frames | ≈0.51 cores / **0.35** / 0.15 | ≈0.62 cores |
+| probe23 | MP4/H.264 | **real material** 1920×810 | **6/6 pass**, 241–257 frames presented | **≈0.41 cores** / 0.11 / **0.27** | ≈0.46 cores |
+| probe24 | WebM/VP9 | **real material** 1920×810 | **1/6 stall** (round 1), 5/6 present 258–265 frames | ≈0.99 cores / **0.82** / 0.14 | ≈0.64 cores |
+
+> The playback phase is always the **median** of the 6 rounds: the first playback phase of the
+> two VP9 tags is contaminated by the recorder's idle teardown (z9 reads 0.055 cores, z11 reads
+> 0.077 cores — clearly not real playback cost), and the median keeps one outlier from skewing
+> the number.
+
+- The top-level box structure is identical across all six MP4 artifacts:
+  `ftyp, moov, moof, mdat, moof, mdat, moof, mdat`; ffprobe → h264 Constrained Baseline
+  1280×720, 241–266 frames, duration ≈9.0 s.
+- **Final CPU reading (real material, same methodology, trustworthy to 0.1 core)**:
+  MP4/H.264 recording phase **≈0.41 cores** (renderer ≈0.11) vs VP9 recording phase
+  **≈0.99 cores** (renderer ≈0.82). ⇒ total occupancy drops **≈0.58 cores**, the **renderer's
+  load drops by about 87%**, and the load moves from the renderer to the gpu-process (hardware
+  encoding). This independently reproduces the earlier single-round 1.099-core /
+  renderer-0.871 reading (0.99 and 1.10 agree within the 0.1-core precision).
+- **A side effect that must be recorded**: in MP4 mode `MediaRecorder`'s chunk granularity is
+  far coarser than in WebM — with `rec.start(300)`, WebM produces **26–29 chunks per 9 s**
+  (≈0.3 s/chunk) while MP4 produces only **4 chunks** (≈2.2 s/chunk). ⇒ switching to MP4
+  **significantly raises end-to-end latency** (possibly to the 2 s range). Either shrink the
+  timeslice or split on `moof` boundaries inside the fMP4 fragmenter — **this has not been
+  measured** and is a design input for the product-side change.
+
+### Platform and version coverage (measured)
+
+This section closes the previously open "platform and version coverage" item: **macOS MP4
+support** and the **Chrome 158+ D3D12 hardware-encoding path**.
+
+#### New rig: plain Chrome + puppeteer-core (no more Electron harness)
+
+Electron bundles its own Chromium (45.8.2 = Chromium 156 here), so the version cannot be
+swapped and it cannot run on macOS. This round therefore built a separate rig:
+
+- the renderer is still the **product's** `src/renderer/lib/playlist.js` (not modified);
+- the main process is still the **product's** `src/main/media-source.js`
+  (`listDirectory` / `handleMediaRequest`, including Range/206);
+- only Electron's `protocol` / `ipcMain` are replaced by no-ops (plain Chrome has no custom
+  scheme), and the transport channel is carried by a local HTTP server + `fetch`
+  ⇒ this is **API-boundary injection**, not a re-implementation of product logic
+  (`handleMediaRequest` got one extra export line for exactly this reuse);
+- the player's file URL is produced with the product's own `options.scheme` override
+  (`http://127.0.0.1:<port>/media`), and the server restores the
+  `hecate-media://f/<id>` semantics.
+
+#### Windows / Chrome 159.0.8154.112 (Chrome for Testing, Stable)
+
+| Route | 6 rounds | Recording-phase CPU (median) | Playback-phase CPU (median) |
+|---|---|---|---|
+| MP4/H.264 `avc1.42001f,mp4a.40.2` | **6/6 PLAY** (229–252 frames presented, colour timeline crossing three switches) | **0.398 cores** (renderer 0.097 / gpu-process 0.260) | 0.361 cores |
+| WebM/VP9 | **round 1 STALL** (10 frames presented, `buffered` split in two), rounds 2–6 PLAY | **0.935 cores** (renderer 0.806 / gpu-process 0.097) | 0.589 cores |
+
+These match the same-day Electron 45 (Chromium 156) readings almost exactly (MP4 0.395 cores /
+VP9 1.002 cores) ⇒ **changing the browser version does not change the conclusion**, and the
+**WebM cold-start stall reproduces verbatim in standalone Chrome 159** (round-1 gap 0.30–0.82 s,
+same shape as in Electron) ⇒ it is not an artefact of the Electron harness.
+
+#### D3D12 video encoding: not verifiable on this machine
+
+`chrome://gpu` says, in Chrome's own words:
+
+```
+Applied Workarounds: disable_d3d12_video_encoder
+Disable D3D12 video encoder on Windows versions older 11 24H2
+```
+
+This machine runs **Windows 10 22H2 (19045)**, so Chrome **disables the D3D12 video encoder**
+(the same page shows `Driver D3D12 feature level: D3D 12.1` and
+`Video Encode: Hardware accelerated`). All this machine can prove is that **hardware encoding
+still works** (Chrome 159: MP4 recording phase ≈0.40 cores, load in the gpu-process); it
+**cannot** prove that the D3D12 API is the one in use. Verifying the D3D12 path itself requires
+**Windows 11 24H2 or newer** — that item stays open.
+
+#### macOS (macmini: macOS 12.7.6 / Intel i5-4278U / Intel Iris / Chrome 150.0.7871.125, headless)
+
+- **`MediaRecorder` supports MP4/H.264**: 1.9 MB / 8.94 s of H.264 1280×720 fMP4
+  (top-level boxes `ftyp,moov,moof,mdat×4`) ⇒ **the MP4 route records fine on macOS**.
+- `chrome://gpu`: **`Video Encode: Hardware accelerated`** (ANGLE_OPENGL / Intel Iris).
+- **The audio codec differs per platform (the product must negotiate it)**: Windows Chrome
+  writes **AAC** into MP4, macOS Chrome writes **Opus**. A hard-coded
+  `avc1.42001f,mp4a.40.2` therefore fails on macOS: with an audio track it reports
+  `Audio stream codec opus doesn't match SourceBuffer codecs`; without an audio track it
+  reports `Initialization segment misses expected aac track`.
+- **The viewer loses fragments on macOS**: appending the macOS fragments to the viewer's
+  `MediaSource` one by one makes `buffered` split into two ranges in 5 of 6 rounds
+  (e.g. `[[0,0.687],[3.529,7.143]]`) ⇒ the viewer stalls at the gap. But **the file itself is
+  fine**: ffprobe reads 251 frames with no timeline hole and `tfdt` is continuous
+  ⇒ the loss happens inside **Chrome's demuxer**; appending the whole file in one go breaks the
+  same way, so it is not caused by splitting the chunks badly.
+  ⇒ **on macOS the MP4 route "records fine but the viewer is not yet stable"** — it must not be
+  reported as verified.
+- **WebM/VP9 control: 6/6 rounds PLAY** (241–243 frames presented)
+  ⇒ **the "round 1 always stalls" cold-start failure did not reproduce on macOS** (so far it is
+  only observed on Windows).
+- **macOS CPU numbers are not comparable with Windows**: macmini can only run headless (SSH
+  cannot attach to the GUI session: `Could not switch to audit session … Operation not
+  permitted`), has no audio device (the media clock only advances with
+  `--disable-audio-output`), runs a 2013 four-core i5 and presents only a few dozen frames per
+  second. One rough signal: the VP9 recording phase costs ≈0.54 cores in the renderer vs
+  ≈0.09 cores for MP4 ⇒ the encoding load likewise stays out of the renderer (consistent with
+  hardware encoding) — but this is **not** used as the hardware/software verdict.
+
+### Final plan (this round)
+
+| Option | CPU (real material, recording phase) | Viewer-side MSE (6 repeated rounds) | Verdict |
+|---|---|---|---|
+| Status quo: VP9 / WebM 1280×720@30 | ≈0.99 cores (renderer ≈0.82 = software encoding) | **1/6 stalls permanently** (the cold-start round), 5/6 fine | **unreliable** |
+| Downshift VP9 640×360@30 | 0.460 cores (measured separately) | same (the container problem is unchanged) | unreliable |
+| VP8 / WebM | 0.668 cores (measured separately) | **stalls too** (probe20 round 1: gap 308→737 ms straddling a cluster boundary) | unreliable |
+| **MP4/fMP4 + H.264 (1280×720@30)** | **≈0.41 cores (renderer ≈0.11 / gpu ≈0.27 = hardware encoding)** | **12/12 rounds present frames continuously and cross the switch** | **selected** |
+| MP4 + HEVC | 0.381 cores (measured separately) | plays | alternative (worse decoder compatibility) |
+| MP4 + AV1 | 1.629 cores (measured separately) | plays | avoid (Chromium only has software AV1) |
+
+**Selected: move the broadcast pipeline to MP4/fMP4 + H.264 (`avc1`), with `MediaRecorder`
+producing the fMP4 directly.**
+
+Three reasons:
+
+1. **It plays reliably** — §10 item 1 measured: the MP4 route passed **12/12 rounds**, every one
+   presenting frames continuously and crossing the switch; the WebM route stalled permanently on
+   the cold-start round of **all 4 experiment groups** (not a tuning problem — a container
+   structure problem).
+2. **It is cheaper** — ≈0.41 vs ≈0.99 cores, with the renderer's load down by about 87%, moved
+   from the renderer to the gpu-process (hardware encoding); viewer-side decoding is cheaper too
+   (0.46 vs 0.64 cores).
+3. **The change is contained** — chunks are still broadcast as raw bytes, so the P2P
+   protocol and the bulk of the viewer-side MSE logic need no rewrite.
+
+> This is the **selected engineering solution**, not "the only possible one". In principle the
+> product could also do its own WebM muxing (bypassing `MediaRecorder`'s cluster boundaries),
+> but that means writing a WebM muxer by hand — far more work than switching to fMP4.
+
+What has to change on the product side (**no production code was touched this round**):
+
+| Location | Change |
+|---|---|
+| `src/renderer/lib/media.js` | add `video/mp4;codecs=avc1.42001f,mp4a.40.2` to `BROADCAST_MIME_CANDIDATES`, ahead of vp9 |
+| `src/renderer/components/BroadcastVideo.vue` | `pickBroadcastMimeType()` is computed separately on each end — both must change together, otherwise the two ends disagree on the MIME |
+| new module under `src/main/` (**not** `src/main/webm.js`) | WebM fragmenter → fMP4 fragmenter: init segment = `ftyp + moov`; a late viewer is caught up from the nearest `moof`; split on `moof` boundaries to keep the latency down |
+| `src/main/index.js` | the broadcast chunks themselves need no change (still raw bytes forwarded one by one) |
+
+Still unverified / risks:
+
+- **The end-to-end path inside the product process has not been run**: this round's MP4
+  evidence = the real `playlist.js` recording + real MSE consumption; the full
+  `ws → client.send` broadcast distribution and the component-level playback in
+  `BroadcastVideo.vue` have not been exercised.
+- **MP4 chunk granularity / end-to-end latency**: measured at ≈2.2 s per chunk (WebM ≈0.3 s
+  per chunk); the latency impact has not been measured.
+- **Non-Windows platforms**: on macOS `MediaRecorder` does produce MP4 (measured), but the
+  **audio codec differs (macOS writes Opus)** and **the viewer intermittently loses a
+  fragment** ⇒ macOS is not verified yet (see §13 "Platform and version coverage (measured)").
+- **Chrome 158+ D3D12 video-encoding path**: on this machine (Windows 10 22H2) Chrome's own
+  `disable_d3d12_video_encoder` workaround disables it, so **the path cannot be verified
+  here** and stays open; what is confirmed is only that hardware encoding still works
+  (Chrome 159: MP4 recording phase ≈0.40 cores, load in the gpu-process).
+- The fMP4 has `moov` at the head (not a tail faststart), so a late joiner must be sent
+  `ftyp + moov`.
+
+### Two defects the probe caught (and the rules they changed)
+
+1. **The id table was being cleared too eagerly.** The original "clear it when the folder
+   changes" rule invalidated the id of the file that was currently playing as soon as the
+   renderer enumerated another directory — the first probe round reported "decode failed"
+   for all four files and the playlist never started. Rule changed, see §4.2.
+2. **`r_frame_rate` was misquoted.** Both modes report `1000/1`; frame rate has to be judged
+   from the actual frame count. See §5.2.
+
+### Still open
+
+In the §10 list, item 5 (encoder CPU cost) was quantified and rewritten this round, items 6–7 are
+this round's new GPU conclusions, and **items 1, 9 and 11 were measured this round**: item 1 concludes
+that the current WebM pipeline is **unreliable** (the cold-start round stalls permanently in all
+4 experiment groups, the other rounds are fine), item 9 concludes that the MP4/fMP4 route is
+**feasible and stable** (12/12 rounds passed, CPU ≈0.41 cores / hardware encoding), and item 11
+(platform and version coverage) concludes that **hardware encoding still holds on standalone
+Chrome 159** while the **D3D12 path itself is disabled by Chrome on this OS** and **macOS can
+record MP4 but the viewer side is not yet stable** (audio codec + demuxer fragment loss).
+
+What is still not done:
+
+- **The end-to-end path inside the product process**: `ws → client.send` broadcast distribution plus
+  component-level playback in `BroadcastVideo.vue` — this round only exercised the equivalent
+  chain (real `playlist.js` recording + real MSE consumption).
+- **Late-joiner catch-up for fMP4**: the `ftyp + moov` init segment and resuming from the nearest
+  `moof` are not implemented.
+- **MP4 chunk granularity and end-to-end latency**: measured at ≈2.2 s per chunk; the latency
+  impact has not been measured.
+- Steps 4 and 5 (the `BroadcastVideo.vue` UI and the i18n keys) are not started.
+- The rest of §10: item 2 (the 2.3 GB long file), item 3 (autoplay in the real app), item 4
+  (audio/video sync at the cut), item 8 (broadcaster machine really staying silent).
+- Platform and version coverage — the remaining gaps: **the D3D12 video-encoding path**
+  (needs a Windows 11 24H2+ machine), **macOS viewer-side reliability** (audio-codec
+  negotiation + the demuxer dropping fragments), and macOS on Chrome 159 (only 150 was
+  tested).
+
+One known roughness in the protocol: a malformed or unsatisfiable `Range` header currently falls
+back to a plain `200` full-body response instead of `416 Range Not Satisfiable`. Range requests
+that are well-formed — the case that matters for seeking — are honoured with `206`.

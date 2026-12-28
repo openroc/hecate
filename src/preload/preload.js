@@ -98,6 +98,13 @@ contextBridge.exposeInMainWorld('main', {
   p2pBootstrapInfo: () => ipcRenderer.invoke('p2p:bootstrapInfo'),
   /** 读取设置（保存值 + 本次运行实际生效值） */
   settingsGet: () => ipcRenderer.invoke('settings:get'),
+  // ------------------------------------------------------------------
+  // 本地视频轮播源（不开摄像头，轮播本地目录里的视频）
+  // ------------------------------------------------------------------
+  /** 弹出目录选择框；用户取消返回 { ok:false, cancelled:true } */
+  mediaPickDirectory: () => ipcRenderer.invoke('media:pickDirectory'),
+  /** 枚举目录下的视频文件，返回带不透明 id 的列表 */
+  mediaListDirectory: (dir) => ipcRenderer.invoke('media:listDirectory', { dir }),
   /** 保存设置（保存后需重启应用才生效） */
   settingsSave: (settings) => ipcRenderer.invoke('settings:save', { settings }),
   /** 重启应用 */

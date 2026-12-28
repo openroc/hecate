@@ -64,6 +64,10 @@ const { WebMFramer } = require('./webm')
 const { P2PHub } = require('./p2p-hub')
 const { parseBootstrap } = require('./p2p')
 const settingsStore = require('./settings')
+// 本地视频轮播源：目录枚举 + `hecate-media://` 协议。
+// 必须在**模块级** require —— 本模块在加载时就要调用 registerSchemesAsPrivileged，
+// 而它要求在 app ready 之前生效。
+const mediaSource = require('./media-source')
 
 const WebSocket = require('ws')
 
@@ -745,6 +749,9 @@ async function createWindow() {
 }
 
 app.whenReady().then(async () => {
+  // 自定义协议处理器必须在 ready 之后注册（protocol.handle 在 ready 前注册会抛错）
+  mediaSource.installMediaProtocol()
+
   await createWindow()
 
   // 启动即建 DHT：加入房间之前界面就能显示真实的引导状态，

@@ -6,6 +6,7 @@ README 只讲这是什么、怎么用；内部实现与开发过程都放在这�
 | --- | --- | --- |
 | [界面实现细节](ui.zh-CN.md) | [English](ui.md) | 无边框窗口、图标生成链路、设置解析点、i18n 层、明暗主题、状态机 |
 | [P2P 直播链路与转发](protocol.zh-CN.md) | [English](protocol.md) | 帧格式、转发树、房间鉴权、WebM 分帧器 |
+| [本地视频轮播直播](playlist-broadcast.zh-CN.md) | [English](playlist-broadcast.md) | 不开摄像头、改为轮播本地视频目录的设计：自定义文件协议、canvas + WebAudio 采集、切换文件时流不断 |
 | [DHT 引导节点](dht-bootstrap.zh-CN.md) | [English](dht-bootstrap.md) | 公网与自建引导、局域网直连、加入过程计时 |
 | [关键帧、Cluster 与媒体缓存](keyframes-and-cache.zh-CN.md) | [English](keyframes-and-cache.md) | 实测 GOP、Cluster 与关键帧的区别、迟到补发的起点、缓存窗口与等待时间去向 |
 | [配置与验证脚本](configuration.zh-CN.md) | [English](configuration.md) | 环境变量、配置文件、自动化钩子、不开 GUI 的验证 |
