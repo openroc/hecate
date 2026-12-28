@@ -485,9 +485,11 @@ proven:
    and cross the switch, and the encoding load lands in the gpu-process = hardware encoding.
    Repeatability: 6/6 rounds with synthetic clips and 6/6 rounds with the real 1920×810
    source play continuously. Details in §13 "The MP4/fMP4 route".
-   What is **not** done yet is the **product-side wiring**: the MIME candidate table, the WebM
-   fragmenter → fMP4 fragmenter, MIME consistency between the two ends, and the **fMP4
-   late-joiner catch-up** (`ftyp + moov` plus the most recent `moof`).
+   The **product-side wiring is done as of this round**: the MIME candidate table (MP4 first), the
+   WebM fragmenter → container-aware fragmenter, MIME consistency between the two ends, and the
+   **fMP4 late-joiner catch-up** (`ftyp + moov` plus the nearest keyframe `moof`) are all in place,
+   and both the WS and the P2P paths were exercised on the real machine (see §13 "Product wiring
+   and end-to-end measurement").
    Also **the MP4 chunk granularity / end-to-end latency is unmeasured**: measured at ≈2.2 s per
    chunk (WebM ≈0.3 s per chunk).
 10. **Directory scanning performance** on a folder with thousands of files.
@@ -1040,6 +1042,57 @@ Still unverified / risks:
 - The fMP4 has `moov` at the head (not a tail faststart), so a late joiner must be sent
   `ftyp + moov`.
 
+### Product wiring and end-to-end measurement (this round)
+
+This round turned "local playlist" from "modules only" into "a product feature a user can
+actually start", and three viewer paths were exercised on the real machine.
+
+**Wiring (production code)**
+
+| Location | Change |
+|---|---|
+| `src/renderer/lib/media.js` | `BROADCAST_MIME_CANDIDATES` now leads with `video/mp4;codecs=avc1.42001f,mp4a.40.2` (one table on both ends ⇒ identical mime) |
+| `src/renderer/components/BroadcastVideo.vue` | Two source buttons (camera / local playlist) in the stage toolbar; a folder panel for the playlist source (typed path + native "Browse…" picker + file list); `openBroadcast()` branches per source — the playlist path **never calls `getUserMedia`** (no camera permission needed) and uses 1.5 Mbps; the camera path keeps 256 kb/s |
+| `src/renderer/lib/i18n.js` | 13 new `bv.*` + 6 new `err.*` keys (identical key sets in en/zh) |
+| `src/main/mp4-framer.js` (new) | fMP4 framer: init segment = `ftyp + moov`; splits on `moof`/`mdat`; keyframe detection from the `is_non_sync` bit in `trun`/`tfhd` |
+| `src/main/container-framer.js` (new) | Container auto-detection (EBML magic → WebM, `ftyp` → MP4) so the layers above no longer hard-code WebM magic numbers |
+| `src/main/index.js` | The WS room now uses `ContainerFramer`; late-join catch-up = `initSegment` + `joinTail()` |
+| `src/main/p2p.js` | Relay self-produced bootstrap goes through `framer.bootstrap()`; container detection no longer hard-codes EBML/CLUSTER |
+| `src/main/p2p-hub.js` | **The publisher-side bootstrap framer changed from `WebMFramer` to `ContainerFramer`** (see the defect below) |
+
+**End-to-end measurement on the real machine** (Windows 10 19045 / GTX 1080; broadcaster and viewer are
+both real product instances; "there is a picture" is judged by `requestVideoFrameCallback` frame count +
+`getVideoPlaybackQuality()` + `buffered` continuity)
+
+| Path | Scenario | Result |
+|---|---|---|
+| WS (`HECATE_P2P=0`) | Viewer joins **late** (broadcaster already streaming for 30 s+) | The main process sends init (1252 B = `ftyp+moov`) + tail (663 KB); viewer played **712 frames / 1280×720 / 3 dropped / buffered `[0, 27.06]` continuous / no appendBuffer errors** |
+| WS | Viewer joins **before** the broadcaster | The viewer receives raw fragments (with `ftyp` and `moov` split across two appends); viewer played **876 frames / buffered `[0, 37.16]` continuous** ⇒ Chrome's MP4 demuxer can assemble the init segment across appends |
+| P2P (default path) | Viewer joins late (second product instance, separate `--user-data-dir`) | The broadcaster sent a 687 KB bootstrap (`p2p sent bootstrap … upto seq=25`); the viewer played **644 frames / buffered `[0, 30.49]` continuous / status "Playing the live stream"** |
+
+**The third real defect caught while wiring this up**
+
+The publisher-side bootstrap framer in `src/main/p2p-hub.js` was **hard-coded to `WebMFramer`**:
+MP4 fragments fed into it never produce an init segment ⇒ `getBootstrap()` always returns `null` ⇒
+a late-joining viewer on P2P **connects but receives no picture at all** (measured: the broadcaster
+showed `initReqRecv=27` with `initAnsPub=0` / `initAnsPubNoData=27`; the viewer sat at `selfSeq = 0`
+and had decoded nothing out of `framesIn=97`). Switching to `ContainerFramer` made the very same
+experiment play immediately.
+
+In addition, `Mp4Framer.keyframeTail()` used to return **only that one** keyframe fragment: the
+catch-up then gave the viewer "init + 1 fragment", which does not line up on the timeline with the
+live fragments that follow (MSE keeps a hole). It now concatenates "the last keyframe fragment +
+every fragment after it" into one continuous byte run.
+
+**WebM path regression check**: after swapping the publisher-side framer for `ContainerFramer`, six
+real WebM artifacts were compared field by field — `initSegment` / `lateJoinTail()` / `keyframeTail()`
+of `WebMFramer` vs `ContainerFramer` are **byte-for-byte identical**
+(`.smoke/playlist/out/webm-framer-regress.js`).
+
+**fMP4 framer self-test**: real artifacts from Chrome 159 and Electron 45 → 1252 B init segment,
+correct fragment splitting, keyframe verdict `KKK`, and **init + fragments recomposed byte-for-byte
+equal to the original file** (`.smoke/playlist/out/mp4framer-selftest.js`).
+
 ### Two defects the probe caught (and the rules they changed)
 
 1. **The id table was being cleared too eagerly.** The original "clear it when the folder
@@ -1062,20 +1115,26 @@ record MP4 but the viewer side is not yet stable** (audio codec + demuxer fragme
 
 What is still not done:
 
-- **The end-to-end path inside the product process**: `ws → client.send` broadcast distribution plus
-  component-level playback in `BroadcastVideo.vue` — this round only exercised the equivalent
-  chain (real `playlist.js` recording + real MSE consumption).
-- **Late-joiner catch-up for fMP4**: the `ftyp + moov` init segment and resuming from the nearest
-  `moof` are not implemented.
+- ~~**The end-to-end path inside the product process**~~ → **done this round**: three paths measured
+  with real pictures — WS late joiner, WS early joiner, P2P late joiner (see "Product wiring and
+  end-to-end measurement" above).
+- ~~**Late-joiner catch-up for fMP4**~~ → **done this round**: `ftyp + moov` init segment plus a
+  resume from the nearest keyframe `moof`, verified on both the WS and the P2P path.
+- ~~Steps 4 and 5 (the `BroadcastVideo.vue` UI and the i18n keys)~~ → **done this round**.
 - **MP4 chunk granularity and end-to-end latency**: measured at ≈2.2 s per chunk; the latency
   impact has not been measured.
-- Steps 4 and 5 (the `BroadcastVideo.vue` UI and the i18n keys) are not started.
-- The rest of §10: item 2 (the 2.3 GB long file), item 3 (autoplay in the real app), item 4
-  (audio/video sync at the cut), item 8 (broadcaster machine really staying silent).
+- The rest of §10: item 2 (the long 2.3 GB file — **the source clip itself is the real 2.15 GB
+  file**, but a full 30-minute run was not done), item 3 (autoplay in the real app: the start path
+  never reported `playlistAutoplay`, but the autoplay *after a file switch* was not checked on its
+  own), item 4 (audio/video sync at the cut), item 8 (broadcaster machine really staying silent),
+  item 10 (scan performance for a folder with thousands of files).
 - Platform and version coverage — the remaining gaps: **the D3D12 video-encoding path**
-  (needs a Windows 11 24H2+ machine), **macOS viewer-side reliability** (audio-codec
-  negotiation + the demuxer dropping fragments), and macOS on Chrome 159 (only 150 was
-  tested).
+  (needs a Windows 11 24H2+ machine), **macOS viewer-side reliability** (audio-codec negotiation —
+  macOS writes Opus while the candidate table says AAC, so the broadcaster would have to tell the
+  viewer the real mime over the signalling path; plus the demuxer dropping fragments),
+  and macOS on Chrome 159 (only 150 was tested).
+- **The P2P relay path (viewer ↔ viewer forwarding) was not exercised**: this round only measured
+  the direct "broadcaster → viewer" connection.
 
 One known roughness in the protocol: a malformed or unsatisfiable `Range` header currently falls
 back to a plain `200` full-body response instead of `416 Range Not Satisfiable`. Range requests

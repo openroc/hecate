@@ -432,8 +432,9 @@ VP9 编码器决定的，与源无关，所以分帧器的假设依然成立。
    产物是 moov 在头的分片 MP4（fMP4）；观众端 `MediaSource` 三种模式都连续出帧并跨过切换点，
    编码负载落在 gpu-process = 硬件编码。重复性：合成素材 6/6 轮、真实素材 6/6 轮均正常播放。
    详见 §13「MP4/fMP4 路线实测」。
-   仍未做的是**产品侧接线**：MIME 候选表、WebM 分帧器 → fMP4 分帧器、两端 mime 一致性、
-   以及 **fMP4 的迟到观众补发**（`ftyp + moov` + 从最近 `moof` 起）。
+   **产品侧接线本轮已完成**：MIME 候选表（MP4 排首位）、WebM 分帧器 → 容器感知分帧器、
+   两端 mime 一致性、fMP4 的迟到观众补发（`ftyp + moov` + 从最近关键帧 `moof` 起）都已落地，
+   并在真机上跑通了 WS 与 P2P 两条链路（见 §13「产品接线与端到端实测」）。
    另外 **MP4 的分片粒度 / 端到端延迟未测**：实测 MP4 约 2.2 s/片（WebM 约 0.3 s/片）。
 10. **成千上万个文件的目录**下扫描性能。
 11. **平台与版本覆盖 —— 部分实测（详见 §13「平台与版本覆盖实测」）。**
@@ -907,6 +908,50 @@ Disable D3D12 video encoder on Windows versions older 11 24H2
   能确认的只是「硬件编码仍然成立」（Chrome 159 上 MP4 录制段 ≈0.40 核、负载在 gpu-process）。
 - fMP4 的 moov 在开头（不是尾置 faststart），迟到观众补发必须带 `ftyp + moov`。
 
+### 产品接线与端到端实测（本轮）
+
+本轮把「本地轮播」从「只有模块」接到「用户能启动的产品功能」，并在真机上跑通了三条观众路径。
+
+**接线（生产代码）**
+
+| 位置 | 改动 |
+|---|---|
+| `src/renderer/lib/media.js` | `BROADCAST_MIME_CANDIDATES` 首位改成 `video/mp4;codecs=avc1.42001f,mp4a.40.2`（两端同一张表 ⇒ mime 一致） |
+| `src/renderer/components/BroadcastVideo.vue` | 舞台工具条加「摄像头 / 本地轮播」两个源按钮；轮播时显示目录面板（手填路径 + 「浏览」原生选择框 + 文件列表）；`openBroadcast()` 按源分流 —— 轮播**完全不调 `getUserMedia`**（不需要摄像头权限），码率 1.5 Mbps；摄像头 256 kb/s 不变 |
+| `src/renderer/lib/i18n.js` | 新增 13 个 `bv.*` + 6 个 `err.*` 键（en/zh 键集一致） |
+| `src/main/mp4-framer.js`（新） | fMP4 分帧器：init 段 = `ftyp + moov`；按 `moof`/`mdat` 切段；关键帧判定用 `trun`/`tfhd` 的 `is_non_sync` 位 |
+| `src/main/container-framer.js`（新） | 容器自动判别（EBML 魔数 → WebM；`ftyp` → MP4），上层不再写死 WebM 魔数 |
+| `src/main/index.js` | WS 房间改用 `ContainerFramer`；迟到观众补发 = `initSegment` + `joinTail()` |
+| `src/main/p2p.js` | 中继自产 bootstrap 改用 `framer.bootstrap()`；容器判别不再写死 EBML/CLUSTER |
+| `src/main/p2p-hub.js` | **主播侧的 bootstrap framer 从 `WebMFramer` 换成 `ContainerFramer`**（见下面的缺陷） |
+
+**真机端到端实测**（本机 Windows 10 19045 / GTX 1080；主播与观众都是产品的真实实例；
+观众端「出了画面」的判据 = `requestVideoFrameCallback` 帧数 + `getVideoPlaybackQuality()` + `buffered` 连续性）
+
+| 路径 | 场景 | 结果 |
+|---|---|---|
+| WS（`HECATE_P2P=0`） | 观众**迟到**加入（主播已推流 30 s+） | 主进程补发 init（1252 B = `ftyp+moov`）+ 尾段（663 KB）；观众 **712 帧 / 1280×720 / dropped 3 / buffered `[0, 27.06]` 连续 / 无 appendBuffer 报错** |
+| WS | 观众**先于**主播加入 | 观众直接收到原始分片（`ftyp` 与 `moov` 被拆成两次 append）；观众 **876 帧 / buffered `[0, 37.16]` 连续** ⇒ Chrome 的 MP4 demuxer 能跨 append 拼出初始化段 |
+| P2P（默认链路） | 观众迟到加入（第二个产品实例，`--user-data-dir` 独立） | 主播补发 bootstrap 687 KB（`p2p sent bootstrap … upto seq=25`）；观众端 **644 帧 / buffered `[0, 30.49]` 连续 / 状态「Playing the live stream」** |
+
+**接线过程中抓到的第三个真实缺陷**（前两个是探针抓的，见下一节）
+
+`src/main/p2p-hub.js` 的主播侧 bootstrap framer **写死成 `WebMFramer`**：MP4 分片喂进去解析不出 init 段
+⇒ `getBootstrap()` 永远返回 `null` ⇒ 迟到观众在 P2P 上**连上了却收不到任何画面**
+（实测：主播 `initReqRecv=27` 但 `initAnsPub=0` / `initAnsPubNoData=27`；观众 `selfSeq` 停在 0、
+`framesIn=97` 却一帧没解出来）。换成 `ContainerFramer` 后同一个实验立刻出画面。
+
+另外 `Mp4Framer.keyframeTail()` 原来只返回**那一个**关键帧 fragment：补发时观众拿到的是「init + 1 个 fragment」，
+和紧接着到来的直播分片在时间轴上对不上（MSE 会留空洞）。已改成「最后一个关键帧 fragment + 它之后的全部 fragment」
+拼成连续字节。
+
+**WebM 链路回归**：把主播侧 framer 换成 `ContainerFramer` 之后，用 6 个真实 WebM 产物对比
+`WebMFramer` 与 `ContainerFramer` 的 `initSegment` / `lateJoinTail()` / `keyframeTail()` —— **逐字节完全一致**
+（`.smoke/playlist/out/webm-framer-regress.js`）。
+
+**fMP4 分帧器自测**：Chrome 159 与 Electron 45 两个真实产物 → init 段 1252 B、media 段切分正确、关键帧判定 `KKK`、
+**init + 段重组与原文件逐字节一致**（`.smoke/playlist/out/mp4framer-selftest.js`）。
+
 ### 探针抓到的两个真实缺陷（以及因此改掉的规则）
 
 1. **id 表被误清空。** 原「换目录就清表」规则会让渲染层枚举一次别的目录就使正在播放的
@@ -924,16 +969,21 @@ Disable D3D12 video encoder on Windows versions older 11 24H2
 
 仍然没做的是：
 
-- **产品进程内的端到端**：`ws → client.send` 广播分发 + `BroadcastVideo.vue` 组件级播放，
-  本轮只在等价链路上验证过（真实 `playlist.js` 录制 + 真实 MSE 消费）。
-- **fMP4 的迟到观众补发**：`ftyp + moov` 初始化段 + 从最近 `moof` 补发，尚未实现。
+- ~~**产品进程内的端到端**~~ → **本轮已完成**：WS 迟到观众 / WS 早加入观众 / P2P 迟到观众
+  三条路径都实测出画面（见上一节「产品接线与端到端实测」）。
+- ~~**fMP4 的迟到观众补发**~~ → **本轮已完成**：`ftyp + moov` 初始化段 + 从最近关键帧 `moof` 起补发，
+  WS 与 P2P 两条链路都验过。
+- ~~第 4、5 步（`BroadcastVideo.vue` UI、i18n 新键）~~ → **本轮已完成**。
 - **MP4 分片粒度与端到端延迟**：实测约 2.2 s/片，延迟影响未测。
-- 第 4、5 步（`BroadcastVideo.vue` UI、i18n 新键）尚未开始。
-- §10 其余条目：2（2.3 GB 长文件）、3（真实应用 autoplay）、4（切换点音画同步）、8（主播本机静音）。
+- §10 其余条目：2（2.3 GB 长文件的长时间跑；**源片本身已经是 2.15 GB 的真文件**，
+  但没跑满 30 分钟）、3（真实应用 autoplay：开播链路未报 `playlistAutoplay`，
+  但「切换文件之后」的自动播放没单独验）、4（切换点音画同步）、8（主播本机静音）、
+  10（成千上万个文件的目录扫描性能）。
 - 平台与版本的剩余缺口：**D3D12 视频编码路径**（需要 Windows 11 24H2+ 的机器）、
-  **macOS 的观众端可靠性**（音频 codec 协商 + demuxer 丢片）、
+  **macOS 的观众端可靠性**（音频 codec 协商 —— macOS 写 Opus 而候选表写 AAC，
+  需要「主播把实际 mime 告知观众端」的信令改动；外加 demuxer 丢片）、
   以及 macOS 上的 macOS Chrome 159（目前只测了 150）。
-
+- **P2P 中继（观众↔观众转发）场景未验**：本轮只验了「主播 → 观众」直连。
 协议层有一处已知毛刺：畸形或无法满足的 `Range` 头目前会退回成普通的 `200` 全量响应，
 而不是 `416 Range Not Satisfiable`。格式正确的 Range（也就是 seek 真正会用到的那种）
 一律按 `206` 处理。
