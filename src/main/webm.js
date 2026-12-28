@@ -276,6 +276,20 @@ class WebMFramer {
   }
 
   /**
+   * 和 lateJoinTail() 一样的字节，但**没有关键帧就返回 null**，不退化到普通 Cluster。
+   *
+   * 中继自产 bootstrap 时必须用这个：尾段要从关键帧 Cluster 开始，
+   * 否则迟到观众虽然拿到了连续字节，解码器却要一直等下一个关键帧（黑屏）。
+   */
+  keyframeTail() {
+    const start = this.lastKeyframeClusterStart()
+    if (start < 0) return null
+    const index = start - this.base
+    if (index < 0 || index >= this.buf.length) return null
+    return Buffer.from(this.buf.subarray(index))
+  }
+
+  /**
    * 给迟到加入的观众准备的连续字节：从「最近的含关键帧的 Cluster」开始
    * 到当前已收到的字节末尾。开头一定是一个 Cluster ID。
    */
