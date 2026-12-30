@@ -2555,8 +2555,10 @@ the broadcast and returning home from inside fullscreen; i18n tables aligned key
 **Not measured**:
 
 - **no human visual review** (how fullscreen actually looks, how the footer spreads at
-  2560 px wide) — the criterion here is content-level measurement; **no fullscreen
-  screenshot** was taken this round and nothing was inspected visually;
+  2560 px wide) — the criterion here is content-level measurement; screenshots were added
+  when wrapping up (`.smoke/plswitch/shot24/`: `shot-foot-idle.png` idle footer,
+  `shot-foot-broadcast.png` live footer, `shot-fullscreen.png` full screen), but nothing
+  was **inspected visually** — the user has to eyeball them;
 - fullscreen uses the **DOM Fullscreen API** (not Electron's window-level `maximize`):
   on Windows that is a system-level true fullscreen (the taskbar and other apps are
   covered) but not "maximized window" and not side-by-side windows; multiple monitors /
