@@ -1635,4 +1635,116 @@ err.playlistSwitchFailed
 - hover / `:focus-visible` 只做了样式层断言，没有用真实鼠标逐个走一遍。
 - 真实窗口的缩放（Windows 显示缩放 125% / 150%）下有没有 1px 错位，没测。
 
+## 20. 底栏控件归位、画面四角分工、码流常驻（2026-12-30）
+
+### 20.1 需求与做法
+
+四条反馈一起做：
+
+| # | 需求 | 做法 |
+| --- | --- | --- |
+| 1 | 轮播控制、音频设备选择移到底栏「结束并返回」右侧，底栏几个按钮大小一致 | 控件用 `<Teleport defer>` 落到 `App.vue` 的 `#room-foot-host`（排在「结束并返回」之后）；底栏所有控件高度统一走 `--foot-h: 34px` |
+| 2 | 码流用最近约 20 秒平均、并且持续显示 | 采样窗口 6 s → 20 s；`rateFromSamples` 不再返回 `null`（算不出按 0 算）；芯片的显示绑「在不在播」而不是「有没有算出数」 |
+| 3 | 频道 id 移到右上、peers 按钮移到右下 | 频道 id 移到画面右上角浮层；工具条右侧那组芯片（摄像头名 / 静音告警 / 码率 / peers）合成一个 `.stage-bar-right` 组整体靠右，peers 是组内最后一个 → 落在画面右下角 |
+| 4 | 主播房间「正在播」移到播放器左上 | 移到画面左上角浮层 `.stage-tl` |
+
+改动文件：`src/renderer/components/BroadcastVideo.vue`、`src/renderer/App.vue`、
+`src/renderer/assets/styles.css`。**不涉及** i18n（键数仍是 189）、**不涉及**引擎
+`src/renderer/lib/playlist.js`、不动版本号。
+
+### 20.2 为什么用 Teleport 而不是把状态上抛
+
+「轮播控制」开关和「本机监听 + 输出设备」的状态、事件全在 `BroadcastVideo` 里
+（`playlistPanelOpen` / `sinkDeviceId` / `audioOutputs` / `localAudio` …，四个事件）。
+搬到 `App.vue` 要把十几项状态和四五个事件来回倒，收益只是换个渲染位置、代价很大。
+
+`<Teleport defer to="#room-foot-host">` 让控件**物理上**待在底栏（排版跟「结束并返回」
+一致），状态和事件原地不动。`defer` 是必需的：底栏容器在 DOM 里排在 `BroadcastVideo`
+之后，同一轮渲染时尚不存在。
+
+底栏统一高度用 `--foot-h`（定义在 `.room-foot` 上，会继承到 Teleport 过去的内容）：
+`.room-foot .btn { height: var(--foot-h) }` + `.room-foot .btn-icon { width/height: var(--foot-h) }`
+（`.btn-icon` 全局是 32×32，比 `.btn` 矮，不覆盖就永远差 2px）。
+音频输出设备下拉是个 `<label>`，自己做成 `.btn` 的外观并占同样的高度。
+
+### 20.3 码流：20 秒平均 + 持续显示
+
+- `pushSample` 的滚动窗口 6000 ms → **20000 ms**；
+- `rateFromSamples` 的窗口同样 20 秒，**永不返回 `null`**：
+  数据不足、流停了（最后一片超过 3 秒没更新）、窗口跨度不足 1.5 秒，一律按 **0** 算；
+- `formatBitrate(0)` 现在返回 `"0 bps"`（以前 `bps <= 0` 返回空串 —— 空串会让芯片看着像
+  「什么都没显示」）；
+- 摘要与提示里的判断从「真值」改成「字段在不在」：0 也得占一行；
+- `updateStats` 里出流只在主播端、收流只在观众端（另一边留 `null`），
+  否则观众端提示里会冒出一行「出流 0 bps」；
+- 芯片的 `v-if` 从 `streamStats` 改成新计算属性 `showBitrateChip`：
+  主播端绑 `isBroadcast`、观众端绑 `status === 'receiving' || 'playing'`。
+  之前绑 `streamStats`（统计一停就变 `null`）→ 芯片整个消失，这就是「码流时有时无」。
+
+### 20.4 顺带修掉的一个 bug（要求 4 依赖它）
+
+「正在播」之前**从来没显示过**：`startPlaylistSource()` 里 `await player.start()` 期间引擎
+已经回调了 `onFileChange`（`playlistIndex` / `playlistTotal` 被设上），
+随后同一函数里的一句 `self.playlistNowPlaying = ''` 又把刚设上的文件名抹掉了。
+改成**在 `player.load()` 之前**清（清上一场残留），并在 `start()` 之后不再清。
+
+### 20.5 实测（内容级，不看图）
+
+环境同 §19.3（源码实例 + CDP 9441，`HECATE_ROOM_ID=PLSW1`、`HECATE_WS_PORT=7799`，
+轮播目录 `S:\share\list2`、13 个文件）。采样四组：**宽 843 / 窄 520 × 暗色 / 亮色**；
+观众端另起一个实例（CDP 9442，自动加入同一房间）。
+
+**底栏控件（四组完全一致）**：
+
+| 控件 | x | 宽 × 高 |
+| --- | --- | --- |
+| 开始/停止直播 `.btn-primary` | 18 | 145 × **34** |
+| 结束并返回 `.btn` | 173 | 143 × **34** |
+| 轮播控制 `.foot-ctl-btn` | 326 | 158 × **34** |
+| 本机监听开关 `.foot-ctl-icon` | 494 | 34 × **34** |
+| 音频输出设备 `.foot-select` | 538 | 206 × **34** |
+
+- 五个控件高度**全部 34px**（`allSameHeight: true`），圆角 10px（图标按钮 9px）；
+- 顺序实测「轮播控制 x=326 > 结束并返回 x=173」→ 确实排在它右侧；
+- 底栏 `scrollWidth === clientWidth` → **没有横向滚动条**；
+  窄 520 时底栏折行成两行（高度 34 → **78**），仍无横向滚动条。
+
+**画面四角（相对 `.stage` 的坐标，四组一致）**：
+
+| 元素 | 实测 |
+| --- | --- |
+| 左上「正在播」 `.stage-tl .stage-chip` | x = 13, y = 13，文字 `Now playing: 111.mp4` |
+| 右上频道 id `.stage-tr .stage-chip` | x = 744, y = 13，距右边 13px，文字 `PLSW1` |
+| 右下 peers 按钮 `.stage-peer-toggle` | 距右边 13px、距底 17px，文字 `Peers 1` |
+| 码率芯片（工具条右侧组内） | 距右边 103px，文字 `Out 1.29 Mbps · Source 1.45 Mbps` |
+
+角落芯片有深色底衬（`rgba(0,0,0,0.45)`），长文件名按 ellipsis 截断（上限 460px）。
+
+**码流常驻**：
+
+- 主播端开播后一直显示 `Out 1.29 Mbps · Source 1.45 Mbps`（四组一致）；
+  悬停提示五行齐全（出流实测 / 编码器目标 / 源码率 / 分辨率 / 容器格式）。
+- 观众端：刚进房时显示 `In 0 bps`（**芯片在，数字是 0**，不是消失），
+  20 秒后变成 `In 799 kbps` —— 说明 20 秒平均在收流侧同样生效。
+
+**观众端底栏**：只有「Leave room」一个按钮（123 × **34**），`#room-foot-host` 不存在
+（`hostExists: false`）、`.foot-ctl` 不渲染 → Teleport 没有落到观众端。
+
+### 20.6 口径边界（哪些是实测，哪些没测）
+
+**实测**：上表全部数值（DOM 断言 + 计算样式采样）、四组主题 / 宽度组合的底栏等高与顺序、
+角落坐标、码率芯片的常驻与数值变化、观众端底栏不含 Teleport 内容。
+
+**没测**：
+
+- **没有人工按观感复核**（位置、换行、hover 观感）—— 本轮判定口径是内容级，不看图。
+- 窄窗口（520px）是 **CDP 视口模拟**（`Emulation.setDeviceMetricsOverride`），
+  **不是**把 Electron 窗口真的拖窄；真实窗口 resize 下的表现没测。
+- 观众端只测了**宽 843 / 亮色**一组，暗色与窄窗口没测。
+- 「In 0 bps」是观众刚进房、还没收到分片时的状态；**没有**测「流断掉之后」是否回到 0
+  （代码里按「最后一片超过 3 秒没更新 → 0」实现，但没实测到断流场景）。
+- hover / `:focus-visible` 只做了样式层断言，没有用真实鼠标逐个走一遍。
+- Windows 显示缩放（125% / 150%）下的 1px 错位没测。
+
+
 

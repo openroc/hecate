@@ -1873,4 +1873,139 @@ long-name truncation, and the pre-broadcast panel not breaking.
   with a real mouse.
 - Display scaling (Windows 125% / 150%) and any resulting 1px misalignment were not measured.
 
+## 20. Footer controls, stage corners, always-on bitrate (2026-12-30)
+
+### 20.1 Requirement and approach
+
+Four pieces of feedback, handled together:
+
+| # | Request | Approach |
+| --- | --- | --- |
+| 1 | Move *Playlist control* and the audio-device picker to the right of *End and return* in the footer, with all footer buttons the same size | The controls are `<Teleport defer>`-ed into `#room-foot-host` in `App.vue` (placed right after *End and return*); every footer control shares one height, `--foot-h: 34px` |
+| 2 | Compute the bitrate as a ~20 s average and keep it displayed | Sampling window 6 s → 20 s; `rateFromSamples` no longer returns `null` (0 when nothing can be computed); the chip is bound to "am I broadcasting", not "do I have a number yet" |
+| 3 | Move the channel id to the top right and the peers button to the bottom right | The channel id moves into a top-right overlay; the toolbar chips (camera name / silence warning / bitrate / peers) become one `.stage-bar-right` group pinned to the right, with peers last in the group → it lands in the bottom-right corner |
+| 4 | Move the broadcaster's *now playing* chip to the top left of the player | Moved into a top-left overlay, `.stage-tl` |
+
+Files touched: `src/renderer/components/BroadcastVideo.vue`, `src/renderer/App.vue`,
+`src/renderer/assets/styles.css`. **No** i18n change (the key count stays at 189), **no**
+change to the engine `src/renderer/lib/playlist.js`, and the version number is untouched.
+
+### 20.2 Why Teleport instead of lifting the state
+
+The *Playlist control* switch and the *local monitor + output device* controls keep all of
+their state and events inside `BroadcastVideo` (`playlistPanelOpen` / `sinkDeviceId` /
+`audioOutputs` / `localAudio` …, four events). Moving them to `App.vue` would mean pushing
+a dozen state fields and four or five events up and down, just to change where they render.
+
+`<Teleport defer to="#room-foot-host">` makes the controls **physically** live in the footer
+(laid out right next to *End and return*) while the state and events stay where they are.
+`defer` is required: the footer container comes after `BroadcastVideo` in the DOM, so it does
+not exist yet during the same render pass.
+
+The shared footer height comes from `--foot-h` (defined on `.room-foot`, so it is inherited by
+the teleported content): `.room-foot .btn { height: var(--foot-h) }` plus
+`.room-foot .btn-icon { width/height: var(--foot-h) }` (`.btn-icon` is 32×32 globally, i.e.
+2px shorter than `.btn` — without the override the two can never match).
+The audio output device picker is a `<label>`; it is styled like a `.btn` and takes the same
+height.
+
+### 20.3 Bitrate: 20-second average, always on screen
+
+- The rolling window in `pushSample` goes 6000 ms → **20000 ms**;
+- `rateFromSamples` uses the same 20 s window and **never returns `null`**:
+  not enough samples, stream stopped (no new chunk for more than 3 s) and a window span
+  below 1.5 s all yield **0**;
+- `formatBitrate(0)` now returns `"0 bps"` (it used to return an empty string for `bps <= 0` —
+  an empty string makes the chip look like it shows nothing at all);
+- The summary and the tooltip test "is the field present" instead of truthiness, so 0 still
+  gets a line of its own;
+- In `updateStats` the outbound rate exists only on the broadcaster side and the inbound rate
+  only on the viewer side (the other one stays `null`), otherwise the viewer's tooltip would
+  grow an "Outbound 0 bps" line;
+- The chip's `v-if` moved from `streamStats` to a new computed property `showBitrateChip`:
+  `isBroadcast` on the broadcaster side, `status === 'receiving' || 'playing'` on the viewer
+  side. It used to be bound to `streamStats`, which becomes `null` as soon as the statistics
+  stop — that is exactly why the chip used to disappear ("the bitrate comes and goes").
+
+### 20.4 A bug fixed along the way (requirement 4 depends on it)
+
+The *now playing* chip had **never** shown anything: inside `startPlaylistSource()`, the engine
+already calls `onFileChange` during `await player.start()` (that is where `playlistIndex` /
+`playlistTotal` are set), and a `self.playlistNowPlaying = ''` in the same function then wiped
+the file name that had just been set. The reset now happens **before** `player.load()` (it only
+clears the leftovers of the previous session) and no longer runs after `start()`.
+
+### 20.5 Measurement (content-level, no screenshots)
+
+Same setup as §19.3 (source instance + CDP 9441, `HECATE_ROOM_ID=PLSW1`,
+`HECATE_WS_PORT=7799`, playlist directory `S:\share\list2` with 13 files). Four samples:
+**width 843 / width 520 × dark / light**; the viewer ran as a second instance (CDP 9442)
+joining the same room.
+
+**Footer controls (identical in all four samples)**:
+
+| Control | x | width × height |
+| --- | --- | --- |
+| Start/Stop streaming `.btn-primary` | 18 | 145 × **34** |
+| End and return `.btn` | 173 | 143 × **34** |
+| Playlist control `.foot-ctl-btn` | 326 | 158 × **34** |
+| Local monitor toggle `.foot-ctl-icon` | 494 | 34 × **34** |
+| Audio output device `.foot-select` | 538 | 206 × **34** |
+
+- All five controls are **34px high** (`allSameHeight: true`), radius 10px (9px for the icon
+  button);
+- The measured order (`Playlist control x=326 > End and return x=173`) confirms it really sits
+  to the right of it;
+- The footer has `scrollWidth === clientWidth` → **no horizontal scrollbar**; at width 520 the
+  footer wraps onto two rows (height 34 → **78**), still without a horizontal scrollbar.
+
+**Stage corners (coordinates relative to `.stage`, identical in all four samples)**:
+
+| Element | Measured |
+| --- | --- |
+| Top-left *now playing* `.stage-tl .stage-chip` | x = 13, y = 13, text `Now playing: 111.mp4` |
+| Top-right channel id `.stage-tr .stage-chip` | x = 744, y = 13, 13px from the right edge, text `PLSW1` |
+| Bottom-right peers button `.stage-peer-toggle` | 13px from the right edge, 17px from the bottom, text `Peers 1` |
+| Bitrate chip (inside the right-hand toolbar group) | 103px from the right edge, text `Out 1.29 Mbps · Source 1.45 Mbps` |
+
+The corner chips have a dark backdrop (`rgba(0,0,0,0.45)`), and long file names are truncated
+with an ellipsis (cap 460px).
+
+**Always-on bitrate**:
+
+- On the broadcaster side the chip keeps showing `Out 1.29 Mbps · Source 1.45 Mbps` after the
+  broadcast starts (identical in all four samples); the hover tooltip has all five lines
+  (measured outbound / configured encoder target / source bitrate / resolution / container).
+- On the viewer side it shows `In 0 bps` right after joining (**the chip is there, the number is
+  0** — it does not disappear), and `In 799 kbps` 20 seconds later, showing that the 20 s
+  average works on the receive path as well.
+
+**Viewer footer**: only the *Leave room* button (123 × **34**); `#room-foot-host` does not
+exist (`hostExists: false`) and `.foot-ctl` does not render → the teleport does not reach the
+viewer side.
+
+### 20.6 Scope boundaries (what was measured and what was not)
+
+**Measured**: every number in the tables above (DOM assertions + computed-style sampling),
+footer height equality and ordering across all four theme/width combinations, the corner
+coordinates, the bitrate chip staying visible and its value changing, and the viewer footer
+carrying no teleported content.
+
+**Not measured**:
+
+- **No visual review by eye** (position, wrapping, hover appearance) — this round's criterion is
+  content-level, no screenshots.
+- The narrow window (520px) is a **CDP viewport emulation**
+  (`Emulation.setDeviceMetricsOverride`), **not** an actually narrowed Electron window; behaviour
+  under a real window resize was not measured.
+- The viewer side was only sampled at **width 843 / light theme**; dark theme and the narrow
+  window were not measured there.
+- `In 0 bps` is the state right after the viewer joins, before any chunk has arrived. Whether
+  the value falls back to 0 **after the stream actually breaks** was not measured (the code
+  implements "no new chunk for more than 3 s → 0", but the break scenario was not exercised).
+- hover / `:focus-visible` were asserted at the style level only; they were not walked through
+  with a real mouse.
+- Display scaling (Windows 125% / 150%) and any resulting 1px misalignment were not measured.
+
+
 
