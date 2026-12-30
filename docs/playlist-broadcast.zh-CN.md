@@ -348,7 +348,7 @@ ended
 ## 8. UI 与 i18n
 
 新增键，**中英**两份表都要加
-（`src/renderer/lib/i18n.js` 的两张表必须逐键对齐；当前各 135 个键）：
+（`src/renderer/lib/i18n.js` 的两张表必须逐键对齐；当前各 189 个键）：
 
 ```
 bv.source                 bv.sourceCamera       bv.sourcePlaylist
@@ -368,7 +368,24 @@ err.audioOutputGone
 [ 八仙.mp4  1/3 ]   [ room-1234 ]
 ```
 
-主播还能按「跳过」跳到下一个文件，不必停播。
+主播还能按「跳过」跳到下一个文件，不必停播 —— 这条**已接线**（见 §18）：
+直播中舞台左下角有一块「轮播控制」面板，标题行可折叠，里面是全部文件的可点列表
+（点哪一行就切到哪个文件）和一个「跳过」按钮。
+
+```
+[ 轮播控制   点文件直接跳转，「跳过」播下一个        ▾ ]
+[ 正在播：八仙.mp4                              [ 跳过 ] ]
+[ 1  八仙.mp4   12.4 MB ]
+[ 2  clipB.mp4    8.1 MB ]
+[ 3  clipC.mp4    9.7 MB ]
+```
+
+新增的三个键（同样中英两表都加）：
+
+```
+bv.playlistLiveTitle          bv.playlistPickHint
+err.playlistSwitchFailed
+```
 
 ---
 
@@ -1402,5 +1419,129 @@ DOM 级断言（挂载真实的 `App.vue`，直接读按钮）：
 - 本轮**改了 `src/main/`**（`index.js` / `p2p.js` / `p2p-hub.js`），
   因为每条 hyperswarm 连接、每个 WS 客户端的字节数只有主进程数得出来。
   这些改动**未提交**，请在合入前确认没有和别的会话的改动打架。
+
+## 18. 直播中的「跳过 + 列表点选」（2026-12-30）
+
+### 18.1 需求与边界
+
+主播在轮播直播**进行中**就能直接点列表跳到任意视频，或按「跳过」跳到下一个，不必停播。
+
+- **只做 UI 接线 + UI 侧重试机制**，**不改 `src/renderer/lib/playlist.js`**：
+  引擎层 `playFile(index)` / `next()` / `skip()` 已经够用（§6.3 有背书）。
+- 改动文件：`src/renderer/components/BroadcastVideo.vue`、`src/renderer/lib/i18n.js`。
+
+### 18.2 面板长什么样
+
+舞台左下角一块 `.pl-panel-live`，**仅**在 `mode === 'server' && isBroadcast && sourceMode === 'playlist'`
+时出现（即轮播直播中才有；普通 WebM 直播看不到这块面板）。
+
+```
+[ 轮播控制   点文件直接跳转，「跳过」播下一个                        ▾ ]
+[ 正在播：八仙.mp4                                          [ 跳过 ] ]
+[ 1  八仙.mp4   12.4 MB ]   ← 当前正在播的这一行高亮
+[ 2  clipB.mp4    8.1 MB ]
+[ 3  clipC.mp4    9.7 MB ]
+```
+
+| 元素 | 行为 |
+| --- | --- |
+| `.pl-title-btn` | 标题行按钮，点一下折叠/展开（唯一能写 `playlistPanelOpen` 的地方） |
+| `.pl-now` | 当前文件名（`bv.playlistNowPlaying`）+ 「跳过」按钮 `.pl-btn` |
+| `.pl-file-btn` | 每行一个**真 `<button>`**（不是 div）：序号 / 文件名 / 大小 |
+
+- 当前正在播的那一行带 `.is-current` 高亮，跟着引擎的 `index` 走。
+- 切换进行中：列表行和「跳过」按钮全部 `disabled`（`playlistSwitching`）。
+- 点**当前正在播**的那一行 = 不做任何事（不发请求、不切）。
+
+### 18.3 切换是怎么做的（为什么不能只调一次 `playFile`）
+
+引擎侧有两道门，直接调一次是不够的：
+
+1. **正在切换中**（`_switching`）时再调 `playFile` → 这次请求会被**直接丢掉**；
+2. 目标文件解不出来 → 引擎**自动跳下一个**（不是我们要的那个）。
+
+所以 UI 侧用「**重发 + 轮询**」：
+
+```
+每 250 ms：重发 player.playFile(target)，并轮询 player.getState().index === target
+```
+
+- **超时窗口 20 s，必须盖过引擎自己的 `loadTimeout`（15 s）**，否则「大文件加载慢一点」会被误判成切换失败。
+- **失败判定按 `detail.index` 对齐目标**：只有引擎报的 `detail.index === playlistSwitchTarget`
+  且错误码是 `playlistFileFailed` / `playlistAllFailed` 时，才算**这次**切换失败，
+  置 `playlistSwitchFailed` 并 `$emit('error', 'err.playlistSwitchFailed')`。
+- 引擎**自己**按播放进度推进到下一个文件（`onFileChange`）时，只更新
+  `playlistIndex` / `playlistTotal`，**不**发起任何切换请求。
+
+### 18.4 `markRaw`：播放器实例不能进响应式
+
+`playlistPlayer` 里装着 `<video>` 元素和 `AudioContext`。放进 Vue 的 `data`，Vue 会给它套一层
+Proxy，于是 `video.src = url` / `video.load()` 这类**平台对象调用**带着 Proxy 当 `this` →
+Chromium 直接抛 `Illegal invocation`。所以：
+
+```js
+self.playlistPlayer = markRaw(player)   // 引擎对象不进响应式
+```
+
+实测：整个直播 + 多次切换全程**没有** `Illegal invocation`，也没有未捕获异常。
+
+### 18.5 实测（全部内容级，不看图）
+
+环境：3 个 13.9 MB 的 mp4（`.smoke/plswitch/media/{a,b,c}.mp4`）、
+源码实例 `electron.exe H:\code\hecate-app --remote-debugging-port=9441`、
+`HECATE_ROOM_ID=PLSW1`、`HECATE_WS_PORT=7799`、`HECATE_P2P=0`。
+点击用 CDP 合成点击（`trusted:false`）注入，同时装全局点击记录器。
+
+| 动作 | 合成点击数 | 切换请求数 | 引擎 index | 当前文件 |
+| --- | --- | --- | --- | --- |
+| 点列表第 2 行（b.mp4） | 1 | 1（`HE:PL switch -> 2/3` → `ok -> 1`） | 2 → 1 | c.mp4 → b.mp4 |
+| 点「跳过」 | 1 | 1（`-> 3/3` → `ok -> 2`） | 1 → 2 | b.mp4 → c.mp4 |
+| 点当前正在播的那一行 | 1 | **0** | 不变 | 不变 |
+
+DOM 断言：`.pl-panel-live` 存在，3 行**全是** `<button>`，行文
+`1 a.mp4 13.9 MB` / `2 b.mp4 13.9 MB` / `3 c.mp4 13.9 MB`；
+`currentRow`（高亮行）与 `uiIndex`、`engine.index` 三者一致。
+
+切换之后链路仍然活着：`stageTracks = [audio live, video live]`、`stageActive = true`、
+`readyState = 4`、`paused = false`、`audioState = running`、`currentHasAudio = true`；
+出流字节在 3 s 内从 727935 涨到 747719（`outBytes` 增长 = 真的在推流）。
+
+**引擎自动轮播**：`playlist file -> 3/3 c.mp4`、`playlist file -> 1/3 a.mp4` 这类日志出现时
+**没有**对应的切换请求 —— 那是引擎按播放进度自己往前走并绕回一圈，
+所以「index 自己变了」不等于「UI 发了请求」。
+
+### 18.6 第一轮那组"多出来的请求"是什么
+
+- 第一轮实例（**没装**点击记录器）观测到：面板自行折叠 + 4 次切换请求（`1/3`、`2/3`、`3/3`、`2/3`）。
+- 第二轮干净实例加了全局点击记录器（capture 阶段记录 `e.isTrusted`）后，这些"多出来的"请求
+  **逐条对应 `trusted:true` 的真实鼠标点击**（Skip ×2、b.mp4、a.mp4、c.mp4）；
+  面板折叠对应一次真实点击折叠箭头（`▾`）。
+- 代码侧佐证：应用里**没有**自动折叠 / 自动切换的路径 ——
+  `playlistPanelOpen` 全仓只有标题按钮 `@click` 一处写入；
+  `switchPlaylistTo` 只有列表行和「跳过」两个调用点。
+- **口径**：第二轮把成因查清了；第一轮那台实例没有记录器、无法回溯，**不对它下结论**。
+
+### 18.7 口径边界（哪些是实测，哪些没测）
+
+**实测**：正常路径（点选 / 跳过 / 点当前行）、DOM 结构、索引一致性、
+切换后轨道存活与出流增长、无 `Illegal invocation`。
+
+**没测**：
+
+- **失败路径**（目标文件解不出来 → `detail.index === target` 判定 → 报错提示）：
+  本轮没有坏文件样本，这条分支**没跑过**。
+- **20 s 超时路径**同理没跑过。
+- **观众端（peer）在切换瞬间的观感**（是否黑屏 / 卡顿）没测。
+- 切到**无音轨**文件时的告警沿用引擎既有逻辑（§15），本轮没专门测。
+- 没有按界面观感逐项人工复核面板（位置 / 换行 / hover）。
+
+### 18.8 新增的 i18n 键
+
+中英两表**逐键对齐**校验通过，当前各 **189** 键：
+
+```
+bv.playlistLiveTitle          bv.playlistPickHint
+err.playlistSwitchFailed
+```
 
 

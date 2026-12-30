@@ -373,7 +373,7 @@ not end the broadcast. Only "every file failed" stops it.
 ## 8. UI and i18n
 
 New keys, added to **both** `en` and `zh` tables of `src/renderer/lib/i18n.js`
-(the two tables must stay key-for-key identical; the current count is 135 each):
+(the two tables must stay key-for-key identical; the current count is 189 each):
 
 ```
 bv.source                 bv.sourceCamera       bv.sourcePlaylist
@@ -395,7 +395,24 @@ name and its position, next to the existing room-id chip:
 ```
 
 The broadcaster can also press *Skip* to jump to the next file without stopping the
-broadcast.
+broadcast — this is now **wired up** (see §18): while broadcasting, a *Playlist control*
+panel sits at the bottom-left of the stage. Its title row collapses; inside it is the full
+file list as clickable rows (click a row to switch to that file) plus a *Skip* button.
+
+```
+[ Playlist control   Click a file to jump · Skip plays the next one   ▾ ]
+[ Now playing: 八仙.mp4                                       [ Skip ] ]
+[ 1  八仙.mp4   12.4 MB ]
+[ 2  clipB.mp4    8.1 MB ]
+[ 3  clipC.mp4    9.7 MB ]
+```
+
+Three new keys (added to both tables):
+
+```
+bv.playlistLiveTitle          bv.playlistPickHint
+err.playlistSwitchFailed
+```
 
 ---
 
@@ -1609,6 +1626,144 @@ peer list is updated; feeding a binary frame afterwards makes it 1. The split wo
   self-hosted DHT**; there is **no cross-network multi-peer measurement**.
 - This round **touched `src/main/`** (`index.js` / `p2p.js` / `p2p-hub.js`), because the
   per-connection byte counters only exist in the main process. These changes are
-  **not committed** — check them for conflicts with other work before merging.
+  **not committed** — check them for conflicts with other work before merging.]
+
+## 18. "Skip + click a file to jump" while broadcasting (2026-12-30)
+
+### 18.1 Requirement and boundaries
+
+While a playlist broadcast is **running**, the broadcaster can click any file in the list to
+jump to it, or press *Skip* to play the next one — without stopping the broadcast.
+
+- **UI wiring plus a UI-side retry loop only**; `src/renderer/lib/playlist.js` is
+  **unchanged**: the engine already offers `playFile(index)` / `next()` / `skip()`
+  (see §6.3).
+- Files touched: `src/renderer/components/BroadcastVideo.vue`, `src/renderer/lib/i18n.js`.
+
+### 18.2 What the panel looks like
+
+A `.pl-panel-live` panel sits at the bottom-left of the stage. It exists **only** when
+`mode === 'server' && isBroadcast && sourceMode === 'playlist'` — i.e. only during a
+playlist broadcast; it is not visible in a normal WebM broadcast.
+
+```
+[ Playlist control   Click a file to jump · Skip plays the next one          ▾ ]
+[ Now playing: 八仙.mp4                                             [ Skip ] ]
+[ 1  八仙.mp4   12.4 MB ]   ← the file currently playing is highlighted
+[ 2  clipB.mp4    8.1 MB ]
+[ 3  clipC.mp4    9.7 MB ]
+```
+
+| Element | Behaviour |
+| --- | --- |
+| `.pl-title-btn` | Title-row button; click to collapse/expand (the only place that writes `playlistPanelOpen`) |
+| `.pl-now` | Current file name (`bv.playlistNowPlaying`) + the *Skip* button `.pl-btn` |
+| `.pl-file-btn` | One **real `<button>`** per row (not a div): position / file name / size |
+
+- The row currently playing carries the `.is-current` highlight, following the engine's `index`.
+- While a switch is in flight, every row and the *Skip* button is `disabled`
+  (`playlistSwitching`).
+- Clicking the row that is **already playing** does nothing (no request, no switch).
+
+### 18.3 How the switch works (why a single `playFile` call is not enough)
+
+The engine has two gates:
+
+1. While it is **already switching** (`_switching`), another `playFile` call is **dropped**;
+2. If the target file cannot be decoded, the engine **auto-advances to the next one** —
+   not the file we asked for.
+
+So the UI side uses "**re-send + poll**":
+
+```
+every 250 ms: re-send player.playFile(target) and poll player.getState().index === target
+```
+
+- **The timeout window is 20 s and must cover the engine's own `loadTimeout` (15 s)**,
+  otherwise "big file, slow load" would be misjudged as a failed switch.
+- **Failure is matched against the target by `detail.index`**: a switch counts as failed
+  only when the engine reports `detail.index === playlistSwitchTarget` and the code is
+  `playlistFileFailed` / `playlistAllFailed`; then `playlistSwitchFailed` is set and
+  `$emit('error', 'err.playlistSwitchFailed')` fires.
+- When the engine **advances on its own** as playback progresses (`onFileChange`), only
+  `playlistIndex` / `playlistTotal` are updated — **no** switch request is issued.
+
+### 18.4 `markRaw`: the player instance must not become reactive
+
+`playlistPlayer` holds a `<video>` element and an `AudioContext`. Put into Vue's `data`,
+Vue wraps it in a Proxy, so platform-object calls such as `video.src = url` / `video.load()`
+run with a Proxy as `this` → Chromium throws `Illegal invocation`. Hence:
+
+```js
+self.playlistPlayer = markRaw(player)   // engine object stays out of the reactive layer
+```
+
+Measured: across the whole broadcast and several switches there was **no**
+`Illegal invocation` and no uncaught exception.
+
+### 18.5 Measurement (all content-level, no screenshots)
+
+Setup: three 13.9 MB mp4 files (`.smoke/plswitch/media/{a,b,c}.mp4`), the source instance
+`electron.exe H:\code\hecate-app --remote-debugging-port=9441`, `HECATE_ROOM_ID=PLSW1`,
+`HECATE_WS_PORT=7799`, `HECATE_P2P=0`. Clicks were injected as CDP synthetic clicks
+(`trusted:false`) while a global click recorder was installed.
+
+| Action | Synthetic clicks | Switch requests | Engine index | Current file |
+| --- | --- | --- | --- | --- |
+| Click list row 2 (b.mp4) | 1 | 1 (`HE:PL switch -> 2/3` → `ok -> 1`) | 2 → 1 | c.mp4 → b.mp4 |
+| Press *Skip* | 1 | 1 (`-> 3/3` → `ok -> 2`) | 1 → 2 | b.mp4 → c.mp4 |
+| Click the row already playing | 1 | **0** | unchanged | unchanged |
+
+DOM assertions: `.pl-panel-live` exists, all three rows are **`<button>`** elements with the
+texts `1 a.mp4 13.9 MB` / `2 b.mp4 13.9 MB` / `3 c.mp4 13.9 MB`; `currentRow` (highlighted
+row), `uiIndex` and `engine.index` agree.
+
+The pipeline is still alive after the switches: `stageTracks = [audio live, video live]`,
+`stageActive = true`, `readyState = 4`, `paused = false`, `audioState = running`,
+`currentHasAudio = true`; the outbound byte counter grew from 727935 to 747719 within 3 s
+(`outBytes` growing = actually pushing).
+
+**Engine auto-advance**: logs like `playlist file -> 3/3 c.mp4` and `playlist file -> 1/3 a.mp4`
+appear with **no** matching switch request — that is the engine walking forward on its own
+and wrapping around, so "the index changed by itself" does not mean "the UI sent a request".
+
+### 18.6 What the "extra requests" of the first round were
+
+- The first-round instance (**without** the click recorder) showed: the panel collapsed on its
+  own plus 4 switch requests (`1/3`, `2/3`, `3/3`, `2/3`).
+- On a clean second-round instance with a global click recorder (capturing `e.isTrusted`),
+  those "extra" requests map one-to-one onto **`trusted:true` real mouse clicks**
+  (Skip ×2, b.mp4, a.mp4, c.mp4); the collapse corresponds to one real click on the caret
+  (`▾`).
+- Code-level corroboration: the app has **no** path that collapses or switches on its own —
+  `playlistPanelOpen` is written in exactly one place in the whole repo (the title button's
+  `@click`), and `switchPlaylistTo` has exactly two call sites (a list row and *Skip*).
+- **Scope**: the second round pins the cause down; the first-round instance had no recorder and
+  cannot be replayed, so **no conclusion is drawn about it**.
+
+### 18.7 Scope boundaries (what was measured and what was not)
+
+**Measured**: the happy paths (pick / skip / click-current-row), DOM structure, index
+consistency, track survival and outbound growth after a switch, and the absence of
+`Illegal invocation`.
+
+**Not measured**:
+
+- **The failure path** (target cannot be decoded → matched by `detail.index === target` →
+  error message): there was no broken-file sample this round, so that branch **never ran**.
+- The **20 s timeout path** likewise never ran.
+- **What a peer viewer sees at the instant of the switch** (black frame / stutter): not measured.
+- The warning for switching to a file **without an audio track** reuses existing engine logic
+  (§15); it was not specifically tested this round.
+- The panel's look (position / wrapping / hover) was not reviewed item by item by eye.
+
+### 18.8 New i18n keys
+
+The `en` and `zh` tables are **key-for-key aligned** (checked: **189** keys each):
+
+```
+bv.playlistLiveTitle          bv.playlistPickHint
+err.playlistSwitchFailed
+```
 
 
