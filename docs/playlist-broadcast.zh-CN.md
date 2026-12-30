@@ -1748,3 +1748,106 @@ err.playlistSwitchFailed
 
 
 
+## 21. 开播前的源切换控件挪到底栏「开始直播」左侧（2026-12-30）
+
+### 21.1 需求
+
+进入 create a room 后，播放区域**左下角**的「摄像头 / 选择摄像头」下拉，以及
+「选择轮播」按钮，都挪到底栏，排在 **"Start streaming" 按钮的左侧**。
+
+### 21.2 做法
+
+- 画面工具条 `.stage-bar` 里的源切换组（`.stage-source`：摄像头 / 本地轮播两个按钮）
+  和摄像头设备下拉（`.stage-device`）**整块删掉**，改写成
+  `<Teleport defer to="#room-start-host">` 里的 `.foot-src`（一个按钮 + 一个按钮 +
+  摄像头下拉）；
+- `App.vue` 的 `.room-foot` 里新增落点
+  `<span id="room-start-host" class="room-foot-host room-foot-host-start">`，
+  **排在「开始/停止直播」按钮之前** —— 底栏是 flex，DOM 顺序即视觉顺序，
+  所以「排在前面」就是「在它的左侧」；
+- 状态（`sourceMode` / `cameraDeviceId` / `cameraOptions`）**没有上抛**，
+  沿用 §20 的做法：控件物理上搬到底栏，状态和事件原地不动；
+- 外观复用底栏已有的 `.foot-ctl-btn` / `.foot-select` / `.foot-select-el`，
+  高度统一走 `--foot-h`（34px）；全局 `.device-select` 的白字被 `.foot-select-el`
+  覆盖成 `--ink`（那个白字是给画面上深色浮层准备的）；
+- `styles.css` 里已经没人用的 `.stage-device` 规则删掉。
+
+### 21.3 开播后为什么是「保留但禁用」，不是「消失」
+
+原来这组控件在画面工具条里是**开播后直接消失**（源在 `recorder.start()` 时就锁死了，
+换源只能停掉重建 recorder，观众端会花屏）。照搬这个行为会出一个小问题：
+这组控件现在紧挨着「开始/停止直播」按钮，一旦消失，主按钮会在**开播瞬间横向跳
+两百多像素**。
+
+所以改成：**开播后保留在原地，但 `disabled`**，标题改成
+「直播中不能切换源」/ "Source is locked while streaming"，透明度 0.45（沿用全局
+`.btn:disabled`）。既守住了「直播中不能换源」，主按钮位置也不动
+（实测 `Start/Stop` 按钮 x 始终是 319）。
+
+### 21.4 实测（内容级，不看图）
+
+源码实例 + CDP 9441（`HECATE_ROOM_ID=PLSW1`、`HECATE_WS_PORT=7799`、`HECATE_AUTO_BROADCAST=0`）。
+采样四组：**宽 1200 / 窄 520 × 暗色 / 亮色**。
+
+**底栏 DOM 顺序与坐标（宽 1200，四组一致）**：
+
+| 元素 | x | 宽 × 高 |
+| --- | --- | --- |
+| `#room-start-host`（源切换组落点） | 18 | 291 × 34 |
+| 摄像头按钮 `.foot-ctl-btn` | 18 | 34 × **34** |
+| 本地轮播按钮 `.foot-ctl-btn` | 62 | 34 × **34** |
+| 摄像头设备下拉 `.foot-select` | 106 | 212 × **34** |
+| 开始/停止直播 `.btn-primary` | 319 | 146 × **34** |
+| 结束并返回 `.btn` | 476 | 143 × **34** |
+| `#room-foot-host`（轮播控制等） | 629 | 0 × 0 |
+
+- 判定：`allLeftOfStart: true`（两个源切换按钮的右边界都 ≤ 开始按钮的 x=319）、
+  `camSelectLeftOfStart: true`（下拉右边界 309 ≤ 319）、
+  `sameRowAsStart: true`（与开始按钮同一行）；
+- 高度：`heights = [34, 34, 34, 34]`，`allSameHeight: true`；
+- 底栏 `scrollWidth === clientWidth` → **没有横向滚动条**；窄 520 时
+  「结束并返回」折到第二行（x=18），仍无横向滚动条；
+- **画面工具条里已经空了**：`.stage-bar` 的子节点只剩
+  `BUTTON.stage-btn`（最大化）和 `DIV.stage-bar-right`；
+  `stageSrcBtns: 0` / `stageDevice: 0` / `selects: 0`；
+  源切换控件与 `.stage` 的矩形**不相交**（`inStage: [false, false]`）。
+
+**摄像头下拉的内容**：`System default` / `Full HD webcam (1bcf:2283)` /
+`OBS Virtual Camera`（3 项，`disabled: false`）。
+
+**切到「本地轮播」**：轮播按钮 `is-on`（accent 配色）、摄像头按钮取消高亮、
+摄像头下拉**消失**（`selectPresent: false`）、画面里出现目录面板 `.pl-panel`；
+切回「摄像头」下拉恢复。
+
+**开播之后**：
+
+- 两个源切换按钮仍在底栏，`disabled: true`，标题变为
+  「直播中不能切换源」（英文界面 "Source is locked while streaming"），
+  `opacity: 0.45`；摄像头下拉 `disabled: true`、外层 `.foot-select` 透明度 0.45；
+- 「开始直播」→「停止直播」，**按钮 x 仍是 319**（控件没有消失 → 主按钮不跳位）。
+
+**中英文案**（切换界面语言实测）：中文 `摄像头` / `本地轮播` / `系统默认` /
+`开始直播` / `结束并返回` / `直播中不能切换源`；英文 `Camera` / `Local playlist` /
+`System default` / `Start streaming` / `End and return` /
+`Source is locked while streaming`。
+
+**i18n**：新增 1 个键 `bv.sourceLocked`（中英各一），两表 **190 / 190** 对齐
+（`node .smoke/i18n-check.js` → `ALIGNED`）。
+
+### 21.5 口径边界（哪些是实测，哪些没测）
+
+**实测**：上表全部坐标与高度、四组（宽/窄 × 暗/亮）的位置与等高判定、
+画面工具条无残留、源切换与画面矩形不相交、两种源模式的切换行为、
+开播后的禁用态与主按钮不跳位、中英文案。
+
+**没测**：
+
+- **观众端没有复测**（本轮改动只在主播端底栏；观众端的 `.room-foot` 里没有
+  `#room-start-host`，且 Teleport 有 `mode === 'server'` 守卫 —— 但这一条
+  **没有在本轮实测**，属于代码层判断）；
+- **没有人工按观感复核**（位置、hover 观感）—— 本轮判定口径是内容级，不看图；
+- 窄窗口（520px）是 **CDP 视口模拟**（`Emulation.setDeviceMetricsOverride`），
+  **不是**把 Electron 窗口真的拖窄；
+- hover / `:focus-visible` 只做了样式层断言，没有用真实鼠标逐个走一遍；
+- Windows 显示缩放（125% / 150%）下的 1px 错位没测；
+- 没有重新打包安装包（`dist_electron_v036` 里的 0.3.6 安装包是**这次改动之前**的产物）。

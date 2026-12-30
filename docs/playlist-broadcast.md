@@ -2009,3 +2009,122 @@ carrying no teleported content.
 
 
 
+## 21. Pre-broadcast source controls moved to the left of "Start streaming" (2026-12-30)
+
+### 21.1 Requirement
+
+After entering *create a room*, the **bottom-left** camera / camera-picker dropdown of the
+playback area and the *Local playlist* button are moved to the footer, to the **left of the
+"Start streaming" button**.
+
+### 21.2 Approach
+
+- The source group in the stage toolbar (`.stage-source`: the camera and local-playlist
+  buttons) and the camera device dropdown (`.stage-device`) are **removed** from
+  `.stage-bar` and rewritten as a `<Teleport defer to="#room-start-host">` block named
+  `.foot-src` (two buttons + the camera dropdown);
+- `App.vue` gains a new footer landing spot
+  `<span id="room-start-host" class="room-foot-host room-foot-host-start">`, placed
+  **before** the start/stop button — the footer is a flex row, so DOM order is visual
+  order, i.e. "placed before" means "to its left";
+- the state (`sourceMode` / `cameraDeviceId` / `cameraOptions`) is **not lifted** to
+  `App.vue`; this follows the §20 approach: the controls physically move to the footer
+  while the state and events stay where they are;
+- the look reuses the footer's existing `.foot-ctl-btn` / `.foot-select` /
+  `.foot-select-el`, so the height follows `--foot-h` (34px); the global
+  `.device-select` white text is overridden to `--ink` by `.foot-select-el` (that white
+  text was for the dark overlay on the picture);
+- the now-unused `.stage-device` rule in `styles.css` is deleted.
+
+### 21.3 Why the group is kept but disabled while broadcasting
+
+Originally the group simply **disappeared** from the stage toolbar once broadcasting
+started (the source is locked when `recorder.start()` runs; swapping it would mean
+tearing down and rebuilding the recorder, which makes viewers' playback glitch). Copying
+that behaviour verbatim would introduce a small problem: the group now sits right next
+to the start/stop button, so when it vanishes the primary button **jumps sideways by a
+few hundred pixels** at the moment the broadcast starts.
+
+So the group is now **kept in place but `disabled`**, with the title changed to
+*直播中不能切换源* / "Source is locked while streaming" and 0.45 opacity (reusing the
+global `.btn:disabled`). That still enforces "no source switching while live", and the
+primary button does not move (measured: the start/stop button stays at x = 319).
+
+### 21.4 Measurement (content-level, no screenshots)
+
+Source instance + CDP 9441 (`HECATE_ROOM_ID=PLSW1`, `HECATE_WS_PORT=7799`,
+`HECATE_AUTO_BROADCAST=0`). Four samples: **width 1200 / width 520 × dark / light**.
+
+**Footer DOM order and coordinates (width 1200, identical in all four samples)**:
+
+| Element | x | width × height |
+| --- | --- | --- |
+| `#room-start-host` (landing spot) | 18 | 291 × 34 |
+| Camera button `.foot-ctl-btn` | 18 | 34 × **34** |
+| Local playlist button `.foot-ctl-btn` | 62 | 34 × **34** |
+| Camera device dropdown `.foot-select` | 106 | 212 × **34** |
+| Start/Stop streaming `.btn-primary` | 319 | 146 × **34** |
+| End and return `.btn` | 476 | 143 × **34** |
+| `#room-foot-host` (playlist control, …) | 629 | 0 × 0 |
+
+- Verdicts: `allLeftOfStart: true` (both source buttons end at or before the start
+  button's x = 319), `camSelectLeftOfStart: true` (the dropdown ends at 309 ≤ 319), and
+  `sameRowAsStart: true` (same row as the start button);
+- heights: `heights = [34, 34, 34, 34]`, `allSameHeight: true`;
+- the footer has `scrollWidth === clientWidth` → **no horizontal scrollbar**; at width 520
+  *End and return* wraps onto the second row (x = 18), still without a horizontal
+  scrollbar;
+- **the stage toolbar is now empty of them**: the children of `.stage-bar` are only
+  `BUTTON.stage-btn` (maximize) and `DIV.stage-bar-right`;
+  `stageSrcBtns: 0` / `stageDevice: 0` / `selects: 0`;
+  the source group's rectangle does **not** intersect `.stage` (`inStage: [false, false]`).
+
+**Camera dropdown contents**: `System default` / `Full HD webcam (1bcf:2283)` /
+`OBS Virtual Camera` (3 options, `disabled: false`).
+
+**Switching to *Local playlist***: the playlist button turns `is-on` (accent colours),
+the camera button loses its highlight, the camera dropdown **disappears**
+(`selectPresent: false`), and the folder panel `.pl-panel` appears on the picture;
+switching back to *Camera* restores the dropdown.
+
+**After starting the broadcast**:
+
+- both source buttons are still in the footer with `disabled: true`, the title becomes
+  *直播中不能切换源* (in the English UI "Source is locked while streaming"), and
+  `opacity: 0.45`; the camera dropdown is `disabled: true` and its wrapping
+  `.foot-select` has 0.45 opacity;
+- *Start streaming* turns into *Stop streaming* while the button **stays at x = 319**
+  (the controls do not vanish → the primary button does not jump).
+
+**Both UI languages (measured after switching the interface language)**: Chinese
+`摄像头` / `本地轮播` / `系统默认` / `开始直播` / `结束并返回` / `直播中不能切换源`;
+English `Camera` / `Local playlist` / `System default` / `Start streaming` /
+`End and return` / `Source is locked while streaming`.
+
+**i18n**: one new key `bv.sourceLocked` (one per language); both tables align at
+**190 / 190** (`node .smoke/i18n-check.js` → `ALIGNED`).
+
+### 21.5 Scope boundaries (what was measured and what was not)
+
+**Measured**: every coordinate and height in the tables above, the position and
+equal-height verdicts across all four theme/width combinations, the stage toolbar being
+free of leftovers, the source group's rectangle not intersecting the picture, the
+behaviour of both source modes, the disabled state after the broadcast starts together
+with the primary button not moving, and both languages' strings.
+
+**Not measured**:
+
+- **the viewer side was not re-tested** (this change only touches the broadcaster
+  footer; the viewer's `.room-foot` has no `#room-start-host`, and the teleport is
+  guarded by `mode === 'server'` — but that was **not measured this round**, it is a
+  code-level reading);
+- **no visual review by eye** (position, hover appearance) — this round's criterion is
+  content-level, no screenshots;
+- the narrow window (520px) is a **CDP viewport emulation**
+  (`Emulation.setDeviceMetricsOverride`), **not** an actually narrowed Electron window;
+- hover / `:focus-visible` were asserted at the style level only; they were not walked
+  through with a real mouse;
+- Display scaling (Windows 125% / 150%) and any resulting 1px misalignment were not
+  measured;
+- the installer was **not** rebuilt (`dist_electron_v036` holds the 0.3.6 build from
+  *before* this change).
