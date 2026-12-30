@@ -2462,6 +2462,10 @@ playlist broadcast starts; (2) after going live (camera **or** playlist source),
 
 **(3) Maximize becomes screen fullscreen**
 
+> **Superseded by §25**: §24 fullscreened the whole `.room` segment (header and footer
+> stayed on screen); §25 fullscreens only the picture `.stage`, so the header and the
+> footer are off screen and the background is black. Kept as history.
+
 - `App.vue`:
   - both room sections get `ref="roomEl"`, and the class binding becomes
     `{ 'is-max': roomMax }`;
@@ -2515,6 +2519,9 @@ right = 1182).
 | click again | false | 0 | `Playlist control ▸` | `false` |
 
 **③ Screen fullscreen (real mouse events — `requestFullscreen` needs a user gesture)**:
+
+> **Superseded by §25**: as of §25 the fullscreen element is `.stage` (the picture); the
+> header and the footer are off screen.
 
 | step | `document.fullscreenElement` | viewport (innerWidth × innerHeight) | header | footer | button title |
 | --- | --- | --- | --- | --- | --- |
@@ -2571,5 +2578,110 @@ the broadcast and returning home from inside fullscreen; i18n tables aligned key
   environments without the Fullscreen API. Only the "page-internal maximized → click
   restores" branch was added this round;
 - dragging the picture or resizing the window while fullscreen was not tested;
+- the installer was not rebuilt (the 0.3.6 package in `dist_electron_v036` still predates
+  this round and the previous ones).
+
+## 25. True fullscreen: only the picture fills the screen, header/footer hidden, black background
+
+User request (verbatim, 2026-12-30, right after §24):
+
+> 屏幕最大化时 上面"room..."这一行隐藏掉, 下面"end..." 这一样也隐藏掉, 背景默认黑色,
+> 实现真全屏
+
+§24 put the whole `.room` segment into fullscreen (header and footer stayed on screen)
+— that was **not enough**. The user wants the **picture alone on the whole screen**: the
+"room…" row (room code / back / peers) and the "End and return" row must not be on screen,
+and everything around the picture must be black.
+
+### 25.1 Implementation
+
+- **The fullscreen target changed from `.room` to `.stage`** (the picture stage). In
+  `App.vue`'s `toggleMax()`:
+  ```js
+  const room = this.$refs.roomEl
+  const el = room && room.querySelector ? room.querySelector('.stage') : null
+  ```
+  then `requestFullscreen()` on `.stage`. `.room-head` (the room-code row) and
+  `.room-foot` (the "End and return" row) live in `.room`, **not** in `.stage`, so they are
+  automatically off screen in fullscreen; the top bar (brand / window buttons) likewise.
+- **Black background**: in `styles.css`, the `.room:fullscreen` rule added in §24 is
+  replaced by
+  ```css
+  .stage:fullscreen { background: #000; width: 100%; height: 100%; }
+  .stage:fullscreen video { background: #000; }
+  ```
+  The video is `object-fit: contain`, so mismatched aspect ratios leave letterbox bars;
+  these rules make those bars **pure black** instead of the theme background.
+- The maximize/restore button (bottom-left of the picture overlay, `.stage-bar`) **stays
+  on screen** — it is one of the two ways out of fullscreen (the other is Esc).
+- The rest of §24 (playlist list collapsed by default, source group hidden while live) is
+  unaffected.
+
+### 25.2 The trade-off (stated explicitly)
+
+In fullscreen the **"End and return" button is not visible**: the host cannot click to stop
+the broadcast or to go back to the home screen while fullscreen. There are exactly two ways
+out: press **Esc**, or click the **restore button** in the picture overlay. That is the
+effect the user explicitly asked for (hide those whole rows), not a bug — but it is worth
+knowing.
+
+### 25.3 Measurement (content-level, no screenshots)
+
+Source instance + CDP 9441, script `.smoke/plswitch/pl-fs-stage.js` (the `broadcast`
+argument = start the camera source first, then go fullscreen).
+
+**After entering fullscreen**:
+
+| item | measured |
+| --- | --- |
+| `document.fullscreenElement` | `stage` (`fullscreenIsStage: true`) |
+| viewport innerWidth × innerHeight | **2560 × 1440** (= the screen resolution) |
+| `.stage` rect | x=0, y=0, **2560 × 1440** (fills the screen) |
+| `.stage` computed background | `rgb(0, 0, 0)` (pure black) |
+| `.stage video` computed background | `rgb(0, 0, 0)` (letterbox also pure black) |
+| is `.room-head` inside the fullscreen element? | false |
+| is `.room-foot` inside the fullscreen element? | false |
+| is `.topbar` inside the fullscreen element? | false |
+| maximize button title | `Maximize` → `Restore` |
+
+**Esc**: the fullscreen element goes back to null, the viewport back to 1200 × 900, the
+`.stage` rect back to 18,122 / 1164×682, the background back to `rgb(13, 15, 18)` (the
+theme background).
+
+**Row-band sampling of the fullscreen screenshot**
+(`.smoke/plswitch/fs-stage-bc-fullscreen.png`, 2560 × 1440, camera live):
+
+| row band | mean colour | meaning |
+| --- | --- | --- |
+| 0–25 | (6, 7, 8) | top black bar + the picture overlay toolbar |
+| 30–60 | (0, 0, 0) | **pure black** top bar |
+| 700–740 | (63, 41, 29) | camera picture |
+| 1340–1380 | (93, 72, 56) | camera picture |
+| 1400–1439 | (2, 2, 2) | **pure black** bottom bar |
+
+The camera is 600×300 (2:1) while the screen is 16:9, so `object-fit: contain` leaves
+about 80 px of black bar top and bottom — the row-band sampling matches that geometry, and
+**no row of UI chrome appears** (header / footer / top bar are all absent from the shot).
+
+### 25.4 Scope of the evidence (what was measured, what was not)
+
+**Measured**: the fullscreen element is `.stage`; both the viewport and `.stage` are
+2560×1440 filling the screen; the background and the video letterbox are pure black; the
+header / footer / top bar are not inside the fullscreen element (corroborated by the
+row-band sampling); Esc exits; the maximize button icon flips.
+
+**Not measured**:
+
+- **no human visual review** (how fullscreen actually looks, whether `object-fit: cover`
+  should be used to fill without black bars) — the screenshot
+  `.smoke/plswitch/fs-stage-bc-fullscreen.png` is handed to the user for eyeballing and
+  was **not inspected visually**;
+- stopping the broadcast from fullscreen was not tested and cannot be: the stop button is
+  off screen in fullscreen (§25.2), you have to leave fullscreen first;
+- dragging the picture, resizing the window, or clicking the picture overlay toolbar
+  (mute / restore) while fullscreen was not tested;
+- the Chinese UI fullscreen labels were not re-run (they reuse the existing keys
+  `bv.maximize` / `bv.restore`);
+- multiple monitors / hot-plugging a second screen were not tested;
 - the installer was not rebuilt (the 0.3.6 package in `dist_electron_v036` still predates
   this round and the previous ones).

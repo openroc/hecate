@@ -2142,6 +2142,10 @@ Teleport 到 `#room-start-host` 的 `.foot-src` 里，两个图标按钮的 DOM 
 
 **(3) 画面放大改屏幕全屏**
 
+> **本小节已被 §25 取代**：§24 是「整段 `.room` 全屏（标题栏、底栏留在屏内）」，
+> §25 改成「只把画面 `.stage` 全屏，标题栏和底栏都不在屏内、背景纯黑」。本小节保留
+> 为历史记录。
+
 - `App.vue`：
   - 两个房间 section 加 `ref="roomEl"`，class 绑定改成 `{ 'is-max': roomMax }`；
   - data 由 `maximized: false` 拆成 `fullscreen: false` + `roomMax: false`，
@@ -2192,6 +2196,8 @@ Teleport 到 `#room-start-host` 的 `.foot-src` 里，两个图标按钮的 DOM 
 
 **③ 屏幕全屏（真实鼠标事件，`requestFullscreen` 需要用户手势）**：
 
+> **已被 §25 取代**：§25 起 fullscreen 元素是 `.stage`（画面），标题栏 / 底栏不在屏内。
+
 | 步骤 | `document.fullscreenElement` | 视口 (innerWidth × innerHeight) | 标题栏 | 底栏 | 放大按钮 title |
 | --- | --- | --- | --- | --- | --- |
 | 点之前 | null | 1200 × 900 | 可见 | 可见 | `Maximize` |
@@ -2237,3 +2243,96 @@ Esc 两种）；全屏时视口 = 屏幕分辨率、标题栏与底栏仍在；�
   状态下再点按钮 = 还原」这条分支；
 - 全屏状态下拖拽画面、调整窗口等交互没测；
 - 没有重新打包安装包（`dist_electron_v036` 里的 0.3.6 安装包早于本轮及前几轮改动）。
+
+## 25. 真全屏：只全屏画面，隐藏标题栏与底栏，背景纯黑
+
+用户需求（原话，2026-12-30，接在 §24 之后）：
+
+> 屏幕最大化时 上面"room..."这一行隐藏掉, 下面"end..." 这一样也隐藏掉, 背景默认黑色,
+> 实现真全屏
+
+即：§24 把整段 `.room` 放进全屏（标题栏和底栏留在屏内）**不够**——用户要的是
+**画面独占整屏**，界面上的「room…」那一行（房间码 / 返回 / peers）和
+「End and return」那一行都不在屏内，画面之外是纯黑。
+
+### 25.1 实现
+
+- **全屏目标从 `.room` 改成 `.stage`**（画面舞台）：
+  `App.vue` 的 `toggleMax()` 里
+  ```js
+  const room = this.$refs.roomEl
+  const el = room && room.querySelector ? room.querySelector('.stage') : null
+  ```
+  然后对 `.stage` 调 `requestFullscreen()`。`.room-head`（room 码那行）和
+  `.room-foot`（「结束并返回」那行）都在 `.room` 里、**不在** `.stage` 里，
+  所以全屏时自动不在屏内；顶栏（品牌 / 窗口按钮）同理。
+- **背景纯黑**：`styles.css` 里把 §24 加的 `.room:fullscreen` 规则换成
+  ```css
+  .stage:fullscreen { background: #000; width: 100%; height: 100%; }
+  .stage:fullscreen video { background: #000; }
+  ```
+  视频是 `object-fit: contain`，画面比例和屏幕不一致时上下会留出黑边
+  （letterbox），这两条规则保证黑边是**纯黑**而不是主题底色。
+- 放大/还原按钮（`.stage-bar` 左下角那个）**留在屏内**——它是全屏状态下
+  唯一的退出入口之一；Esc 是另一个。
+- §24 的其它部分（轮播列表默认收起、开播后隐藏源切换组）不受影响。
+
+### 25.2 代价（明确的取舍）
+
+全屏后**看不到「结束并返回」按钮**：主播在全屏状态下没法点停播、没法点回首页。
+退出全屏只有两条路：按 **Esc**，或点画面左下角的**还原按钮**。
+这是用户明确要求的效果（把界面整行藏掉），不是 bug，但要知道。
+
+### 25.3 实测（内容级，不看图）
+
+源码实例 + CDP 9441，脚本 `.smoke/plswitch/pl-fs-stage.js`
+（`broadcast` 参数 = 先开播摄像头源再进全屏）。
+
+**进入全屏后**：
+
+| 项 | 实测值 |
+| --- | --- |
+| `document.fullscreenElement` | `stage`（`fullscreenIsStage: true`） |
+| 视口 innerWidth × innerHeight | **2560 × 1440**（= 屏幕分辨率） |
+| `.stage` 矩形 | x=0, y=0, **2560 × 1440**（贴满整屏） |
+| `.stage` 计算背景 | `rgb(0, 0, 0)`（纯黑） |
+| `.stage video` 计算背景 | `rgb(0, 0, 0)`（letterbox 也是纯黑） |
+| `.room-head` 在 fullscreen 元素内？ | false |
+| `.room-foot` 在 fullscreen 元素内？ | false |
+| `.topbar` 在 fullscreen 元素内？ | false |
+| 放大按钮 title | `Maximize` → `Restore` |
+
+**Esc 退出**：fullscreen 元素回到 null，视口回到 1200 × 900，`.stage` 矩形回到
+18,122 / 1164×682，背景回到 `rgb(13, 15, 18)`（主题底色）。
+
+**整屏截图的横向行带采样**（`.smoke/plswitch/fs-stage-bc-fullscreen.png`，
+2560 × 1440，开播中摄像头画面）：
+
+| 行带 | 平均色 | 说明 |
+| --- | --- | --- |
+| 0–25 | (6, 7, 8) | 顶部黑边 + 画面浮层工具条 |
+| 30–60 | (0, 0, 0) | **纯黑**上黑边 |
+| 700–740 | (63, 41, 29) | 摄像头画面 |
+| 1340–1380 | (93, 72, 56) | 摄像头画面 |
+| 1400–1439 | (2, 2, 2) | **纯黑**下黑边 |
+
+摄像头是 600×300（2:1），屏幕是 16:9，`object-fit: contain` 下上下各留约 80px
+黑边 —— 行带采样与这个几何吻合，且**没有出现任何一行界面 chrome**
+（标题栏 / 底栏 / 顶栏都不在截图里）。
+
+### 25.4 口径边界（哪些是实测，哪些没测）
+
+**实测**：全屏元素是 `.stage`；视口与 `.stage` 都是 2560×1440 贴满整屏；
+背景与视频 letterbox 都是纯黑；标题栏 / 底栏 / 顶栏都不在 fullscreen 元素内
+（截图行带采样佐证）；Esc 退出；放大按钮图标切换。
+
+**没测**：
+
+- **没有人工按观感复核**（全屏后画面观感、是否想改成 `object-fit: cover` 铺满不留黑边）——
+  截图 `.smoke/plswitch/fs-stage-bc-fullscreen.png` 已交付用户肉眼核对，
+  **未逐张目视复核**；
+- 全屏状态下停播没测也没法测：停播按钮全屏时不在屏内（§25.2），只能先退出全屏再停播；
+- 全屏状态下拖拽画面、调整窗口、点画面浮层工具条（静音 / 还原）没测；
+- 中文界面下的全屏文案没重跑（沿用既有键 `bv.maximize` / `bv.restore`）；
+- 多显示器 / 副屏热插拔没测；
+- 没有重新打包安装包（`dist_electron_v036` 里的 0.3.6 安装包仍早于本轮及之前各轮改动）。
