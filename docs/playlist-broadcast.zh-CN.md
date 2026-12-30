@@ -1774,6 +1774,8 @@ err.playlistSwitchFailed
 
 ### 21.3 开播后为什么是「保留但禁用」，不是「消失」
 
+> **本节结论已被 §24 取代**：§24 按用户要求改成「开播后整组隐藏」，本节保留为历史记录。
+
 原来这组控件在画面工具条里是**开播后直接消失**（源在 `recorder.start()` 时就锁死了，
 换源只能停掉重建 recorder，观众端会花屏）。照搬这个行为会出一个小问题：
 这组控件现在紧挨着「开始/停止直播」按钮，一旦消失，主按钮会在**开播瞬间横向跳
@@ -1783,6 +1785,10 @@ err.playlistSwitchFailed
 「直播中不能切换源」/ "Source is locked while streaming"，透明度 0.45（沿用全局
 `.btn:disabled`）。既守住了「直播中不能换源」，主按钮位置也不动
 （实测 `Start/Stop` 按钮 x 始终是 319）。
+
+> **已过时**：当时的顾虑是「控件消失会让主按钮横向跳两百多像素」。§23 把动作按钮
+> 挪到底栏右端并用 `margin-left: auto` 贴右之后，这个顾虑不再成立；§24 据此把
+> 控件改成**整组隐藏**。
 
 ### 21.4 实测（内容级，不看图）
 
@@ -1825,6 +1831,9 @@ err.playlistSwitchFailed
   「直播中不能切换源」（英文界面 "Source is locked while streaming"），
   `opacity: 0.45`；摄像头下拉 `disabled: true`、外层 `.foot-select` 透明度 0.45；
 - 「开始直播」→「停止直播」，**按钮 x 仍是 319**（控件没有消失 → 主按钮不跳位）。
+
+> **已过时**：§24 起，开播后这组控件不再「保留但禁用」，而是**整组隐藏**
+> （`.foot-src` 连同摄像头设备下拉一起从底栏消失）。
 
 **中英文案**（切换界面语言实测）：中文 `摄像头` / `本地轮播` / `系统默认` /
 `开始直播` / `结束并返回` / `直播中不能切换源`；英文 `Camera` / `Local playlist` /
@@ -2059,6 +2068,8 @@ Teleport 到 `#room-start-host` 的 `.foot-src` 里，两个图标按钮的 DOM 
 动作按钮右端对齐（矩形 + `margin-left` 计算值）；互斥显示（按钮数量 + 文案，中英文，
 摄像头源与轮播源各测一遍）；点「结束并返回」确实停播并回首页；开播中源按钮仍禁用。
 
+> **已过时**：最后半句「开播中源按钮仍禁用」被 §24 取代 —— 现在是**开播后整组隐藏**。
+
 **没测**：
 
 - **没有人工按观感复核**（按钮是否真的"看着在右下角"、间距是否舒服）——
@@ -2095,3 +2106,132 @@ Teleport 到 `#room-start-host` 的 `.foot-src` 里，两个图标按钮的 DOM 
 
 窄档下底栏仍然排在一行里（源切换 291px + 动作按钮 120px 放得下），
 动作按钮靠 `margin-left: auto` 贴在右边缘。**这是 CDP 视口模拟，不是真的把窗口拖窄。**
+
+## 24. 轮播列表默认收起、开播后隐藏源切换、画面放大改屏幕全屏
+
+用户需求（原话，2026-12-30）：
+
+> 轮播开始后会自动弹出轮播内容的列表, 这个默认不弹出; 开始直播或者轮播后, 左下的,
+> 轮播按钮,和摄像头选择按钮,可以隐藏不显示; 修改页面最大化为屏幕最大化;
+
+拆成三件事：(1) 轮播开播后**不再自动弹出**轮播内容列表；(2) 开播后（摄像头源或轮播源）
+底栏左端的**源切换组整组隐藏**；(3) 画面上的「放大」从**页内最大化**改成**屏幕全屏**。
+
+### 24.1 实现
+
+**(1) 轮播列表默认收起**
+
+- `BroadcastVideo.vue` 的 `playlistPanelOpen` 初值由 `true` 改成 `false`；
+- 直播面板 `.pl-panel-live` 的 `v-if` 不动（仍是
+  `isBroadcast && playlist && playlistPanelOpen`），只是初值变了；
+- **底栏的「轮播控制」按钮保留**（`v-if="isBroadcast"`），仍可手动展开/收起，
+  按钮文案随状态在 `Playlist control ▸` / `▾` 之间切换，`aria-expanded` 同步；
+- 轮播**开播前**的目录面板（`.pl-panel`，选文件用的）不受影响。
+
+**(2) 开播后隐藏源切换组**
+
+- `BroadcastVideo.vue` 里源切换组的 `<Teleport>` 守卫由 `v-if="mode === 'server'"`
+  改成 `v-if="mode === 'server' && !isBroadcast"` —— 整个 `.foot-src`（轮播按钮 +
+  摄像头按钮 + 摄像头设备下拉）一起从底栏消失；
+- 判定用的是 **`isBroadcast`（已经开播）**，不是「当前切到了轮播」：
+  如果按「切到轮播就隐藏」，用户在**开播前**切到轮播后就再也换不回摄像头源了；
+- 底栏左端因此会空出来，但动作按钮是 `margin-left: auto` 贴右端的，
+  位置不受影响（实测动作按钮仍与底栏右缘对齐）；
+- `bv.sourceLocked` 这个键（"直播中不能切换源"）**没有删**：按钮 title 绑定里
+  仍然保留防御性的 disabled/title 逻辑，只是元素在开播后不再渲染。
+
+**(3) 画面放大改屏幕全屏**
+
+- `App.vue`：
+  - 两个房间 section 加 `ref="roomEl"`，class 绑定改成 `{ 'is-max': roomMax }`；
+  - data 由 `maximized: false` 拆成 `fullscreen: false` + `roomMax: false`，
+    `maximized` 变成 computed：`this.fullscreen || this.roomMax`
+    （只用来驱动放大/还原按钮的图标与 title）；
+  - `toggleMax()` 重写：已在全屏 → `document.exitFullscreen()`；否则对
+    `this.$refs.roomEl` 调 `requestFullscreen()`；两者都不可用时才退回
+    `roomMax`（旧的页内最大化）。**页内最大化状态下再点同一个按钮是「还原」**，
+    不会再顶进全屏；
+  - 新增 `onFullscreenChange()`：监听 `document` 的 `fullscreenchange`，
+    同步 `fullscreen`（用户按 Esc、主进程切走都会触发），并在进全屏时清掉
+    `roomMax`；
+  - 新增 `exitFullscreen()`：`enterPublish` / `enterWatch` / `leaveToHome` 时调用，
+    避免把旧页面留在屏幕上；
+- `styles.css`：新增 `.room:fullscreen { background: var(--bg); width: 100%; height: 100%; }`；
+  旧的 `.room.is-max` 规则保留（兜底路径还在用）；
+- `BroadcastVideo.vue`：`.stage` 上的 `:class="{ 'is-max': maximized }"` 删除
+  （这个 class 没有对应样式，是残留）。
+
+**为什么全屏的是 `.room` 而不是 `.stage`（画面）**：`.room` 段里还有标题栏
+（返回按钮）和底栏（「结束并返回」）。主播全屏之后仍然需要能停播、能退出 ——
+只全屏画面会把这些控件一起关在屏幕外。
+
+### 24.2 实测（内容级，不看图）
+
+源码实例 + CDP 9441（`HECATE_ROOM_ID=PLSW1`、`HECATE_WS_PORT=7799`、`HECATE_AUTO_BROADCAST=0`），
+脚本 `.smoke/plswitch/pl-hide-panel.js`、`.smoke/plswitch/pl-fullscreen.js`、
+`.smoke/plswitch/pl-fs-broadcast.js`。
+
+**① 源切换组隐藏（摄像头源与轮播源各测一遍）**：
+
+| 状态 | `.foot-src` 在场 | 源按钮数 | 摄像头下拉 | `#room-start-host` 子节点数 |
+| --- | --- | --- | --- | --- |
+| 未开播 | true | 2 | 在场 | 1 |
+| 摄像头开播 | false | 0 | 不在场 | 0 |
+| 轮播开播 | false | 0 | 不在场 | 0 |
+
+动作按钮不受影响：未开播 `Start streaming`，开播后 `End and return`，仍是 1 个；
+右端对齐 `actionFlushRight: true`（action right = 1182 = 底栏 right = 1182）。
+
+**② 轮播列表默认收起，但底栏按钮能手动展开**：
+
+| 时刻 | `.pl-panel-live` | 列表行数 | 底栏按钮文案 | `aria-expanded` |
+| --- | --- | --- | --- | --- |
+| 轮播刚开播 | **false** | 0 | `Playlist control ▸` | `false` |
+| 点「轮播控制」 | true | 3 | `Playlist control ▾` | `true` |
+| 再点一次 | false | 0 | `Playlist control ▸` | `false` |
+
+**③ 屏幕全屏（真实鼠标事件，`requestFullscreen` 需要用户手势）**：
+
+| 步骤 | `document.fullscreenElement` | 视口 (innerWidth × innerHeight) | 标题栏 | 底栏 | 放大按钮 title |
+| --- | --- | --- | --- | --- | --- |
+| 点之前 | null | 1200 × 900 | 可见 | 可见 | `Maximize` |
+| 真实鼠标点击放大按钮 | `.room`（`fullscreenIsRoom: true`） | **2560 × 1440** | 可见 | 可见 | `Restore` |
+| 再点同一按钮（合成 click） | null | 1200 × 900 | 可见 | 可见 | `Maximize` |
+| 进全屏后按 Esc | null | 1200 × 900 | 可见 | 可见 | `Maximize` |
+
+- 2560 × 1440 就是本机屏幕分辨率（`[System.Windows.Forms.Screen]::AllScreens`：
+  只有一块 `2560 × 1440` 的主屏，工作区 `2560 × 1410`），即**整屏铺满**；
+- **一个坑**：开发模式下 Electron 会自动打开 DevTools 并停靠在右侧，占掉约 357px，
+  于是全屏时视口是 `2203 × 1440` 而不是 `2560 × 1440`。把 DevTools 面板关掉后
+  再测才是整屏。测全屏宽度时务必先关 DevTools，否则会误判成「没铺满」。
+
+**④ 广播中进全屏仍能停播**（`pl-fs-broadcast.js`，全程真实鼠标事件）：
+
+- 开播后进全屏：源切换组仍然隐藏（`srcButtonCount: 0`、`selectPresent: false`），
+  底栏动作按钮 `End and return` 可见且可点；
+- 在全屏里真实鼠标点「End and return」（结束并返回）→ 停播、**退出全屏**
+  （`fullscreenElement: null`）、回到首页（`inRoom: false`）。
+
+### 24.3 口径边界（哪些是实测，哪些没测）
+
+**实测**：轮播列表默认收起 + 手动展开/收起；开播后源切换组与摄像头下拉隐藏
+（摄像头源、轮播源两档）；动作按钮右端对齐不受影响；全屏进入/退出（按钮二次点击、
+Esc 两种）；全屏时视口 = 屏幕分辨率、标题栏与底栏仍在；广播中在全屏里点
+「结束并返回」能停播回首页；i18n 中英两表逐键对齐（`node .smoke/i18n-check.js`
+→ `ALIGNED`，190/190，本轮**没有新增任何键**）；`npx eslint` 对改动文件 0 error；
+`npm run build` 通过。
+
+**没测**：
+
+- **没有人工按观感复核**（全屏后画面铺满的实际观感、底栏在 2560 宽下的疏密）——
+  判定口径是内容级测量，本轮**没有**截全屏态的截图，也没有逐张目视复核；
+- 全屏用的是 **DOM Fullscreen API**（不是 Electron 窗口级 `maximize`）：
+  Windows 上是系统级真全屏（任务栏和别的应用都被遮住），但不是「窗口最大化」，
+  没有多窗口平铺；多显示器 / 副屏热插拔没测；
+- 中文界面下的全屏链路没重跑（测量时界面是英文）：文案沿用既有 i18n 键
+  `bv.maximize` = 最大化 / `bv.restore` = 还原，本轮没改这两个键；
+- 兜底路径（页内最大化）**没有实测**：Electron 里 `requestFullscreen` 总是可用，
+  兜底分支只在不支持 Fullscreen API 的环境才会走到；本轮只补了「页内最大化
+  状态下再点按钮 = 还原」这条分支；
+- 全屏状态下拖拽画面、调整窗口等交互没测；
+- 没有重新打包安装包（`dist_electron_v036` 里的 0.3.6 安装包早于本轮及前几轮改动）。

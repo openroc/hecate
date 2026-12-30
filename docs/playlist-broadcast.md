@@ -2038,6 +2038,9 @@ playback area and the *Local playlist* button are moved to the footer, to the **
 
 ### 21.3 Why the group is kept but disabled while broadcasting
 
+> **This section's conclusion is superseded by §24**: §24 changes the behaviour to
+> "the whole group is hidden while broadcasting", as the user asked. Kept as history.
+
 Originally the group simply **disappeared** from the stage toolbar once broadcasting
 started (the source is locked when `recorder.start()` runs; swapping it would mean
 tearing down and rebuilding the recorder, which makes viewers' playback glitch). Copying
@@ -2049,6 +2052,11 @@ So the group is now **kept in place but `disabled`**, with the title changed to
 *直播中不能切换源* / "Source is locked while streaming" and 0.45 opacity (reusing the
 global `.btn:disabled`). That still enforces "no source switching while live", and the
 primary button does not move (measured: the start/stop button stays at x = 319).
+
+> **Outdated**: the concern back then was "the group vanishing would make the primary
+> button jump sideways by a few hundred pixels". Once §23 moved the action button to the
+> right edge of the footer and pinned it there with `margin-left: auto`, that concern no
+> longer applies; §24 therefore **hides the group entirely**.
 
 ### 21.4 Measurement (content-level, no screenshots)
 
@@ -2095,6 +2103,9 @@ switching back to *Camera* restores the dropdown.
   `.foot-select` has 0.45 opacity;
 - *Start streaming* turns into *Stop streaming* while the button **stays at x = 319**
   (the controls do not vanish → the primary button does not jump).
+
+> **Outdated**: as of §24 the group is no longer "kept but disabled" while live — it is
+> **hidden entirely** (`.foot-src` and the camera device dropdown both leave the footer).
 
 **Both UI languages (measured after switching the interface language)**: Chinese
 `摄像头` / `本地轮播` / `系统默认` / `开始直播` / `结束并返回` / `直播中不能切换源`;
@@ -2356,6 +2367,9 @@ Source instance + CDP 9441 (`HECATE_ROOM_ID=PLSW1`, `HECATE_WS_PORT=7799`,
 **Also confirmed**: while live, both source buttons are still `disabled: true` with
 `title="Source is locked while streaming"` — the §21 rule survived the rework.
 
+> **Outdated**: superseded by §24 — while live the source group is now **hidden**, not
+> disabled.
+
 ### 23.4 Scope of the evidence (what was measured, what was not)
 
 **Measured**: footer DOM order; left/right positions of the two source buttons (icon + title +
@@ -2405,3 +2419,155 @@ wide 843 / narrow 520 × dark / light, four samples, taken while live):
 At 520 px the footer still fits on one line (source group 291 px + action button 120 px) and
 the action button stays flush right thanks to `margin-left: auto`.
 **This is a CDP viewport simulation, not a real window resize.**
+
+## 24. Playlist panel collapsed by default, source group hidden while live, screen fullscreen
+
+User request (verbatim, 2026-12-30):
+
+> 轮播开始后会自动弹出轮播内容的列表, 这个默认不弹出; 开始直播或者轮播后, 左下的,
+> 轮播按钮,和摄像头选择按钮,可以隐藏不显示; 修改页面最大化为屏幕最大化;
+
+Three things: (1) the playlist content list must **not pop up automatically** once the
+playlist broadcast starts; (2) after going live (camera **or** playlist source), the
+**source switch group** at the left end of the footer may be **hidden**; (3) the picture's
+"maximize" changes from **page-internal maximization** to **screen fullscreen**.
+
+### 24.1 Implementation
+
+**(1) Playlist panel collapsed by default**
+
+- `BroadcastVideo.vue`: `playlistPanelOpen` initial value changed from `true` to `false`;
+- the live panel's `v-if` is unchanged (still
+  `isBroadcast && playlist && playlistPanelOpen`) — only the initial value changed;
+- the footer's "Playlist control" button stays (`v-if="isBroadcast"`) and still opens /
+  closes the list manually; its label flips between `Playlist control ▸` and `▾`, with
+  `aria-expanded` kept in sync;
+- the **setup** panel (the directory picker shown *before* going live) is unaffected.
+
+**(2) Source group hidden while live**
+
+- `BroadcastVideo.vue`: the source group's `<Teleport>` guard changed from
+  `v-if="mode === 'server'"` to `v-if="mode === 'server' && !isBroadcast"` — the whole
+  `.foot-src` (playlist button + camera button + camera device dropdown) leaves the
+  footer;
+- the condition is **`isBroadcast` (already live)**, not "the playlist source is
+  currently selected": if it keyed on the selected source, the user could no longer
+  switch **back** to the camera before going live;
+- the left end of the footer is now empty, but the action button is pinned right with
+  `margin-left: auto`, so it does not move (measured: the action button stays flush
+  right);
+- the `bv.sourceLocked` key ("Source is locked while streaming") is **not** removed: the
+  button title binding still keeps its defensive disabled/title logic, the element is
+  simply no longer rendered while live.
+
+**(3) Maximize becomes screen fullscreen**
+
+- `App.vue`:
+  - both room sections get `ref="roomEl"`, and the class binding becomes
+    `{ 'is-max': roomMax }`;
+  - data `maximized: false` is split into `fullscreen: false` + `roomMax: false`;
+    `maximized` becomes a computed property: `this.fullscreen || this.roomMax`
+    (it only drives the maximize/restore button's icon and title);
+  - `toggleMax()` is rewritten: already fullscreen → `document.exitFullscreen()`;
+    otherwise `requestFullscreen()` on `this.$refs.roomEl`; if neither is available it
+    falls back to `roomMax` (the old page-internal maximization). **While in the
+    page-internal fallback, clicking the same button restores** instead of entering
+    fullscreen;
+  - new `onFullscreenChange()`: listens to `document`'s `fullscreenchange`, syncs
+    `fullscreen` (the user pressing Esc, or the main process switching away, both fire
+    it) and clears `roomMax` when entering fullscreen;
+  - new `exitFullscreen()`: called from `enterPublish` / `enterWatch` / `leaveToHome` so
+    an old page is not left on the screen;
+- `styles.css`: new `.room:fullscreen { background: var(--bg); width: 100%; height: 100%; }`;
+  the old `.room.is-max` rule is kept (the fallback path still uses it);
+- `BroadcastVideo.vue`: the `:class="{ 'is-max': maximized }"` on `.stage` is removed
+  (that class had no matching style — it was a leftover).
+
+**Why `.room` and not `.stage` (the picture) is the fullscreen target**: the `.room`
+segment also holds the header (back button) and the footer ("End and return"). After
+going fullscreen the host still needs to stop the broadcast and to leave — fullscreening
+only the picture would push those controls off the screen.
+
+### 24.2 Measurement (content-level, no screenshots)
+
+Source instance + CDP 9441 (`HECATE_ROOM_ID=PLSW1`, `HECATE_WS_PORT=7799`,
+`HECATE_AUTO_BROADCAST=0`), scripts `.smoke/plswitch/pl-hide-panel.js`,
+`.smoke/plswitch/pl-fullscreen.js`, `.smoke/plswitch/pl-fs-broadcast.js`.
+
+**① Source group hidden (measured for the camera source and the playlist source)**:
+
+| state | `.foot-src` present | source buttons | camera dropdown | `#room-start-host` children |
+| --- | --- | --- | --- | --- |
+| idle | true | 2 | present | 1 |
+| camera live | false | 0 | absent | 0 |
+| playlist live | false | 0 | absent | 0 |
+
+The action button is unaffected: `Start streaming` when idle, `End and return` when live,
+still exactly one; flush right `actionFlushRight: true` (action right = 1182 = footer
+right = 1182).
+
+**② Playlist list collapsed by default, but the footer button opens it manually**:
+
+| moment | `.pl-panel-live` | rows | footer button label | `aria-expanded` |
+| --- | --- | --- | --- | --- |
+| right after the playlist went live | **false** | 0 | `Playlist control ▸` | `false` |
+| click "Playlist control" | true | 3 | `Playlist control ▾` | `true` |
+| click again | false | 0 | `Playlist control ▸` | `false` |
+
+**③ Screen fullscreen (real mouse events — `requestFullscreen` needs a user gesture)**:
+
+| step | `document.fullscreenElement` | viewport (innerWidth × innerHeight) | header | footer | button title |
+| --- | --- | --- | --- | --- | --- |
+| before the click | null | 1200 × 900 | visible | visible | `Maximize` |
+| real mouse click on the maximize button | `.room` (`fullscreenIsRoom: true`) | **2560 × 1440** | visible | visible | `Restore` |
+| click the same button again (synthetic click) | null | 1200 × 900 | visible | visible | `Maximize` |
+| press Esc while fullscreen | null | 1200 × 900 | visible | visible | `Maximize` |
+
+- 2560 × 1440 is this machine's screen resolution
+  (`[System.Windows.Forms.Screen]::AllScreens`: a single 2560 × 1440 primary display,
+  working area 2560 × 1410), i.e. it **fills the whole screen**;
+- **one gotcha**: in dev mode Electron opens DevTools automatically and docks it to the
+  right, taking about 357 px, so the fullscreen viewport measures 2203 × 1440 instead of
+  2560 × 1440. Only after closing the DevTools panel does it measure full screen.
+  Close DevTools before measuring the fullscreen width, otherwise "it does not fill the
+  screen" is a false conclusion.
+
+**④ Stopping the broadcast from fullscreen while live** (`pl-fs-broadcast.js`, real mouse
+events throughout):
+
+- after going live, entering fullscreen keeps the source group hidden
+  (`srcButtonCount: 0`, `selectPresent: false`), and the footer action button
+  `End and return` is visible and clickable;
+- clicking "End and return" with a real mouse click **inside fullscreen** → the
+  broadcast stops, fullscreen is **exited** (`fullscreenElement: null`) and the app
+  returns to the home screen (`inRoom: false`).
+
+### 24.3 Scope of the evidence (what was measured, what was not)
+
+**Measured**: playlist list collapsed by default + manual open/close; the source group and
+the camera dropdown hidden while live (camera source and playlist source); the action
+button stays flush right; fullscreen enter/exit (second click on the button, and Esc);
+fullscreen viewport = screen resolution with header and footer still on screen; stopping
+the broadcast and returning home from inside fullscreen; i18n tables aligned key by key
+(`node .smoke/i18n-check.js` → `ALIGNED`, 190/190 — **no new keys** this round);
+`npx eslint` reports 0 errors on the changed files; `npm run build` succeeds.
+
+**Not measured**:
+
+- **no human visual review** (how fullscreen actually looks, how the footer spreads at
+  2560 px wide) — the criterion here is content-level measurement; **no fullscreen
+  screenshot** was taken this round and nothing was inspected visually;
+- fullscreen uses the **DOM Fullscreen API** (not Electron's window-level `maximize`):
+  on Windows that is a system-level true fullscreen (the taskbar and other apps are
+  covered) but not "maximized window" and not side-by-side windows; multiple monitors /
+  hot-plugging a second screen were not tested;
+- the Chinese UI fullscreen path was not re-run (the UI was English during measurement):
+  the labels reuse the existing i18n keys `bv.maximize` = 最大化 / `bv.restore` = 还原,
+  neither of which changed this round;
+- the **fallback path (page-internal maximization) was not exercised**: in Electron
+  `requestFullscreen` is always available, so the fallback branch is only reached in
+  environments without the Fullscreen API. Only the "page-internal maximized → click
+  restores" branch was added this round;
+- dragging the picture or resizing the window while fullscreen was not tested;
+- the installer was not rebuilt (the 0.3.6 package in `dist_electron_v036` still predates
+  this round and the previous ones).
