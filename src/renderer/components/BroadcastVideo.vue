@@ -1514,8 +1514,10 @@ export default {
                 if (video.error) return
 
                 let bufferedEnd = 0
+                let bufferedStart = 0
                 try {
                     if (sb.buffered.length) {
+                        bufferedStart = sb.buffered.start(0)
                         bufferedEnd = sb.buffered.end(sb.buffered.length - 1)
                     }
                 } catch (e) {
@@ -1533,12 +1535,18 @@ export default {
                 if (video.currentTime === lastTime) {
                     stuck += 1
                     if (stuck > 3) {
-                        const target = Math.max(0, bufferedEnd - 0.5)
-                        console.log(`client>> 卡住，seek 到直播边缘 ${target}`)
-                        try {
-                            video.currentTime = target
-                        } catch (e) {
-                            console.warn('seek failed', e)
+                        // 不要把播放头停在 bufferedEnd-0.5：那是直播数据的最末端，
+                        // 后面一帧都没有，seek 过去必然欠载，画面会卡住。
+                        // 往回留 2 秒缓冲；缓冲本身太短时无处可退，直接不动。
+                        const span = bufferedEnd - bufferedStart
+                        if (span >= 1.5) {
+                            const target = Math.max(bufferedStart, bufferedEnd - 2)
+                            console.log(`client>> 卡住，seek 到直播边缘 ${target.toFixed(2)}`)
+                            try {
+                                video.currentTime = target
+                            } catch (e) {
+                                console.warn('seek failed', e)
+                            }
                         }
                         stuck = 0
                     }
@@ -1559,8 +1567,22 @@ export default {
             const sb = this.sourceBuffer
             if (!video || !sb) return
             try {
-                if (sb.buffered.length) {
-                    video.currentTime = Math.max(0, sb.buffered.end(sb.buffered.length - 1) - 0.5)
+                if (!sb.buffered.length) return
+                const edge = sb.buffered.end(sb.buffered.length - 1)
+                // 直播流里 buffered.end 就是数据末端：seek 到 edge-0.5 等于跳到
+                // 没有缓冲的地方，必然立刻欠载（readyState 掉到 1/2），画面卡住。
+                // 这里的 seek 原本是为了「切回窗口时追上直播」，所以改成条件 seek：
+                //   1) 落后不大时不动，避免制造欠载；
+                //   2) 真要追也留 3 秒缓冲，别停在末端。
+                const LAG_LIMIT = 15
+                const KEEP_BUFFER = 3
+                const lag = edge - video.currentTime
+                if (!video.paused && lag > LAG_LIMIT) {
+                    const target = Math.max(0, edge - KEEP_BUFFER)
+                    console.log(
+                        `client>> 窗口恢复焦点，落后 ${lag.toFixed(2)}s，追到直播边缘 ${target.toFixed(2)}`
+                    )
+                    video.currentTime = target
                 }
             } catch (e) {
                 console.warn('focus seek failed', e)
