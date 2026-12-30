@@ -457,13 +457,18 @@ input[type='number'] {
   gap: 12px;
 }
 
-/* 屏幕全屏（Fullscreen API）：整段 .room 占满屏幕。
-   标题栏和底栏按钮都留在里面 —— 主播全屏后仍然要能停播、能退出。
-   背景色跟着主题走，不然全屏时会露出 body 的底色。 */
-.room:fullscreen {
-  background: var(--bg);
+/* 真全屏（Fullscreen API）：只把画面舞台（.stage）铺满整屏。
+   标题栏、底栏、顶栏都不在 fullscreen 元素里 → 全屏时它们不显示，
+   画面之外的部分是纯黑。 */
+.stage:fullscreen {
+  background: #000;
   width: 100%;
   height: 100%;
+}
+
+/* 全屏时视频的留白边（letterbox）也是纯黑 */
+.stage:fullscreen video {
+  background: #000;
 }
 
 .room-head {

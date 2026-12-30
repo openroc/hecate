@@ -723,16 +723,18 @@ export default {
       if (m.winResizeEnd) m.winResizeEnd()
     },
     // =============================================================
-    // 画面放大：屏幕全屏（Fullscreen API）
+    // 画面放大：真全屏（Fullscreen API）
     // =============================================================
     //
     // 以前是「页内最大化」：.room.is-max 只把视频撑满内容区，标题栏和
-    // 底栏按钮都留着，但整个应用窗口还是那么大。现在改成**屏幕最大化**：
-    // 对整个 .room 分段调用 requestFullscreen()，让这一段占满整块屏幕。
+    // 底栏按钮都留着，但整个应用窗口还是那么大。现在改成**真全屏**：
+    // 只对画面舞台（.stage）调用 requestFullscreen()，让这一块占满整块屏幕。
     //
-    // 为什么全屏的是 .room 而不是 .stage（画面）：
-    //   .room 里还有标题栏（返回按钮）和底栏（「结束并返回」）。主播全屏后
-    //   仍然需要能停播、能退出 —— 只全屏画面会把这些控件一起关在屏幕外。
+    // 为什么只全屏 .stage 而不是整段 .room：
+    //   用户要求「上面 room 那一行、下面 end 那一行都隐藏掉」—— 这两行
+    //   （.room-head / .room-foot）都在 .room 里、不在 .stage 里，所以只全屏
+    //   舞台时它们自动不在屏内，画面之外是纯黑。全屏后只能靠 Esc 或画面
+    //   左下角的还原按钮退出。
     //
     // 兜底：浏览器 / Electron 不支持 Fullscreen API 时，退回旧的页内最大化
     // （.room.is-max），至少不会让按钮没反应。
@@ -750,7 +752,8 @@ export default {
         this.roomMax = false
         return
       }
-      const el = this.$refs.roomEl
+      const room = this.$refs.roomEl
+      const el = room && room.querySelector ? room.querySelector('.stage') : null
       if (el && el.requestFullscreen) {
         try {
           await el.requestFullscreen()
