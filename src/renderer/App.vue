@@ -122,6 +122,14 @@
         />
 
         <div class="room-foot">
+          <!--
+            开播前的源切换控件落点（摄像头 / 选择摄像头 / 选择轮播）。
+            BroadcastVideo 用 <Teleport defer> 把它们搬到这里，
+            排在「开始/停止直播」按钮的**左侧**（用户要求）。
+            defer 必需：底栏在 DOM 里排在 BroadcastVideo 后面。
+          -->
+          <span id="room-start-host" class="room-foot-host room-foot-host-start"></span>
+
           <button
             type="button"
             class="btn btn-primary"

@@ -44,65 +44,6 @@
         </button>
 
         <!--
-          源选择：摄像头 / 本地轮播（互斥）。
-
-          为什么放在工具条里、而且只有开播前能切：MediaRecorder 在
-          recorder.start() 时就绑定了轨道集合，没有 replaceTrack 这类 API，
-          换源只能停掉重建 recorder —— 那会打断分片的连续性，观众端会花屏。
-          轮播源**完全不调用 getUserMedia**，所以用它开播不需要摄像头权限。
-        -->
-        <div v-if="mode === 'server' && !isBroadcast" class="stage-source">
-          <button
-            type="button"
-            class="stage-btn stage-src-btn"
-            :class="{ 'is-on': sourceMode === 'camera' }"
-            :title="t('bv.sourceCamera')"
-            @click="setSourceMode('camera')"
-          >
-            <AppIcon name="camera" size="sm" />
-          </button>
-          <button
-            type="button"
-            class="stage-btn stage-src-btn"
-            :class="{ 'is-on': sourceMode === 'playlist' }"
-            :title="t('bv.sourcePlaylist')"
-            @click="setSourceMode('playlist')"
-          >
-            <AppIcon name="play" size="sm" />
-          </button>
-        </div>
-
-        <!--
-          主播端：开播前选摄像头。
-
-          为什么直播中不让换：MediaRecorder 在 recorder.start() 时就绑定了轨道集合，
-          没有 replaceTrack 这类 API。换设备只能停掉重建 recorder，那会打断 WebM
-          分片的连续性，观众端的 SourceBuffer 会花屏/报错。所以这里只在**未开播**时显示。
-
-          为什么点开才去拿 label：Chromium 在摄像头权限授予前不给 label（枚举得到设备，
-          但认不出是哪个）。要拿到 label 就得先开一次流，那会点亮摄像头指示灯——
-          所以不无条件探测，等用户真的要用这个下拉框时再探。
-        -->
-        <label
-          v-if="mode === 'server' && !isBroadcast && sourceMode === 'camera'"
-          class="stage-device"
-          :title="t('bv.camera')"
-          @mousedown="ensureCameraLabels"
-          @focusin="ensureCameraLabels"
-        >
-          <AppIcon name="camera" size="sm" />
-          <select
-            class="device-select"
-            :value="cameraDeviceId"
-            :disabled="cameras.length === 0"
-            @change="onCameraChange"
-          >
-            <option value="">{{ t('bv.cameraAuto') }}</option>
-            <option v-for="c in cameraOptions" :key="c.deviceId" :value="c.deviceId">{{ c.name }}</option>
-          </select>
-        </label>
-
-        <!--
           工具条右侧的芯片组：摄像头名 / 静音告警 / 码率 / peers。
 
           为什么分组：.stage-chip 之前各自带 margin-left:auto，
@@ -318,6 +259,78 @@
         实现上只动 playlist.js 的 monitorGain 支路（增益 0/1 + ac.setSinkId），
         **不碰解码器元素的 muted / volume** —— 那两个一动整场直播就静音了。
       -->
+      <!--
+        开播前的源切换控件：摄像头 / 选择摄像头 / 选择轮播。
+
+        原来这组在画面左下角的工具条里，用户要求挪到底栏「开始直播」按钮的**左侧**：
+        换源和开播是开播前最常做的两步，放在同一处一眼可见。
+
+        为什么用 Teleport 而不是把状态搬到 App.vue：
+          · sourceMode / cameraDeviceId / cameraOptions 的状态和事件全在
+            BroadcastVideo 里（setSourceMode / onCameraChange / ensureCameraLabels）；
+          · Teleport 让控件**物理上**待在底栏（跟「开始直播」同一行、同一高度），
+            状态和事件原地不动。
+        defer 是必须的：底栏容器在 DOM 里排在 BroadcastVideo 后面，
+        同一轮渲染里它还不存在，defer 让 Teleport 等整个树挂完再找目标。
+
+        为什么只有开播前能切：MediaRecorder 在 recorder.start() 时就绑定了轨道集合，
+        没有 replaceTrack 这类 API，换源只能停掉重建 recorder —— 那会打断分片的
+        连续性，观众端会花屏。所以开播后这组按钮**保留但禁用**（标题改成
+        「直播中不能切换源」）：控件如果直接消失，紧挨着它的「开始/停止直播」
+        按钮会在开播瞬间横向跳一下；保留禁用态既守住了「直播中不能换源」，
+        也让主按钮的位置纹丝不动。
+        轮播源**完全不调用 getUserMedia**，所以用它开播不需要摄像头权限。
+
+        为什么点开才去拿摄像头 label：Chromium 在摄像头权限授予前不给 label
+        （枚举得到设备，但认不出是哪个）。要拿到 label 就得先开一次流，那会点亮
+        摄像头指示灯 —— 所以不无条件探测，等用户真的要用这个下拉框时再探。
+      -->
+      <Teleport v-if="mode === 'server'" defer to="#room-start-host">
+        <div class="foot-src">
+          <button
+            type="button"
+            class="btn btn-icon foot-ctl-btn"
+            :class="{ 'is-on': sourceMode === 'camera' }"
+            :title="isBroadcast ? t('bv.sourceLocked') : t('bv.sourceCamera')"
+            :disabled="isBroadcast"
+            @click="setSourceMode('camera')"
+          >
+            <AppIcon name="camera" size="sm" />
+          </button>
+
+          <button
+            type="button"
+            class="btn btn-icon foot-ctl-btn"
+            :class="{ 'is-on': sourceMode === 'playlist' }"
+            :title="isBroadcast ? t('bv.sourceLocked') : t('bv.sourcePlaylist')"
+            :disabled="isBroadcast"
+            @click="setSourceMode('playlist')"
+          >
+            <AppIcon name="play" size="sm" />
+          </button>
+
+          <label
+            v-if="sourceMode === 'camera'"
+            class="foot-select"
+            :class="{ 'is-disabled': isBroadcast }"
+            :title="isBroadcast ? t('bv.sourceLocked') : t('bv.camera')"
+            @mousedown="ensureCameraLabels"
+            @focusin="ensureCameraLabels"
+          >
+            <select
+              class="device-select foot-select-el"
+              :value="cameraDeviceId"
+              :disabled="isBroadcast || cameras.length === 0"
+              @change="onCameraChange"
+            >
+              <option value="">{{ t('bv.cameraAuto') }}</option>
+              <option v-for="c in cameraOptions" :key="c.deviceId" :value="c.deviceId">{{ c.name }}</option>
+            </select>
+            <span class="foot-select-caret">▾</span>
+          </label>
+        </div>
+      </Teleport>
+
       <Teleport v-if="mode === 'server'" defer to="#room-foot-host">
         <div v-if="sourceMode === 'playlist'" class="foot-ctl">
           <button
@@ -2130,16 +2143,25 @@ export default {
     display: flex;
 }
 
-/* 源切换（摄像头 / 本地轮播）：与工具条里的按钮同一层级 */
-.stage-source {
+/*
+ * 源切换（摄像头 / 本地轮播）：现在在底栏「开始直播」左侧（.foot-src），
+ * 样式复用 .foot-ctl-btn / .foot-select，见本文件底部「底栏控件」一段。
+ */
+.foot-src {
     display: flex;
     align-items: center;
-    gap: 6px;
+    gap: 10px;
 }
 
-.stage-src-btn.is-on {
-    background: rgba(47, 91, 255, 0.55);
-    border-color: rgba(255, 255, 255, 0.45);
+/* 摄像头下拉在底栏里可以比画面上的宽一点（设备名比较长） */
+.foot-src .foot-select-el {
+    max-width: 220px;
+}
+
+/* 开播中：源切换整组禁用（.btn:disabled 的透明度由全局 .btn:disabled 给） */
+.foot-select.is-disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
 }
 
 /*
