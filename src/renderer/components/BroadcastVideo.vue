@@ -102,108 +102,97 @@
           </select>
         </label>
 
-        <!-- 直播中显示实际在用的摄像头（可能与用户所选不同：降级回默认时） -->
-        <span v-if="mode === 'server' && isBroadcast && cameraName" class="stage-chip">
-          {{ cameraName }}
-        </span>
+        <!--
+          工具条右侧的芯片组：摄像头名 / 静音告警 / 码率 / peers。
 
-        <!-- 直播中显示正在播的文件（轮播源） -->
-        <span v-if="mode === 'server' && isBroadcast && playlistNowPlaying" class="stage-chip">
+          为什么分组：.stage-chip 之前各自带 margin-left:auto，
+          几个芯片会被 auto 撑开、散在一条线上。现在合成一个组，
+          组整体靠右、组内并排 —— peers 按钮落在最右下角，
+          和它展开的 peer 面板（右下角浮层）同侧对齐。
+        -->
+        <div class="stage-bar-right">
+          <!-- 直播中显示实际在用的摄像头（可能与用户所选不同：降级回默认时） -->
+          <span v-if="mode === 'server' && isBroadcast && cameraName" class="stage-chip">
+            {{ cameraName }}
+          </span>
+
+          <!--
+            静音直播警告：当前文件的音轨解不出来（AC-3 / DTS 等编码这个 Electron 版本
+            没有解码器）→ 元素压根不产生音频轨，直播流是数字静音（实测 −91 dB），
+            观众端也一点声音都没有。必须让主播看见，否则他以为在直播有声。
+          -->
+          <span
+            v-if="mode === 'server' && isBroadcast && playlistSilent"
+            class="stage-chip stage-chip-warn"
+            :title="t('bv.playlistSilentTip')"
+          >
+            <AppIcon name="volume-off" size="sm" />
+            {{ t('bv.playlistSilent') }}
+          </span>
+
+          <!--
+            码率：主播端显示「出流码率」（实测分片字节）+ 轮播时的「源码率」（实测解码字节）；
+            观众端显示「收流码率」（实测收到的字节）。
+
+            三种码率必须分开标：
+              · 出流/收流码率 = 实测值（含容器开销），观众实际收到的就是它
+              · 源码率       = 轮播文件被解码出来的码率（实测）
+              · 目标码率     = 录制器的配置值（videoBitsPerSecond），**不是**实测值
+
+            统计开始后这个芯片**一直都在**（之前会因为算不出值而整块消失，
+            观众看着像「码率时有时无」）；算不出值时按 0 显示。
+          -->
+          <span
+            v-if="showBitrateChip"
+            class="stage-chip stage-chip-stat"
+            :title="bitrateTip"
+          >
+            <AppIcon name="signal" size="sm" />
+            {{ bitrateSummary }}
+          </span>
+
+          <!--
+            peer 列表：房间里连着的节点 + 每个节点的上下行带宽。
+
+            点这个芯片展开面板。主播端和观众端都有：
+              · 主播端：每个观众节点一列，↑ 是我发给它的字节；
+              · 观众端：每个上游节点一列，↓ 是它发给我的字节。
+
+            字节是主进程数的（线缆字节，含帧头），速率是这里按最近 6 秒差分出来的。
+          -->
+          <button
+            v-if="peerChipText"
+            type="button"
+            class="stage-chip stage-chip-stat stage-peer-toggle"
+            :class="{ 'is-on': peersOpen }"
+            :title="t('bv.peersTitle')"
+            @click="togglePeers"
+          >
+            <AppIcon name="users" size="sm" />
+            {{ peerChipText }}
+          </button>
+        </div>
+      </div>
+
+      <!--
+        舞台左上角：正在播的文件名（轮播源）。
+
+        原来它挤在工具条里，和摄像头名、码率、peers 混在一起，
+        主播想确认「现在在播哪个」得在一堆芯片里找。现在独占左上角。
+      -->
+      <div class="stage-corner stage-tl">
+        <span
+          v-if="mode === 'server' && isBroadcast && playlistNowPlaying"
+          class="stage-chip stage-chip-now"
+          :title="playlistNowPlaying"
+        >
           {{ playlistNowPlaying }}
         </span>
+      </div>
 
-        <!--
-          静音直播警告：当前文件的音轨解不出来（AC-3 / DTS 等编码这个 Electron 版本
-          没有解码器）→ 元素压根不产生音频轨，直播流是数字静音（实测 −91 dB），
-          观众端也一点声音都没有。必须让主播看见，否则他以为在直播有声。
-        -->
-        <span
-          v-if="mode === 'server' && isBroadcast && playlistSilent"
-          class="stage-chip stage-chip-warn"
-          :title="t('bv.playlistSilentTip')"
-        >
-          <AppIcon name="volume-off" size="sm" />
-          {{ t('bv.playlistSilent') }}
-        </span>
-
-        <!--
-          本机监听（轮播源专用）：选输出设备 + 出声开关。
-
-          为什么放在工具条里、开播中也可见：主播常常是「画面推出去、
-          声音只自己耳机里听」；设备也可能中途才插上，所以开播前开播后都要能改。
-
-          实现上只动 playlist.js 的 monitorGain 支路（增益 0/1 + ac.setSinkId），
-          **不碰解码器元素的 muted / volume** —— 那两个一动整场直播就静音了。
-          这条支路在直播流之外，所以本机出声不会回灌进直播，也不会形成啸叫。
-        -->
-        <div
-          v-if="mode === 'server' && sourceMode === 'playlist'"
-          class="stage-monitor"
-          :title="t('bv.localMonitor')"
-        >
-          <button
-            type="button"
-            class="stage-btn stage-monitor-btn"
-            :class="{ 'is-on': localAudio }"
-            :title="localAudio ? t('bv.localMonitorOn') : t('bv.localMonitorOff')"
-            @click="toggleLocalMonitor"
-          >
-            <AppIcon :name="localAudio ? 'volume' : 'volume-off'" size="sm" />
-          </button>
-          <select
-            class="device-select"
-            :value="sinkDeviceId"
-            :disabled="audioOutputs.length === 0"
-            :title="t('bv.audioOutput')"
-            @change="onAudioOutputChange"
-            @mousedown="ensureAudioOutputs"
-            @focusin="ensureAudioOutputs"
-          >
-            <option value="">{{ t('bv.audioOutputAuto') }}</option>
-            <option v-for="d in audioOutputs" :key="d.deviceId" :value="d.deviceId">{{ d.label }}</option>
-          </select>
-        </div>
-
-        <!--
-          码率：主播端显示「出流码率」（实测分片字节）+ 轮播时的「源码率」（实测解码字节）；
-          观众端显示「收流码率」（实测收到的字节）。
-
-          三种码率必须分开标：
-            · 出流/收流码率 = 实测值（含容器开销），观众实际收到的就是它
-            · 源码率       = 轮播文件被解码出来的码率（实测）
-            · 目标码率     = 录制器的配置值（videoBitsPerSecond），**不是**实测值
-        -->
-        <span
-          v-if="bitrateSummary"
-          class="stage-chip stage-chip-stat"
-          :title="bitrateTip"
-        >
-          <AppIcon name="signal" size="sm" />
-          {{ bitrateSummary }}
-        </span>
-
-        <!--
-          peer 列表：房间里连着的节点 + 每个节点的上下行带宽。
-
-          点这个芯片展开面板。主播端和观众端都有：
-            · 主播端：每个观众节点一列，↑ 是我发给它的字节；
-            · 观众端：每个上游节点一列，↓ 是它发给我的字节。
-
-          字节是主进程数的（线缆字节，含帧头），速率是这里按最近 6 秒差分出来的。
-        -->
-        <button
-          v-if="peerChipText"
-          type="button"
-          class="stage-chip stage-chip-stat stage-peer-toggle"
-          :class="{ 'is-on': peersOpen }"
-          :title="t('bv.peersTitle')"
-          @click="togglePeers"
-        >
-          <AppIcon name="users" size="sm" />
-          {{ peerChipText }}
-        </button>
-
-        <span v-if="roomId" class="stage-chip">{{ roomId }}</span>
+      <!-- 舞台右上角：频道 id -->
+      <div class="stage-corner stage-tr">
+        <span v-if="roomId" class="stage-chip stage-chip-room">{{ roomId }}</span>
       </div>
 
       <!-- peer 面板：浮在舞台底部工具条之上 -->
@@ -271,19 +260,17 @@
           1. 正在切换中（_switching）时再调 playFile 会被直接丢掉；
           2. 目标文件解不出来会自动跳下一个。
         所以切换不能「调一次就完事」，见 switchPlaylistTo() 的重发 + 轮询。
+
+        面板的标题/开关按钮**不在面板里** —— 它被移到了应用底栏
+        「结束并返回」的右侧（见下面的 Teleport），
+        这里只留内容：提示 + 正在播 + 跳过 + 文件列表。
       -->
-      <div v-if="mode === 'server' && isBroadcast && sourceMode === 'playlist'" class="pl-panel pl-panel-live">
-        <button
-          type="button"
-          class="pl-title-btn"
-          :aria-expanded="playlistPanelOpen ? 'true' : 'false'"
-          @click="playlistPanelOpen = !playlistPanelOpen"
-        >
-          <span class="pl-title">{{ t('bv.playlistLiveTitle') }}</span>
-          <span class="pl-title-hint">{{ t('bv.playlistPickHint') }}</span>
-          <span class="pl-caret">{{ playlistPanelOpen ? '▾' : '▸' }}</span>
-        </button>
-        <div v-if="playlistPanelOpen" class="pl-live-body">
+      <div
+        v-if="mode === 'server' && isBroadcast && sourceMode === 'playlist' && playlistPanelOpen"
+        class="pl-panel pl-panel-live"
+      >
+        <div class="pl-live-body">
+          <div class="pl-live-hint">{{ t('bv.playlistPickHint') }}</div>
           <div class="pl-now">
             <span class="pl-now-name">{{ playlistNowPlaying || t('bv.playlistCount', { n: playlistFiles.length }) }}</span>
             <button type="button" class="pl-btn" :disabled="playlistSwitching" @click="skipPlaylist">
@@ -311,6 +298,74 @@
           </div>
         </div>
       </div>
+
+      <!--
+        底部按钮栏里的这几个控件（Teleport 到 App.vue 的 .room-foot）。
+
+        为什么用 Teleport 而不是把状态搬到 App.vue：
+          · 「轮播控制」开关和「本机监听 + 音频输出设备」的状态、事件全在
+            BroadcastVideo 里（playlistPanelOpen / sinkDeviceId / audioOutputs …）；
+          · 搬到 App.vue 要把十几项状态和四五个事件来回倒，收益只是换个渲染位置；
+          · Teleport 让控件**物理上**待在底栏（排版跟「结束并返回」一致），
+            状态和事件原地不动。
+
+        defer 是必须的：底栏那个容器在 DOM 里排在 BroadcastVideo 后面，
+        同一轮渲染里它还不存在，defer 让 Teleport 等整个树挂完再找目标。
+
+        本机监听（轮播源专用）：选输出设备 + 出声开关。
+        为什么放在底栏、开播中也可见：主播常常是「画面推出去、
+        声音只自己耳机里听」；设备也可能中途才插上，所以开播前开播后都要能改。
+        实现上只动 playlist.js 的 monitorGain 支路（增益 0/1 + ac.setSinkId），
+        **不碰解码器元素的 muted / volume** —— 那两个一动整场直播就静音了。
+      -->
+      <Teleport v-if="mode === 'server'" defer to="#room-foot-host">
+        <div v-if="sourceMode === 'playlist'" class="foot-ctl">
+          <button
+            v-if="isBroadcast"
+            type="button"
+            class="btn foot-ctl-btn"
+            :class="{ 'is-on': playlistPanelOpen }"
+            :aria-expanded="playlistPanelOpen ? 'true' : 'false'"
+            :title="t('bv.playlistLiveTitle')"
+            @click="playlistPanelOpen = !playlistPanelOpen"
+          >
+            <AppIcon name="play" size="sm" />
+            <span>{{ t('bv.playlistLiveTitle') }}</span>
+            <span class="foot-caret">{{ playlistPanelOpen ? '▾' : '▸' }}</span>
+          </button>
+
+          <button
+            type="button"
+            class="btn btn-icon foot-ctl-btn foot-ctl-icon"
+            :class="{ 'is-on': localAudio }"
+            :title="localAudio ? t('bv.localMonitorOn') : t('bv.localMonitorOff')"
+            @click="toggleLocalMonitor"
+          >
+            <AppIcon :name="localAudio ? 'volume' : 'volume-off'" size="sm" />
+          </button>
+
+          <label
+            class="foot-select"
+            :title="t('bv.localMonitor')"
+            @mousedown="ensureAudioOutputs"
+            @focusin="ensureAudioOutputs"
+          >
+            <select
+              class="device-select foot-select-el"
+              :value="sinkDeviceId"
+              :disabled="audioOutputs.length === 0"
+              :title="t('bv.audioOutput')"
+              @change="onAudioOutputChange"
+              @mousedown="ensureAudioOutputs"
+              @focusin="ensureAudioOutputs"
+            >
+              <option value="">{{ t('bv.audioOutputAuto') }}</option>
+              <option v-for="d in audioOutputs" :key="d.deviceId" :value="d.deviceId">{{ d.label }}</option>
+            </select>
+            <span class="foot-select-caret">▾</span>
+          </label>
+        </div>
+      </Teleport>
     </div>
   </div>
 </template>
@@ -742,6 +797,11 @@ export default {
                 }
                 self.$emit('error', key)
             })
+            // 清掉上一场轮播留下的文件名。
+            // 必须在 load() **之前**清：player.start() 期间引擎就会回调
+            // onFileChange（第一个文件开播），要是清在后面就会把刚设上的
+            // 「正在播」又抹掉 —— 结果就是左上角的芯片永远不显示。
+            self.playlistNowPlaying = ''
             player.load(self.playlistFiles)
 
             let stream
@@ -759,7 +819,6 @@ export default {
             // 会带着 Proxy 当 this → Chromium 直接抛 Illegal invocation。
             // 引擎对象不进响应式，图省事，也少一层坑。
             self.playlistPlayer = markRaw(player)
-            self.playlistNowPlaying = ''
             // 开播是用户点击触发的，趁用户激活还在把 AudioContext 恢复掉，
             // 这样「本机监听」从第一秒就有声（自动播放策略拦下时靠这一步补救）。
             if (self.localAudio) {
@@ -1211,11 +1270,18 @@ export default {
         pushSample(list, bytes) {
             const now = Date.now()
             list.push({ t: now, bytes: bytes })
-            // 只留最近 6 秒：太长的窗口反应太慢，太短的窗口会被单个关键帧带偏
-            while (list.length && now - list[0].t > 6000) list.shift()
+            // 只留最近 20 秒：这是「码流用最近约 20 秒平均」的时间窗口。
+            // 窗口太短会被单个关键帧带偏，太长则反应太慢（实测 6 秒时
+            // 码率数字跳得很厉害，观众看着像「码率时有时无」）。
+            while (list.length && now - list[0].t > 20000) list.shift()
         },
         /**
-         * 用采样窗口算码率（bps）；窗口太短（不足 1.5 秒）返回 null —— 别拿一个数骗人。
+         * 用采样窗口算码率（bps）。
+         *
+         * 窗口：最近 20 秒（20 秒平均，而不是每个分片的瞬时值）。
+         *
+         * 算不出来时返回 **0**（不返回 null）：芯片要持续显示，
+         * 「没有数据」也必须占位 —— 否则会出现「芯片整个消失」的老毛病。
          *
          * 窗口怎么算才有意义：
          *   第 k 片覆盖的是「上一片结束到这一片结束」这一段时间，
@@ -1224,16 +1290,15 @@ export default {
          *   后者会把「最后一片之后没数据的那段时间」也算进分母，把码率算低。
          */
         rateFromSamples(list) {
-            if (!list || list.length < 2) return null
             const now = Date.now()
-            const recent = list.filter((it) => now - it.t <= 6000)
-            if (recent.length < 2) return null
+            const recent = (list || []).filter((it) => now - it.t <= 20000)
+            if (recent.length < 2) return 0
             const first = recent[0]
             const last = recent[recent.length - 1]
+            // 最后一片是很久以前收到的 → 流已经停了，现在没有码率可言（按 0 显示）
+            if (now - last.t > 3000) return 0
             const span = (last.t - first.t) / 1000
-            if (!(span >= 1.5)) return null
-            // 最后一片是很久以前收到的 → 流已经停了，现在没有码率可言
-            if (now - last.t > 3000) return null
+            if (!(span >= 1.5)) return 0
             let bytes = 0
             for (let i = 1; i < recent.length; i++) bytes += recent[i].bytes
             return (bytes * 8) / span
@@ -1259,7 +1324,9 @@ export default {
         },
         /** 每秒刷新一次码流统计 */
         updateStats() {
-            const outBps = this.rateFromSamples(this.outSamples)
+            // 出流只在主播端有、收流只在观众端有：另一边必须留 null，
+            // 否则观众端的提示里会冒出一行「出流 0 bps」这种胡说。
+            const outBps = this.mode === 'server' ? this.rateFromSamples(this.outSamples) : null
             const inBps = this.mode === 'client' ? this.rateFromSamples(this.inSamples) : null
 
             // 源信息：轮播源读播放器的实测源码率；摄像头源读采集轨参数
@@ -1301,9 +1368,12 @@ export default {
                 sourceMode: this.sourceMode,
             }
         },
-        /** 码率格式化：bps → "1.42 Mbps" / "384 kbps" */
+        /** 码率格式化：bps → "1.42 Mbps" / "384 kbps" / "0 bps"
+         *
+         * 0 必须有输出：码流芯片要持续显示，算不出值时按 0 显示，
+         * 不能返回空串（空串会让芯片看着像「什么都没显示」）。 */
         formatBitrate(bps) {
-            if (bps === null || bps === undefined || !isFinite(bps) || bps <= 0) return ''
+            if (bps === null || bps === undefined || !isFinite(bps)) return ''
             if (bps >= 1000000) return (bps / 1000000).toFixed(2) + ' Mbps'
             if (bps >= 1000) return Math.round(bps / 1000) + ' kbps'
             return Math.round(bps) + ' bps'
@@ -1775,30 +1845,46 @@ export default {
             return !(this.status === 'receiving' || this.status === 'playing')
         },
         /**
+         * 码率芯片是否显示。
+         *
+         * 绑的是「在不在播」而不是「有没有算出的数」：
+         * 之前绑的是 streamStats（统计一停就变 null），芯片会整个消失，
+         * 观众看着像「码流时有时无」。现在直播期间它一直显示着，
+         * 算不出值就显示 0。
+         */
+        showBitrateChip() {
+            if (this.mode === 'server') return this.isBroadcast
+            return this.status === 'receiving' || this.status === 'playing'
+        },
+        /**
          * 工具条上的码率摘要（一行）。
-         * 实测值优先；还没有实测值时，退回显示源码率。
+         *
+         * 主播端永远是「出流 xx」，观众端永远是「收流 xx」——
+         * 算不出值时按 0 显示（不显示空白）。
          */
         bitrateSummary() {
             const s = this.streamStats
-            if (!s) return ''
             const parts = []
-            if (s.outBps) parts.push(t('bv.bitrateOutLabel') + ' ' + this.formatBitrate(s.outBps))
-            if (s.inBps) parts.push(t('bv.bitrateInLabel') + ' ' + this.formatBitrate(s.inBps))
-            if (parts.length) return parts.join(' · ')
-            if (s.src && s.src.videoBps) {
-                return t('bv.bitrateSrcLabel') + ' ' + this.formatBitrate(s.src.videoBps)
+            if (this.mode === 'server') {
+                parts.push(t('bv.bitrateOutLabel') + ' ' + this.formatBitrate((s && s.outBps) || 0))
+            } else {
+                parts.push(t('bv.bitrateInLabel') + ' ' + this.formatBitrate((s && s.inBps) || 0))
             }
-            return ''
+            if (s && s.src && s.src.videoBps) {
+                parts.push(t('bv.bitrateSrcLabel') + ' ' + this.formatBitrate(s.src.videoBps))
+            }
+            return parts.join(' · ')
         },
         /** 悬停提示：每条码率单独一行，写清楚是实测还是配置 */
         bitrateTip() {
             const s = this.streamStats
             if (!s) return ''
             const lines = []
-            if (s.outBps) {
+            // 用「字段在不在」判断，不能用真值判断：0 也得占一行
+            if (s.outBps !== null && s.outBps !== undefined) {
                 lines.push(t('bv.bitrateOutFull', { rate: this.formatBitrate(s.outBps) }))
             }
-            if (s.inBps) {
+            if (s.inBps !== null && s.inBps !== undefined) {
                 lines.push(t('bv.bitrateInFull', { rate: this.formatBitrate(s.inBps) }))
             }
             if (s.targetVideoBps) {
@@ -2056,33 +2142,71 @@ export default {
     border-color: rgba(255, 255, 255, 0.45);
 }
 
-/* 本机监听（轮播源）：出声开关 + 输出设备下拉 */
-.stage-monitor {
+/*
+ * 工具条右侧那一组（摄像头名 / 静音告警 / 码率 / peers）。
+ *
+ * 组整体靠右（margin-left:auto），组内并排（gap:8px）。
+ * 组里的芯片不能再各自带 margin-left —— .stage-chip 原来的 margin-left:auto
+ * 已经从 styles.css 里去掉（否则几个芯片会被撑开、散在一条线上）。
+ */
+.stage-bar-right {
+    margin-left: auto;
     display: flex;
     align-items: center;
-    gap: 6px;
-    padding: 3px 8px 3px 3px;
-    border-radius: 9px;
-    border: 1px solid rgba(255, 255, 255, 0.2);
-    background: rgba(255, 255, 255, 0.08);
+    gap: 8px;
+    min-width: 0;
+}
+
+.stage-bar-right .stage-chip {
+    margin-left: 0;
+}
+
+/*
+ * 舞台的左下 / 右上角浮层。
+ *
+ * 之前这三块信息（now playing、频道 id、本机监听）都挤在画面底部的工具条里，
+ * 跟码率、peers 混成一排。现在按画面方位分：
+ *   · 左上角：正在播的文件名（主播最常看的信息）
+ *   · 右上角：频道 id
+ *   · 右下角：peers 按钮（留在 .stage-bar 的最右端）
+ *
+ * pointer-events:none —— 这两个角落只是信息展示，不该挡住用户的点击。
+ */
+.stage-corner {
+    position: absolute;
+    top: 12px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    z-index: 5;
+    pointer-events: none;
+}
+
+.stage-tl {
+    left: 12px;
+}
+
+.stage-tr {
+    right: 12px;
+}
+
+/* 角落里的芯片压在视频画面上，得有底衬才看得清 */
+.stage-corner .stage-chip {
+    margin-left: 0;
+    max-width: 460px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    background: rgba(0, 0, 0, 0.45);
+    border-color: rgba(255, 255, 255, 0.28);
     color: #fff;
 }
 
-.stage-monitor-btn.is-on {
-    background: rgba(47, 168, 105, 0.5);
-    border-color: rgba(120, 225, 165, 0.55);
-}
-
-.stage-monitor .device-select {
-    max-width: 170px;
-}
-
-/* 码率 chip：跟工具条上其它 chip 排在一起（.stage-chip 默认是 margin-left:auto） */
+/* 码率 chip：跟工具条上其它 chip 排在一起 */
 .stage-chip-stat {
     display: inline-flex;
     align-items: center;
     gap: 5px;
-    margin-left: 8px;
     font-variant-numeric: tabular-nums;
 }
 
@@ -2180,11 +2304,11 @@ export default {
     font-variant-numeric: tabular-nums;
 }
 
-/* 静音直播警告：当前文件的音轨解不出来（AC-3 / DTS 等） */.stage-chip-warn {
+/* 静音直播警告：当前文件的音轨解不出来（AC-3 / DTS 等） */
+.stage-chip-warn {
     display: inline-flex;
     align-items: center;
     gap: 5px;
-    margin-left: 8px;
     color: #ffdcd6;
     border-color: rgba(255, 130, 110, 0.6);
     background: rgba(168, 44, 28, 0.5);
@@ -2309,65 +2433,19 @@ export default {
     color: var(--faint);
 }
 
-/* 直播中的轮播控制面板（宽度沿用 .pl-panel 的统一值） */
-
-/* 标题行：真按钮（点一下折叠/展开），规格和下面的行一致 */
-.pl-title-btn {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    width: 100%;
-    height: var(--pl-ctl-h);
-    padding: 0 var(--pl-ctl-inset);
-    border: 1px solid transparent;
-    border-radius: var(--pl-ctl-radius);
-    background: none;
-    color: var(--ink);
-    font-family: inherit;
-    text-align: left;
-    cursor: pointer;
-    transition: background 0.12s ease;
-}
-
-.pl-title-btn:hover {
-    background: var(--surface-2);
-}
-
-.pl-title-btn:focus-visible {
-    outline: 2px solid var(--accent);
-    outline-offset: 1px;
-}
-
-/* 标题行里的标题：去掉 .pl-title 的下边距（它是 flex 子项，基线会被顶歪） */
-.pl-title-btn .pl-title {
-    margin: 0;
-    padding: 0;
-    font-size: 12.5px;
-    font-weight: 600;
-}
-
-.pl-title-hint {
-    flex: 1;
-    min-width: 0;
-    font-size: 11.5px;
-    font-weight: 400;
-    color: var(--muted);
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-}
-
-.pl-caret {
-    flex: none;
-    width: 12px;
-    text-align: center;
-    font-size: 12px;
-    line-height: 1;
-    color: var(--muted);
-}
+/* 直播中的轮播控制面板（宽度沿用 .pl-panel 的统一值）
+   —— 面板的标题/开关按钮已经移到应用底栏（Teleport），这里只剩内容。 */
 
 .pl-live-body {
-    margin-top: 6px;
+    margin-top: 0;
+}
+
+/* 面板顶部那行提示（原来跟在标题行后面，现在标题没了，提示顶到最上） */
+.pl-live-hint {
+    font-size: 11.5px;
+    color: var(--muted);
+    padding-left: var(--pl-ctl-inset);
+    margin-bottom: 6px;
 }
 
 /* 「正在播 + 跳过」这一行 */
@@ -2457,5 +2535,70 @@ export default {
 .pl-btn:disabled {
     opacity: 0.5;
     cursor: default;
+}
+
+/* ---------------------------------------------------------------- 底栏控件
+   轮播控制开关 / 本机监听开关 / 音频输出设备下拉。
+   它们通过 <Teleport defer> 挂在 App.vue 的 .room-foot 里（排在「结束并返回」右侧），
+   高度统一走 --foot-h（定义在 styles.css 的 .room-foot 上，会继承下来），
+   和「开始/停止直播」「结束并返回」按钮一样高。 */
+.foot-ctl {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+}
+
+.foot-ctl-btn {
+    height: var(--foot-h, 34px);
+}
+
+/* 打开态（轮播面板展开 / 本机监听开启）用强调色 */
+.foot-ctl-btn.is-on {
+    background: var(--accent-soft);
+    border-color: var(--accent);
+    color: var(--accent);
+}
+
+.foot-caret {
+    font-size: 10px;
+    line-height: 1;
+    opacity: 0.75;
+}
+
+/* 音频输出设备下拉：做成和 .btn 一样外观的框 */
+.foot-select {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: var(--foot-h, 34px);
+    padding: 0 10px;
+    border-radius: var(--radius);
+    border: 1px solid var(--border-strong);
+    background: var(--surface);
+    color: var(--ink);
+    cursor: pointer;
+}
+
+.foot-select:hover {
+    background: var(--surface-2);
+}
+
+/* 覆盖全局 .device-select 的白字（那是给画面上那个深色下拉用的） */
+.foot-select-el {
+    appearance: none;
+    background: transparent;
+    border: none;
+    color: var(--ink);
+    font-family: inherit;
+    font-size: 13.5px;
+    max-width: 170px;
+    cursor: pointer;
+    outline: none;
+}
+
+.foot-select-caret {
+    font-size: 10px;
+    line-height: 1;
+    opacity: 0.75;
 }
 </style>

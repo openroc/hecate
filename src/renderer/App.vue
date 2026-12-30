@@ -136,6 +136,14 @@
             <AppIcon name="power" size="sm" />
             <span>{{ t('room.end') }}</span>
           </button>
+
+          <!--
+            底栏控件的落点：轮播控制开关、本机监听开关、音频输出设备下拉。
+            它们的状态全在 BroadcastVideo 里，所以那边用 <Teleport defer>
+            把控件直接搬到这里（而不是把状态上抛到 App.vue）。
+            必须排在「结束并返回」之后 —— 用户要求它们在这个按钮的右侧。
+          -->
+          <span id="room-foot-host" class="room-foot-host"></span>
         </div>
       </section>
 

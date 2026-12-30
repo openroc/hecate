@@ -559,6 +559,9 @@ input[type='number'] {
   background: linear-gradient(to top, rgba(0, 0, 0, 0.72), rgba(0, 0, 0, 0));
 }
 
+/* 舞台上的芯片（工具条右侧那组、左右角落）。
+   注意：这里不再带 margin-left:auto —— 那一行改由 .stage-bar-right 整组靠右，
+   否则组内几个芯片会被 auto 撑开、散在一条线上。 */
 .stage-chip {
   font-family: var(--mono);
   font-size: 11.5px;
@@ -566,7 +569,6 @@ input[type='number'] {
   border: 1px solid rgba(255, 255, 255, 0.18);
   border-radius: 7px;
   padding: 3px 8px;
-  margin-left: auto;
 }
 
 .stage-btn {
@@ -649,6 +651,31 @@ input[type='number'] {
   align-items: center;
   gap: 10px;
   flex: none;
+  flex-wrap: wrap;
+
+  /* 底栏所有控件统一高度：开始/停止直播、结束并返回、轮播控制、
+     本机监听开关、音频输出设备下拉 —— 一律 --foot-h。
+     .btn-icon 全局是 32×32，比 .btn 矮，所以这里要单独覆盖成同一个高度。 */
+  --foot-h: 34px;
+}
+
+.room-foot .btn {
+  height: var(--foot-h);
+}
+
+.room-foot .btn-icon {
+  width: var(--foot-h);
+  height: var(--foot-h);
+}
+
+/* Teleport 落点：BroadcastVideo 把底栏控件传送到这里，
+   排在「结束并返回」按钮的右侧。 */
+.room-foot-host {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  flex-wrap: wrap;
 }
 
 /* ---------------------------------------------------------------- 输入 */
