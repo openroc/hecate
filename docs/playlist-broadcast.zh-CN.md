@@ -1898,14 +1898,20 @@ err.playlistSwitchFailed
 
 源码实例 + CDP 9441（`HECATE_ROOM_ID=PLSW1`、`HECATE_WS_PORT=7799`、`HECATE_AUTO_BROADCAST=0`）。
 
-**摄像头直播**（真实进房 → 点「开始直播」）：
+**摄像头直播**（自动化进房 `PLSW1` → 点「开始直播」）：
 
 - 芯片 class = `stage-chip stage-chip-src`，文字 `Full HD webcam (1bcf:2283)`，
   title 同文字，图标 SVG = 摄像头（`<rect x="2" y="6" width="13" height="12" rx="2">…`）；
-- 位置 x=31 / y=135（舞台左上角，`stage.x=18`、`stage.y=127`），
-  宽 202 × 高 25，`atTopLeft: true`；
+- 位置 x=31 / y=135（舞台左上角，`stage.x=18`、`stage.y=122`，即相对舞台左上角
+  `dx=13 / dy=13` —— `.stage-corner` 的 `left/top: 12px` 加 1px 边框），宽 202 × 高 25；
 - **工具条右侧那组芯片里已经没有摄像头名**：剩下的只有
   `Out 0 bps` / `Peers 1`，`barRightHasCameraName: false`。
+
+**摄像头直播 · 真实入口复核**（首页点「Create a room」卡片 → 生成随机房间码 `HSQWP1`
+→ 点「开始直播」）：芯片文字 `Full HD webcam (1bcf:2283)`、title 同文字、
+`iconIsCamera: true`（SVG 里是摄像头那条 `<rect x="2" y="6" width="13" height="12">`），
+坐标 x=31 / y=135 / 202 × 25，相对舞台 `dx=13 / dy=13`，
+工具条右侧仍为 `出流 0 bps` / `节点 1`、`barRightHasCameraName: false`。
 
 **轮播直播**（重载后切「本地轮播」→ 填目录 `.smoke/plswitch/media`（3 个 mp4）→ 开播）：
 
@@ -1916,6 +1922,13 @@ err.playlistSwitchFailed
 - 轮播面板里的 `.pl-now-name` 同时显示 `Now playing: a.mp4` / `正在播：a.mp4`，
   两处一致；
 - 工具条右侧仍然只剩 `Out 0 bps · Source 1.69 Mbps` / `Peers 1`。
+
+**轮播直播 · 真实入口复核**（首页点「Create a room」卡片 → 随机房间码 `XFG84D`
+→ 切「本地轮播」→ 填目录（3 个 mp4）→ 开播）：芯片文字 `正在播：a.mp4`、
+title 同文字、`iconIsPlay: true`（SVG 里是播放三角那条 path），
+坐标 x=31 / y=135 / 116 × 25，相对舞台 `dx=13 / dy=13`，
+`.pl-now-name` 同样是 `正在播：a.mp4`，工具条右侧仍是
+`出流 0 bps · 源码率 1.70 Mbps` / `节点 1`。
 
 **主题与窗口宽度矩阵**（宽 1074 / 窄 520 × 暗色 / 亮色，共 4 组）：
 
@@ -1929,7 +1942,9 @@ err.playlistSwitchFailed
 ### 22.4 口径边界（哪些是实测，哪些没测）
 
 **实测**：两种源模式下芯片的文字 / title / 图标 / 坐标 / 尺寸；
-左上角定位判定；工具条右侧不再出现摄像头名；
+左上角定位判定（含相对舞台左上角 `dx=13 / dy=13`）；工具条右侧不再出现摄像头名；
+摄像头模式的**真实入口**复核（首页点「Create a room」→ 随机房间码 `HSQWP1` → 开播）；
+轮播模式的**真实入口**复核（首页点「Create a room」→ 随机房间码 `XFG84D` → 切轮播 → 开播）；
 四种（宽 / 窄 × 暗 / 亮）组合下芯片都在舞台内、不压工具条；
 中英文文案（`Now playing: a.mp4` / `正在播：a.mp4`）。
 

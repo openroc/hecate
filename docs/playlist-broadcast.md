@@ -2180,14 +2180,22 @@ playlist is live.
 Source instance + CDP 9441 (`HECATE_ROOM_ID=PLSW1`, `HECATE_WS_PORT=7799`,
 `HECATE_AUTO_BROADCAST=0`).
 
-**Camera live** (real room entry → click "Start streaming"):
+**Camera live** (automated room entry `PLSW1` → click "Start streaming"):
 
 - chip class = `stage-chip stage-chip-src`, text `Full HD webcam (1bcf:2283)`,
   same text as title, icon SVG = camera (`<rect x="2" y="6" width="13" height="12" rx="2">…`);
-- position x=31 / y=135 (top-left of the stage; `stage.x=18`, `stage.y=127`),
-  202 × 25 px, `atTopLeft: true`;
+- position x=31 / y=135 (top-left of the stage; `stage.x=18`, `stage.y=122`, i.e.
+  `dx=13 / dy=13` from the stage's top-left corner — `.stage-corner` is `left/top: 12px`
+  plus a 1px border), 202 × 25 px;
 - **the camera name is gone from the toolbar group**: only `Out 0 bps` and `Peers 1`
   remain, `barRightHasCameraName: false`.
+
+**Camera live · real entry point** (click the "Create a room" card on the home screen →
+random room code `HSQWP1` → click "Start streaming"): chip text
+`Full HD webcam (1bcf:2283)`, same text as title, `iconIsCamera: true` (the SVG holds the
+camera's `<rect x="2" y="6" width="13" height="12">`), position x=31 / y=135 / 202 × 25,
+`dx=13 / dy=13` from the stage, and the toolbar group still holds only
+`出流 0 bps` / `节点 1` with `barRightHasCameraName: false`.
 
 **Playlist live** (reload → switch to *Local playlist* → set the directory
 `.smoke/plswitch/media` (3 mp4 files) → start broadcasting):
@@ -2199,6 +2207,13 @@ Source instance + CDP 9441 (`HECATE_ROOM_ID=PLSW1`, `HECATE_WS_PORT=7799`,
 - the playlist panel's `.pl-now-name` shows the same "Now playing: a.mp4" /
   `正在播：a.mp4` — the two agree;
 - the toolbar group still holds only `Out 0 bps · Source 1.69 Mbps` and `Peers 1`.
+
+**Playlist live · real entry point** (click the "Create a room" card on the home screen →
+random room code `XFG84D` → switch to *Local playlist* → set the directory (3 mp4 files)
+→ start broadcasting): chip text `正在播：a.mp4`, same text as title, `iconIsPlay: true`
+(the SVG holds the play-triangle path), position x=31 / y=135 / 116 × 25,
+`dx=13 / dy=13` from the stage, `.pl-now-name` shows the same `正在播：a.mp4`, and the
+toolbar group still holds only `出流 0 bps · 源码率 1.70 Mbps` and `节点 1`.
 
 **Theme and viewport matrix** (wide 1074 / narrow 520 × dark / light, 4 samples):
 
@@ -2214,7 +2229,12 @@ Source instance + CDP 9441 (`HECATE_ROOM_ID=PLSW1`, `HECATE_WS_PORT=7799`,
 ### 22.4 Scope of the evidence (what was measured, what was not)
 
 **Measured**: the chip's text / title / icon / coordinates / size in both source modes;
-the top-left placement verdict; the camera name no longer appearing in the toolbar group;
+the top-left placement verdict (including `dx=13 / dy=13` from the stage's top-left
+corner); the camera name no longer appearing in the toolbar group;
+a **real entry** re-test of camera mode (click "Create a room" on the home screen →
+random room code `HSQWP1` → start broadcasting);
+a **real entry** re-test of playlist mode (click "Create a room" on the home screen →
+random room code `XFG84D` → switch to the playlist → start broadcasting);
 the chip staying inside the stage and clear of the toolbar in all four
 (wide / narrow × dark / light) combinations; the English and Chinese strings.
 
