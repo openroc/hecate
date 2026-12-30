@@ -2063,8 +2063,35 @@ Teleport 到 `#room-start-host` 的 `.foot-src` 里，两个图标按钮的 DOM 
 
 - **没有人工按观感复核**（按钮是否真的"看着在右下角"、间距是否舒服）——
   判定口径是内容级测量，截图只用来交付给用户肉眼核对；
-- **窄窗口没有复测**（本轮只测了 843 × 900 这一档视口），窄窗口下底栏会换行，
-  动作按钮仍会靠 `margin-left: auto` 贴到行尾，但没有数值断言；
+- **窄窗口只做了 CDP 视口模拟**（`Emulation.setDeviceMetricsOverride` 520 × 900，
+  **不是**真的把 Electron 窗口拖窄）：这档下底栏没有换行（`footWrapped: false`），
+  动作按钮仍贴着右边缘（`actionFlushRight: true`，actionRight=502=footRight=502）；
+  真正窄到放不下时的换行表现没有测；
 - 没有重新打包安装包（`dist_electron_v036` 里的 0.3.6 安装包仍然是本轮改动之前的产物）；
 - 截图 `.smoke/plswitch/shot-foot-idle.png`（未开播）、`shot-foot-broadcast.png`（开播中）
   已生成供人工核对，本轮**没有**逐张目视复核。
+
+### 23.5 补记：真实入口复核与窄窗口复核
+
+**真实入口复核**（`.smoke/plswitch/pl-foot-real.js`）：从房间点头部返回按钮回首页 →
+点「Create a room」卡片 → 生成随机房间码 **182ND4**（中文界面）：
+
+- 未开播：底栏子元素顺序 `room-start-host` → `room-foot-host` → `btn btn-primary room-foot-action`；
+  源按钮第一个是「本地轮播」(play, x=18)、第二个是「摄像头」(camera, x=62, `is-on`)；
+  摄像头下拉在场；动作按钮文字 `开始直播`，`actionCount: 1`，
+  按钮 right=825 = 底栏 right=825（`actionFlushRight: true`）；
+- 点「开始直播」→ 动作按钮换成 `结束并返回`（class 变 `btn room-foot-action`），
+  `actionCount` 仍是 1，right=825 = 底栏 right=825；源按钮 title 变为「直播中不能切换源」。
+
+**窄窗口复核**（`.smoke/plswitch/pl-foot-narrow.js` + `pl-foot-narrow-measure.js`，
+宽 843 / 窄 520 × 暗 / 亮共 4 组，开播中状态）：
+
+| 视口 | 主题 | 按钮文字 | 按钮数 | 右端对齐 | 底栏换行 |
+| --- | --- | --- | --- | --- | --- |
+| 843 | 暗 | 结束并返回 | 1 | true（right 825 = 底栏 825） | false（高 34） |
+| 843 | 亮 | 结束并返回 | 1 | true | false |
+| 520 | 暗 | 结束并返回 | 1 | true（right 502 = 底栏 502） | false |
+| 520 | 亮 | 结束并返回 | 1 | true | false |
+
+窄档下底栏仍然排在一行里（源切换 291px + 动作按钮 120px 放得下），
+动作按钮靠 `margin-left: auto` 贴在右边缘。**这是 CDP 视口模拟，不是真的把窗口拖窄。**

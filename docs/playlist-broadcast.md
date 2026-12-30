@@ -2369,10 +2369,39 @@ broadcast and returns home; source buttons still disabled while live.
 - **No human visual review** (does the button really "look" bottom-right, are the gaps
   comfortable?) — the criterion here is content-level measurement; the screenshots are only
   handed to the user for eyeballing;
-- **No narrow-window re-check** (only the 843 × 900 viewport was measured). The footer wraps
-  at narrow widths and the action button still lands at the end of its line thanks to
-  `margin-left: auto`, but there is no numeric assertion for that case;
+- **The narrow window was only simulated through CDP** (`Emulation.setDeviceMetricsOverride`
+  at 520 × 900, **not** by actually narrowing the Electron window): at that width the footer
+  still fits on one line (`footWrapped: false`) and the action button stays flush right
+  (`actionFlushRight: true`, actionRight=502 = footRight=502). The wrapped layout at widths
+  too narrow to fit was not measured;
 - the installer was not rebuilt (the 0.3.6 package in `dist_electron_v036` still predates
   this round);
 - screenshots `.smoke/plswitch/shot-foot-idle.png` (idle) and `shot-foot-broadcast.png`
   (live) were generated for human review but **not** inspected one by one in this round.
+
+### 23.5 Addendum: real-entry re-check and narrow-window re-check
+
+**Real entry** (`.smoke/plswitch/pl-foot-real.js`): back to the home screen via the header back
+button → click the "Create a room" card → random room code **182ND4** (Chinese UI):
+
+- idle: footer children `room-start-host` → `room-foot-host` → `btn btn-primary room-foot-action`;
+  the first source button is "本地轮播" (play, x=18), the second is "摄像头" (camera, x=62,
+  `is-on`); the camera dropdown is present; the action button reads `开始直播`, `actionCount: 1`,
+  button right=825 = footer right=825 (`actionFlushRight: true`);
+- after clicking "开始直播" the action button becomes `结束并返回` (class becomes
+  `btn room-foot-action`), `actionCount` is still 1, right=825 = footer right=825; the source
+  buttons' title becomes "直播中不能切换源".
+
+**Narrow window** (`.smoke/plswitch/pl-src-narrow.js` + `pl-foot-narrow-measure.js`,
+wide 843 / narrow 520 × dark / light, four samples, taken while live):
+
+| viewport | theme | button label | count | flush right | footer wrapped |
+| --- | --- | --- | --- | --- | --- |
+| 843 | dark | 结束并返回 | 1 | true (right 825 = footer 825) | false (height 34) |
+| 843 | light | 结束并返回 | 1 | true | false |
+| 520 | dark | 结束并返回 | 1 | true (right 502 = footer 502) | false |
+| 520 | light | 结束并返回 | 1 | true | false |
+
+At 520 px the footer still fits on one line (source group 291 px + action button 120 px) and
+the action button stays flush right thanks to `margin-left: auto`.
+**This is a CDP viewport simulation, not a real window resize.**
