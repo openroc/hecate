@@ -1831,6 +1831,17 @@ err.playlistSwitchFailed
 `System default` / `Start streaming` / `End and return` /
 `Source is locked while streaming`。
 
+**真实入口复核（首页点「Create a room」）**：
+
+前面几组采样走的是 `HECATE_ROOM_ID` 自动化进房。这条走**真实入口**：先点
+「结束并返回」退回首页，再真实点击首页的「Create a room」卡片
+（`Create a room / Generate a room code and stream your camera`），
+生成随机房间码 `YRGZFN` 进房。底栏量到：`#room-start-host` x=18、
+摄像头按钮 x=18、本地轮播按钮 x=62、摄像头下拉 x=106（右边界 284）、
+`Start streaming` x=319、`End and return` x=476；
+`allLeftOfStart` / `camSelectLeftOfStart` / `sameRowAsStart` 均为 true，
+高度 `[34, 34, 34, 34]`，画面工具条残留 `0 / 0 / 0`，底栏无横向滚动条。
+
 **i18n**：新增 1 个键 `bv.sourceLocked`（中英各一），两表 **190 / 190** 对齐
 （`node .smoke/i18n-check.js` → `ALIGNED`）。
 
@@ -1851,3 +1862,5 @@ err.playlistSwitchFailed
 - hover / `:focus-visible` 只做了样式层断言，没有用真实鼠标逐个走一遍；
 - Windows 显示缩放（125% / 150%）下的 1px 错位没测；
 - 没有重新打包安装包（`dist_electron_v036` 里的 0.3.6 安装包是**这次改动之前**的产物）。
+- 截图已生成（`.smoke/plswitch/shot-foot.png`、`shot-full.png`）供人工核对，
+  但本轮**没有**逐张目视复核（判定口径是内容级测量，本模型读不了图）。

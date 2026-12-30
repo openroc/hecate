@@ -2101,6 +2101,12 @@ switching back to *Camera* restores the dropdown.
 English `Camera` / `Local playlist` / `System default` / `Start streaming` /
 `End and return` / `Source is locked while streaming`.
 
+**Real entry point (clicking "Create a room" on the home screen)**:
+
+The samples above entered the room through the `HECATE_ROOM_ID` automation hook. This one goes through the **real entry**: click *End and return* back to the home screen, then actually click the "Create a room" card
+(`Create a room / Generate a room code and stream your camera`), which generates the random room code `YRGZFN`. Measured in the footer: `#room-start-host` x=18, camera button x=18, local-playlist button x=62, camera dropdown x=106 (right edge 284), `Start streaming` x=319, `End and return` x=476;
+`allLeftOfStart` / `camSelectLeftOfStart` / `sameRowAsStart` are all true, heights `[34, 34, 34, 34]`, stage-toolbar leftovers `0 / 0 / 0`, no horizontal scrollbar.
+
 **i18n**: one new key `bv.sourceLocked` (one per language); both tables align at
 **190 / 190** (`node .smoke/i18n-check.js` → `ALIGNED`).
 
@@ -2128,3 +2134,6 @@ with the primary button not moving, and both languages' strings.
   measured;
 - the installer was **not** rebuilt (`dist_electron_v036` holds the 0.3.6 build from
   *before* this change).
+- Screenshots were captured (`.smoke/plswitch/shot-foot.png`, `shot-full.png`) for a manual
+  look, but they were **not** reviewed image by image this round (the criterion is
+  content-level measurement; this model cannot read images).
