@@ -5,7 +5,7 @@
 **Date:** 2026-12-30
 **State:** the changes listed here are **committed** on `main`
 (`5637f85` features, `77359b9` drag-stall fix, `4f024b0` version + docs, plus this
-release-notes commit). No `v0.3.5` tag exists yet.
+release-notes commit) and released as the annotated tag **`v0.3.5`**.
 
 ---
 
