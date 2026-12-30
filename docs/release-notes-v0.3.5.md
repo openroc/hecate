@@ -3,9 +3,9 @@
 **Version:** `0.3.5` (`package.json` / `package-lock.json`)
 **Baseline:** `v0.3.0` (2026-12-28) — the delta described below is `v0.3.0 → v0.3.5`.
 **Date:** 2026-12-30
-**State:** the version bump and all changes listed here are currently **in the working tree,
-not committed and not tagged**. No `v0.3.5` tag exists yet, and no installer has been built
-for it.
+**State:** the changes listed here are **committed** on `main`
+(`5637f85` features, `77359b9` drag-stall fix, `4f024b0` version + docs, plus this
+release-notes commit). No `v0.3.5` tag exists yet.
 
 ---
 
@@ -124,6 +124,19 @@ lost — it just stops occupying space permanently. Verified at DOM level: butto
 
 ## Fixes
 
+- **Dragging or clicking the viewer window could freeze the picture for a moment**
+  (reported as "roughly one in ten drags"). Root cause: on `window.focus` the viewer
+  seeked the playhead to `buffered.end - 0.5`. For a live stream `buffered.end` **is** the
+  end of the data — there is no buffer behind that position, so the seek landed on an
+  empty spot, the decoder immediately ran dry (`readyState` fell to 1/2) and the picture
+  froze for 0.3–2.6 s. Dragging is only the usual trigger for "the window gets focus
+  again", which is why it looked intermittent. The seek is now **conditional**: it only
+  catches up when the viewer is more than 15 s behind the live edge, and it then seeks to
+  `edge - 3` so there is buffer left instead of stopping at the very end. The
+  stuck-watcher's fallback seek got the same treatment (`bufferedEnd - 0.5` →
+  `max(bufferedStart, bufferedEnd - 2)`). Measured before/after on the packaged build:
+  13 playback stalls → **0**, 17 focus events → 0 stalls within 3 s of a focus
+  (see [Verification](#verification)).
 - **`AudioContext.resume()` could hang forever** when no user gesture was pending — it is now
   raced against a timeout, and the result is decided by `ac.state`, not by the promise
   resolving.
@@ -140,6 +153,87 @@ lost — it just stops occupying space permanently. Verified at DOM level: butto
 ## Verification
 
 All numbers below are content-level measurements, not impressions.
+
+### Drag-stall fix — measurement and the hypotheses it ruled out
+
+The bug was reproduced in an isolated lab (separate room, separate WebSocket port, two
+dedicated processes, **real mouse input** via `SetCursorPos` + `mouse_event`, CDP
+sampling of `currentTime` / `readyState` / `buffered` / `waiting` / `stalled` / `seeking` /
+`focus` plus `requestVideoFrameCallback` frame cadence).
+
+**Before the fix** (57 scripted actions: 12 clicks, 30 drags, 15 focus churns):
+
+| Assertion | Measured |
+|---|---|
+| `currentTime` stall segments (≥ 250 ms) | **13** (309–2603 ms) |
+| … of which preceded by a `focus → seeking` pair within 1.5 s | **13 / 13** |
+| stall segments **not** explainable by focus | **0** |
+| `WIN_FOCUS` events → stall within 3 s | **16 / 17** |
+| `focus` and `seeking` in the same millisecond | **17 / 17** |
+| stalls during pure foreground drags (window keeps focus) | only **1** focus event in 30 drags |
+
+The signature of every stall: `buffered.end` did **not** advance (Δ = 0 → the decoder was
+starved), `readyState` dropped to 2 (once to 1), and the presented-frame callback stopped
+for the same 0.3–2.6 s. `presentedFrames` incremented by only 1 across the gap and
+`mediaTime` barely moved — i.e. **there was no new frame to present**, which is a
+starvation signature, not a compositor drop (a dropped frame would show
+`presentedFrames` jumping by more than 1 with a large `mediaTime` jump — never observed).
+
+**After the fix**, same script, on a **packaged build** (12 real drags, window really
+moved 12/12, delta ±84, ±11 px):
+
+| Assertion | Before | After |
+|---|---|---|
+| playback stall segments | 13 | **0** |
+| `seeking` events on focus | 17 | **0** (nothing to seek to — lag was small) |
+| presented-frame gaps > 220 ms | 14 | **0** |
+| presented-frame gaps > 100 ms | 17 | **0** |
+| max frame-callback gap | 2685 ms | **89 ms** |
+| frame interval during drags (p50 / p90 / p99) | 34 / 50 / 67 ms | **34 / 50 / 51 ms** |
+| frame interval while idle (p50 / p90 / p99) | 40 / 50 / 67 ms | **34 / 50 / 51 ms** |
+
+The same script was then re-run on the **unpacked build of the shipped installer** — the
+`dist_electron_v037` build that `hecate-app-Setup-0.3.5.exe` was produced from
+(`dist_electron_v037\win-unpacked\hecate-app.exe`, the `app.asar` inside it carries the
+same `dist/assets/index-CJzI96a8.js` bundle as the tested source build) — so the numbers
+that matter for this release are measured on the artefact itself. **The NSIS installer
+path itself (running the setup and launching the installed application) was not
+executed**; only the unpacked build was driven:
+
+| Assertion (on the v0.3.5 unpacked build) | Measured |
+|---|---|
+| real drags / window actually moved | 12 / **11** (one drag was swallowed by the window manager, `winDelta` = 0) |
+| playback stall segments | **0** |
+| `focus → seeking` pairs | **0** (a single `WIN_FOCUS` occurred, with no seek and no stall after it) |
+| seek jumps | **0** |
+| presented-frame gaps > 100 ms | **0** |
+| presented-frame gaps > 220 ms | **0** |
+| max frame-callback gap | **67 ms** |
+| frame interval overall (p50 / p90 / p99) | **34 / 50 / 53 ms** |
+| frame interval during drags (p50 / p90 / p99) | **34 / 50 / 52 ms** |
+| frame interval while idle (p50 / p90 / p99) | **34 / 50 / 67 ms** |
+
+The catch-up branch was tested separately: with the playback rate lowered to 1/16 the
+buffer built up until the viewer was **19.44 s** behind the live edge; the next focus
+logged `落后 19.44s，追到直播边缘 240.06` (= `edge - 3`), the seek completed in **14 ms**
+(`seeking → seeked`) and the following 10 s of playback were continuous
+(max `currentTime` gap 0.115 s, one single sample at `readyState ≤ 2` — the seek itself).
+
+**Ruled out by the same measurements** (so they are not the cause of this bug):
+
+- *Compositor / GPU / DWM contention while dragging* — the frame-interval distribution
+  during drags was the same as while idle (before: p50 34 vs 40, identical p90/p99; after:
+  identical in every percentile). Dragging itself carried **no** extra cost. The window
+  also has no `transparent: true`, no `backdrop-filter` and no offscreen rendering.
+- *Fallback to software decoding* — `SystemInfo.getInfo` reports `video_decode: enabled`,
+  `gpu_compositing: enabled`, GPU `ANGLE (NVIDIA GeForce GTX 1080, Direct3D11)`.
+- *Renderer main thread blocked by a move/resize event storm* — the 100 ms sampler never
+  missed a beat (no gap > 300 ms anywhere in the run), and removing the seek alone took
+  the stall count from 13 to 0 while the drag events, IPC and window moves stayed exactly
+  as they were.
+- *Container / `file://` / `moov` issues* — the viewer path is MSE + P2P chunks; there is
+  no `file://` request and no moov atom involved, and the container was identical before
+  and after the fix.
 
 ### Bitrate accuracy
 
@@ -231,6 +325,12 @@ queue length unchanged (0 → 0) while the peer list updates; the next binary fr
 
 ## Known limitations
 
+- **The catch-up thresholds of the drag-stall fix are engineering values, not tuned ones.**
+  Only the "19.44 s behind" case was measured end-to-end; the 15 s trigger and the 3 s
+  buffer reserve were not swept against real network conditions. They are two constants in
+  `onWindowFocus` and can be lowered if a viewer feels too far behind after a long pause.
+- **A deliberately paused viewer does not catch up on focus.** The focus handler skips the
+  seek while the video is paused, so the picture you paused on stays where you left it.
 - **The UI was never reviewed by a human in a real app window.** The bitrate chip and the
   peer panel were validated by DOM-level assertions on the real components; how they look
   in the live window (position, wrapping, hover tooltip) is still unverified.
