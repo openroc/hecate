@@ -140,6 +140,33 @@ async function _probeVideoInputs() {
 }
 
 /**
+ * 列出音频输出设备（audiooutput）。
+ *
+ * 和摄像头不一样：Chromium 对 audiooutput **不要求权限**，
+ * label（设备名）直接就能枚举到（实测 Electron 45.8.2 / Chromium 156：
+ * 13 个输出设备，label 全部非空），所以可以无条件调用。
+ *
+ * 列表里含 'default' / 'communications' 这类伪 deviceId ——
+ * 那是系统默认输出和「通信设备」两个入口，不是真实硬件，但对用户有意义，
+ * 所以原样保留。
+ *
+ * @returns {Promise<Array<{deviceId:string, label:string}>>}
+ */
+async function _listAudioOutputs() {
+  const out = []
+  try {
+    const devs = await _getMediaDevicesByType('audiooutput')
+    for (const dev of devs) {
+      if (!dev || !dev.deviceId) continue
+      out.push({ deviceId: dev.deviceId, label: dev.label || dev.deviceId })
+    }
+  } catch (e) {
+    console.error('enumerate audiooutput failed:', e)
+  }
+  return out
+}
+
+/**
  * 组装视频采集约束。
  *
  * @param {string} deviceId 摄像头 deviceId；空串 = 不指定，由系统挑默认设备
@@ -234,6 +261,7 @@ export {
   _tryGetUserMediaStream as tryGetUserMediaStream,
   _listVideoInputs as listVideoInputs,
   _probeVideoInputs as probeVideoInputs,
+  _listAudioOutputs as listAudioOutputs,
   _buildVideoConstraint as buildVideoConstraint,
   _pickBroadcastMimeType as pickBroadcastMimeType,
   _buildWsUri as buildWsUri,

@@ -112,9 +112,119 @@
           {{ playlistNowPlaying }}
         </span>
 
+        <!--
+          静音直播警告：当前文件的音轨解不出来（AC-3 / DTS 等编码这个 Electron 版本
+          没有解码器）→ 元素压根不产生音频轨，直播流是数字静音（实测 −91 dB），
+          观众端也一点声音都没有。必须让主播看见，否则他以为在直播有声。
+        -->
+        <span
+          v-if="mode === 'server' && isBroadcast && playlistSilent"
+          class="stage-chip stage-chip-warn"
+          :title="t('bv.playlistSilentTip')"
+        >
+          <AppIcon name="volume-off" size="sm" />
+          {{ t('bv.playlistSilent') }}
+        </span>
+
+        <!--
+          本机监听（轮播源专用）：选输出设备 + 出声开关。
+
+          为什么放在工具条里、开播中也可见：主播常常是「画面推出去、
+          声音只自己耳机里听」；设备也可能中途才插上，所以开播前开播后都要能改。
+
+          实现上只动 playlist.js 的 monitorGain 支路（增益 0/1 + ac.setSinkId），
+          **不碰解码器元素的 muted / volume** —— 那两个一动整场直播就静音了。
+          这条支路在直播流之外，所以本机出声不会回灌进直播，也不会形成啸叫。
+        -->
+        <div
+          v-if="mode === 'server' && sourceMode === 'playlist'"
+          class="stage-monitor"
+          :title="t('bv.localMonitor')"
+        >
+          <button
+            type="button"
+            class="stage-btn stage-monitor-btn"
+            :class="{ 'is-on': localAudio }"
+            :title="localAudio ? t('bv.localMonitorOn') : t('bv.localMonitorOff')"
+            @click="toggleLocalMonitor"
+          >
+            <AppIcon :name="localAudio ? 'volume' : 'volume-off'" size="sm" />
+          </button>
+          <select
+            class="device-select"
+            :value="sinkDeviceId"
+            :disabled="audioOutputs.length === 0"
+            :title="t('bv.audioOutput')"
+            @change="onAudioOutputChange"
+            @mousedown="ensureAudioOutputs"
+            @focusin="ensureAudioOutputs"
+          >
+            <option value="">{{ t('bv.audioOutputAuto') }}</option>
+            <option v-for="d in audioOutputs" :key="d.deviceId" :value="d.deviceId">{{ d.label }}</option>
+          </select>
+        </div>
+
+        <!--
+          码率：主播端显示「出流码率」（实测分片字节）+ 轮播时的「源码率」（实测解码字节）；
+          观众端显示「收流码率」（实测收到的字节）。
+
+          三种码率必须分开标：
+            · 出流/收流码率 = 实测值（含容器开销），观众实际收到的就是它
+            · 源码率       = 轮播文件被解码出来的码率（实测）
+            · 目标码率     = 录制器的配置值（videoBitsPerSecond），**不是**实测值
+        -->
+        <span
+          v-if="bitrateSummary"
+          class="stage-chip stage-chip-stat"
+          :title="bitrateTip"
+        >
+          <AppIcon name="signal" size="sm" />
+          {{ bitrateSummary }}
+        </span>
+
+        <!--
+          peer 列表：房间里连着的节点 + 每个节点的上下行带宽。
+
+          点这个芯片展开面板。主播端和观众端都有：
+            · 主播端：每个观众节点一列，↑ 是我发给它的字节；
+            · 观众端：每个上游节点一列，↓ 是它发给我的字节。
+
+          字节是主进程数的（线缆字节，含帧头），速率是这里按最近 6 秒差分出来的。
+        -->
+        <button
+          v-if="peerChipText"
+          type="button"
+          class="stage-chip stage-chip-stat stage-peer-toggle"
+          :class="{ 'is-on': peersOpen }"
+          :title="t('bv.peersTitle')"
+          @click="togglePeers"
+        >
+          <AppIcon name="users" size="sm" />
+          {{ peerChipText }}
+        </button>
+
         <span v-if="roomId" class="stage-chip">{{ roomId }}</span>
       </div>
 
+      <!-- peer 面板：浮在舞台底部工具条之上 -->
+      <div v-if="peersOpen" class="stage-peer-panel">
+        <div class="stage-peer-head">
+          <span>{{ t('bv.peersTitle') }}</span>
+          <span class="stage-peer-transport">{{ peerTransportLabel }}</span>
+        </div>
+        <div v-if="!peerRows.length" class="stage-peer-empty">{{ t('bv.peerEmpty') }}</div>
+        <div v-for="r in peerRows" :key="r.key" class="stage-peer-row">
+          <span class="stage-peer-id mono">{{ r.label }}</span>
+          <span class="stage-peer-tag">{{ r.roleText }}</span>
+          <span class="stage-peer-rates mono">
+            <span class="up">↑ {{ r.upText }}</span>
+            <span class="down">↓ {{ r.downText }}</span>
+          </span>
+          <span class="stage-peer-total mono">
+            {{ t('bv.peerTotal') }} ↑{{ r.bytesOutText }} ↓{{ r.bytesInText }}
+          </span>
+        </div>
+      </div>
       <!--
         本地轮播的目录面板：只在主播端、开播前、选了「本地轮播」时出现。
         路径可以手填，也可以点「浏览」让主进程弹目录选择框。
@@ -156,6 +266,7 @@ import {
     tryGetUserMediaStream,
     listVideoInputs,
     probeVideoInputs,
+    listAudioOutputs,
     buildVideoConstraint,
     pickBroadcastMimeType,
     buildWsUri,
@@ -165,6 +276,11 @@ import {
 import { PlaylistPlayer } from "../lib/playlist.js"
 
 import { t } from "../lib/i18n.js"
+import {
+  computePeerRates,
+  pushPeerSample,
+  isCounterReset,
+} from "../lib/peer-stats.js"
 
 import AppIcon from './AppIcon.vue'
 
@@ -298,6 +414,15 @@ export default {
                 this.saveCameraPreference({ deviceId: '', label: '' })
                 this.$emit('error', 'err.cameraGone')
             }
+            // 输出设备同样会热插拔（耳机/声卡拔了、插上了）
+            const outs = await listAudioOutputs()
+            this.audioOutputs = outs
+            if (this.sinkDeviceId && !outs.some((d) => d.deviceId === this.sinkDeviceId)) {
+                this.sinkDeviceId = ''
+                this.saveOutputPref({ deviceId: '', label: '' })
+                await this.applySinkToPlayer()
+                this.$emit('error', 'err.audioOutputGone')
+            }
         },
         /** 读上次的选择（localStorage：和语言选择一样，机器本地、立即生效） */
         loadCameraPreference() {
@@ -317,6 +442,114 @@ export default {
                 window.localStorage.setItem('hecate.cameraLabel', pref.label || '')
             } catch (e) {
                 /* localStorage 不可用时忽略：只是不记忆而已 */
+            }
+        },
+        // =============================================================
+        // 本机监听（轮播源）
+        //
+        // 声音走的是 playlist.js 里 monitorGain → ac.destination 这条支路，
+        // 出口设备用 AudioContext.setSinkId() 指定。
+        // 这条支路在直播流之外，所以本机出声不会回灌进直播。
+        // =============================================================
+        //
+        /**
+         * 枚举音频输出设备。
+         *
+         * 和摄像头不一样：audiooutput 不需要权限就能拿到 label，
+         * 所以可以无条件调（实测 Electron 45.8.2：13 个输出设备，label 全部非空）。
+         */
+        async loadAudioOutputs() {
+            const list = await listAudioOutputs()
+            this.audioOutputs = list
+            this.applySavedOutput(list)
+        },
+        /** 下拉框第一次展开时再兜底枚举一次（设备中途插上的情况） */
+        async ensureAudioOutputs() {
+            if (this.mode !== 'server') return
+            await this.loadAudioOutputs()
+        },
+        /** 恢复上次选的输出设备：先按 deviceId 匹配，再按 label 兜底 */
+        applySavedOutput(list) {
+            const saved = this.loadOutputPref()
+            if (!saved.deviceId) return
+            if (list.some((d) => d.deviceId === saved.deviceId)) {
+                this.sinkDeviceId = saved.deviceId
+                return
+            }
+            if (saved.label) {
+                const byLabel = list.find((d) => d.label === saved.label)
+                if (byLabel) this.sinkDeviceId = byLabel.deviceId
+            }
+        },
+        loadOutputPref() {
+            try {
+                return {
+                    deviceId: window.localStorage.getItem('hecate.audioOutputId') || '',
+                    label: window.localStorage.getItem('hecate.audioOutputLabel') || '',
+                }
+            } catch (e) {
+                return { deviceId: '', label: '' }
+            }
+        },
+        saveOutputPref(pref) {
+            try {
+                window.localStorage.setItem('hecate.audioOutputId', pref.deviceId || '')
+                window.localStorage.setItem('hecate.audioOutputLabel', pref.label || '')
+            } catch (e) {
+                /* localStorage 不可用时忽略 */
+            }
+        },
+        /** 用户换了输出设备：存下来，并立刻作用到正在播的轮播播放器 */
+        async onAudioOutputChange(e) {
+            const id = e && e.target ? e.target.value : ''
+            this.sinkDeviceId = id || ''
+            const dev = this.audioOutputs.find((d) => d.deviceId === this.sinkDeviceId)
+            this.saveOutputPref({ deviceId: this.sinkDeviceId, label: dev ? dev.label : '' })
+            await this.applySinkToPlayer()
+        },
+        /** 本机监听开关 */
+        async toggleLocalMonitor() {
+            this.localAudio = !this.localAudio
+            this.saveMonitorPref()
+            const player = this.playlistPlayer
+            if (player) {
+                player.setLocalAudio(this.localAudio)
+                if (this.localAudio) {
+                    // 必须在用户手势里恢复 AudioContext，否则自动播放策略会拦
+                    await player.resumeAudio()
+                }
+            }
+            console.log('HE:PL localAudio=' + this.localAudio)
+        },
+        /** 把当前的设备/开关同步给正在跑的轮播播放器 */
+        async applySinkToPlayer() {
+            const player = this.playlistPlayer
+            if (!player) return
+            try {
+                player.setLocalAudio(this.localAudio)
+                const ok = await player.setSinkDevice(this.sinkDeviceId)
+                if (!ok && this.sinkDeviceId) {
+                    // 设备可能已经不在了：退回系统默认，并把界面改回一致的状态
+                    this.sinkDeviceId = ''
+                    this.saveOutputPref({ deviceId: '', label: '' })
+                    this.$emit('error', 'err.audioOutputGone')
+                }
+            } catch (e) {
+                console.warn('apply sink failed', e)
+            }
+        },
+        loadMonitorPref() {
+            try {
+                return window.localStorage.getItem('hecate.localAudio') === '1'
+            } catch (e) {
+                return false
+            }
+        },
+        saveMonitorPref() {
+            try {
+                window.localStorage.setItem('hecate.localAudio', this.localAudio ? '1' : '0')
+            } catch (e) {
+                /* localStorage 不可用时忽略 */
             }
         },
         // =============================================================
@@ -412,9 +645,16 @@ export default {
                 return null
             }
 
-            const player = new PlaylistPlayer({ width: 1280, height: 720, fps: 30 })
+            const player = new PlaylistPlayer({
+                width: 1280, height: 720, fps: 30,
+                // 本机监听：把用户的选择带进去，这样开播第一秒就有声音
+                localAudio: this.localAudio,
+                sinkDeviceId: this.sinkDeviceId,
+            })
             player.onFileChange((name, index, total) => {
                 self.playlistNowPlaying = t('bv.playlistNowPlaying', { name })
+                // 换文件了：先清掉上一条的静音标记，等新文件的检测结果再决定
+                self.playlistSilent = false
                 console.log('playlist file ->', index + 1 + '/' + total, name)
             })
             player.onError((code, detail) => {
@@ -424,6 +664,13 @@ export default {
                 if (code === 'playlistFileFailed') {
                     // 单个文件坏了就跳过，不打断整场
                     console.warn('skip broken file, continue playlist')
+                    return
+                }
+                if (code === 'playlistNoAudio') {
+                    // 这个文件的音轨解不出来 → 这一场是静音直播：
+                    // 工具条上挂一个常驻警告（toast 3 秒就没了，不够）
+                    self.playlistSilent = true
+                    self.$emit('error', key)
                     return
                 }
                 self.$emit('error', key)
@@ -441,6 +688,11 @@ export default {
             }
             self.playlistPlayer = player
             self.playlistNowPlaying = ''
+            // 开播是用户点击触发的，趁用户激活还在把 AudioContext 恢复掉，
+            // 这样「本机监听」从第一秒就有声（自动播放策略拦下时靠这一步补救）。
+            if (self.localAudio) {
+                await player.resumeAudio()
+            }
             console.log('HE:PL source=playlist files=' + self.playlistFiles.length)
             return stream
         },
@@ -449,6 +701,7 @@ export default {
             const player = this.playlistPlayer
             this.playlistPlayer = null
             this.playlistNowPlaying = ''
+            this.playlistSilent = false
             if (!player) return
             try {
                 player.stop()
@@ -485,11 +738,14 @@ export default {
             } else {
                 this.startWSClient()
             }
+            // peer 列表：进房就开始统计（P2P 走 IPC 轮询，WS 走服务器推的控制消息）
+            this.startPeerStats()
         },
         stopTransport() {
             this.stopP2PClient()
             this.stopWSClient()
             this.transport = 'none'
+            this.stopPeerStats()
         },
         //
         // P2P 客户端：加入 topic 房间，主进程把远端分片经 'P2P_MEDIA' 事件推回来。
@@ -547,8 +803,16 @@ export default {
             }
 
             ws.onmessage = (message) => {
+                // 控制消息是 JSON **文本**帧，媒体是二进制帧：按类型分流。
+                // （早期版本没有这个分支，服务器下发的 peer 列表会被当成媒体喂给 MSE。）
+                if (typeof message.data === 'string') {
+                    self.handleWsControl(message.data)
+                    return
+                }
                 if (self.mode !== "client") return
                 const blob = message.data instanceof Blob ? message.data : new Blob([message.data])
+                // 收流码率计量：观众端收到的字节数 ÷ 时间
+                self.pushSample(self.inSamples, blob.size)
                 self.datalist.push(blob)
                 self.handleDataPushed()
             }
@@ -670,6 +934,10 @@ export default {
             self.mediaRecorder = recorder
             self.recorderStopping = false
 
+            // 目标码率（配置值）：跟实测出流码率分开显示，别混为一谈
+            self.targetVideoBps = videoBitsPerSecond
+            self.targetAudioBps = 128000
+
             recorder.ondataavailable = (event) => self.handleDataAvailable(event)
             recorder.onstop = (event) => self.handleRecorderStopped(event)
             recorder.onerror = (event) => console.warn('mediaRecorder error', event)
@@ -680,6 +948,7 @@ export default {
             self.status = "broadcasting"
 
             self.startStuckWatch()
+            self.startStatsTimer()
         },
         closeBroadcast() {
             console.log('closeBroadcast ...')
@@ -723,6 +992,7 @@ export default {
             }
 
             this.stopStuckWatch()
+            this.stopStatsTimer()
             this.status = "idle"
 
             this.maybeFinishClose()
@@ -740,6 +1010,9 @@ export default {
             const self = this
             self.count += 1
             self.pendingSends += 1
+
+            // 出流码率计量：分片字节数就是实际发出去（或写进 peer 连接）的比特数
+            self.pushSample(self.outSamples, event.data.size)
 
             event.data.arrayBuffer().then((ab) => {
                 if (self.transport === 'p2p') {
@@ -771,6 +1044,233 @@ export default {
             })
         },
         // =============================================================
+        // 码流统计
+        // =============================================================
+        //
+        // 主播端显示两条码率，**必须分开标**：
+        //   · 出流码率：MediaRecorder 分片的实际字节数 ÷ 时间（实测，含容器开销）
+        //   · 目标码率：videoBitsPerSecond / audioBitsPerSecond（配置值，不是实测）
+        // 轮播源再额外给一条**源码率**：解码器解出来的字节数 ÷ 媒体时间（实测）。
+        //
+        // 观众端显示**收流码率**：收到的分片字节数 ÷ 时间（实测）。
+        //
+        pushSample(list, bytes) {
+            const now = Date.now()
+            list.push({ t: now, bytes: bytes })
+            // 只留最近 6 秒：太长的窗口反应太慢，太短的窗口会被单个关键帧带偏
+            while (list.length && now - list[0].t > 6000) list.shift()
+        },
+        /**
+         * 用采样窗口算码率（bps）；窗口太短（不足 1.5 秒）返回 null —— 别拿一个数骗人。
+         *
+         * 窗口怎么算才有意义：
+         *   第 k 片覆盖的是「上一片结束到这一片结束」这一段时间，
+         *   所以最老的那一片要排除掉（它覆盖的时间在窗口之外），
+         *   分母用**最后一片的时间 − 第一片的时间**，而不是「现在 − 第一片的时间」——
+         *   后者会把「最后一片之后没数据的那段时间」也算进分母，把码率算低。
+         */
+        rateFromSamples(list) {
+            if (!list || list.length < 2) return null
+            const now = Date.now()
+            const recent = list.filter((it) => now - it.t <= 6000)
+            if (recent.length < 2) return null
+            const first = recent[0]
+            const last = recent[recent.length - 1]
+            const span = (last.t - first.t) / 1000
+            if (!(span >= 1.5)) return null
+            // 最后一片是很久以前收到的 → 流已经停了，现在没有码率可言
+            if (now - last.t > 3000) return null
+            let bytes = 0
+            for (let i = 1; i < recent.length; i++) bytes += recent[i].bytes
+            return (bytes * 8) / span
+        },
+        startStatsTimer() {
+            this.stopStatsTimer()
+            this.outSamples = []
+            this.inSamples = []
+            this.statsTimer = setInterval(() => {
+                try {
+                    this.updateStats()
+                } catch (err) {
+                    console.warn('updateStats failed', err)
+                }
+            }, 1000)
+        },
+        stopStatsTimer() {
+            if (this.statsTimer) {
+                clearInterval(this.statsTimer)
+                this.statsTimer = null
+            }
+            this.streamStats = null
+        },
+        /** 每秒刷新一次码流统计 */
+        updateStats() {
+            const outBps = this.rateFromSamples(this.outSamples)
+            const inBps = this.mode === 'client' ? this.rateFromSamples(this.inSamples) : null
+
+            // 源信息：轮播源读播放器的实测源码率；摄像头源读采集轨参数
+            let src = null
+            if (this.mode === 'server' && this.sourceMode === 'playlist') {
+                const player = this.playlistPlayer
+                const state = player && typeof player.getState === 'function' ? player.getState() : null
+                const br = state ? state.bitrate : null
+                if (br) {
+                    src = {
+                        videoBps: br.videoBps,
+                        audioBps: br.audioBps,
+                        width: br.width,
+                        height: br.height,
+                        fps: br.fps,
+                    }
+                }
+            } else if (this.mode === 'server' && this.stream) {
+                const vt = this.stream.getVideoTracks()[0]
+                const vs = vt && typeof vt.getSettings === 'function' ? vt.getSettings() : null
+                if (vs) {
+                    src = {
+                        videoBps: null, // 摄像头是原始采集，编码前的码率拿不到
+                        audioBps: null,
+                        width: vs.width || 0,
+                        height: vs.height || 0,
+                        fps: vs.frameRate || null,
+                    }
+                }
+            }
+
+            this.streamStats = {
+                outBps: outBps,
+                inBps: inBps,
+                targetVideoBps: this.targetVideoBps,
+                targetAudioBps: this.targetAudioBps,
+                mime: this.mimeType,
+                src: src,
+                sourceMode: this.sourceMode,
+            }
+        },
+        /** 码率格式化：bps → "1.42 Mbps" / "384 kbps" */
+        formatBitrate(bps) {
+            if (bps === null || bps === undefined || !isFinite(bps) || bps <= 0) return ''
+            if (bps >= 1000000) return (bps / 1000000).toFixed(2) + ' Mbps'
+            if (bps >= 1000) return Math.round(bps / 1000) + ' kbps'
+            return Math.round(bps) + ' bps'
+        },
+        // =============================================================
+        // peer 列表 + 每节点带宽
+        // =============================================================
+        //
+        // 数据来源两条：
+        //  · P2P：本进程的主进程知道每条 hyperswarm 连接的收发字节 -> IPC 轮询；
+        //  · WS ：服务器在**主播进程**里，观众在别的进程看不见房间里还有谁，
+        //         只能靠服务器每 2 秒推一条 'hecate-peers' 控制消息。
+        //
+        // 两条路给的都是**累计字节**，速率统一在这里按最近 6 秒差分。
+        //
+        togglePeers() {
+            this.peersOpen = !this.peersOpen
+        },
+        /** 开始统计 peer（进房时调用） */
+        startPeerStats() {
+            this.stopPeerStats()
+            this.peerStatsTimer = setInterval(() => {
+                this.pollPeerStats()
+            }, 1000)
+            this.pollPeerStats()
+        },
+        /** 停止统计 peer（离房时调用） */
+        stopPeerStats() {
+            if (this.peerStatsTimer) {
+                clearInterval(this.peerStatsTimer)
+                this.peerStatsTimer = null
+            }
+            this.peerList = []
+            this.peerHistory = {}
+            this.peerTransport = 'none'
+        },
+        /** 轮询主进程拿 peer 快照（P2P 链路的主力路径） */
+        async pollPeerStats() {
+            if (!this.roomId) return
+            if (!window.main || !window.main.peerStats) return
+            try {
+                const res = await window.main.peerStats(this.roomId)
+                if (!res || res.ok === false) return
+                // transport 'none' = 本进程里没有这个房间（观众在别的进程时就是这种）
+                if (!res.transport || res.transport === 'none') return
+                this.applyPeerSnapshot(res.peers || [], res.transport)
+            } catch (err) {
+                console.warn('peer stats failed', err)
+            }
+        },
+        /** WS 控制消息：服务器推下来的房间 peer 列表 */
+        handleWsControl(text) {
+            let msg
+            try {
+                msg = JSON.parse(text)
+            } catch (err) {
+                return
+            }
+            if (!msg || msg.type !== 'hecate-peers') return
+            this.applyPeerSnapshot(msg.peers || [], 'ws')
+        },
+        /**
+         * 应用一次 peer 快照。
+         *
+         * 每次快照都往该 peer 的历史里追加一个采样点；速率由历史差分得到。
+         * 对端重连时累计计数会归零 —— 这时旧样本作废，否则速率会算出负数。
+         */
+        applyPeerSnapshot(peers, transport) {
+            if (transport) this.peerTransport = transport
+            const now = Date.now()
+            const list = []
+            const seen = {}
+            for (const p of peers || []) {
+                const key = String(p.id || p.uid || '')
+                if (!key || seen[key]) continue
+                seen[key] = true
+                const sample = {
+                    t: now,
+                    bytesIn: Number(p.bytesIn) || 0,
+                    bytesOut: Number(p.bytesOut) || 0,
+                }
+                const hist = this.peerHistory[key] || []
+                const prev = hist.length ? hist[hist.length - 1] : null
+                if (isCounterReset(prev, sample)) delete this.peerHistory[key]
+                pushPeerSample(this.peerHistory, key, sample)
+                list.push({
+                    key: key,
+                    label: this.peerLabel(key),
+                    role: p.role || '',
+                    // stateSeen=false 表示连接还在握手（还没建立媒体关系）
+                    stateSeen: p.stateSeen !== false,
+                    // WS 链路里服务器也会把「自己」列进去，按 uid 认出本机
+                    self: transport === 'ws' && !!p.uid && p.uid === this.uid,
+                    bytesIn: sample.bytesIn,
+                    bytesOut: sample.bytesOut,
+                })
+            }
+            // 断开的 peer：列表里没有它了，历史也一并清掉
+            for (const key of Object.keys(this.peerHistory)) {
+                if (!seen[key]) delete this.peerHistory[key]
+            }
+            this.peerList = list
+        },
+        /** peer 显示名：P2P 的 16 位十六进制 id 取前 8 位，其它按 uid 显示 */
+        peerLabel(key) {
+            const s = String(key || '')
+            if (/^[0-9a-f]{16,}$/i.test(s)) return s.slice(0, 8) + '…'
+            return s.length > 16 ? s.slice(0, 16) + '…' : s
+        },
+        /**
+         * peer 速率的文字：
+         *   null    = 样本还不够，测不准 -> 「测量中…」（不编一个假数）
+         *   0       = 确实没有流量     -> 「无流量」
+         *   >0      = 正常格式化
+         */
+        formatPeerRate(bps) {
+            if (bps === null || bps === undefined) return t('bv.peerRatePending')
+            if (bps <= 0) return t('bv.peerRateUnknown')
+            return this.formatBitrate(bps)
+        },
+        // =============================================================
         // client mode
         // =============================================================
         joinBroadcast() {
@@ -791,12 +1291,14 @@ export default {
 
             this.setupMediaSource()
             this.startStuckWatch()
+            this.startStatsTimer()
         },
         leaveBroadcast() {
             console.log('leaveBroadcast ...')
             this.stopTransport()
             this.cleanupMediaSource()
             this.stopStuckWatch()
+            this.stopStatsTimer()
             this.isJoinRoom = false
             this.status = "idle"
         },
@@ -1096,6 +1598,96 @@ export default {
             if (this.mode === 'server') return this.status !== 'broadcasting'
             return !(this.status === 'receiving' || this.status === 'playing')
         },
+        /**
+         * 工具条上的码率摘要（一行）。
+         * 实测值优先；还没有实测值时，退回显示源码率。
+         */
+        bitrateSummary() {
+            const s = this.streamStats
+            if (!s) return ''
+            const parts = []
+            if (s.outBps) parts.push(t('bv.bitrateOutLabel') + ' ' + this.formatBitrate(s.outBps))
+            if (s.inBps) parts.push(t('bv.bitrateInLabel') + ' ' + this.formatBitrate(s.inBps))
+            if (parts.length) return parts.join(' · ')
+            if (s.src && s.src.videoBps) {
+                return t('bv.bitrateSrcLabel') + ' ' + this.formatBitrate(s.src.videoBps)
+            }
+            return ''
+        },
+        /** 悬停提示：每条码率单独一行，写清楚是实测还是配置 */
+        bitrateTip() {
+            const s = this.streamStats
+            if (!s) return ''
+            const lines = []
+            if (s.outBps) {
+                lines.push(t('bv.bitrateOutFull', { rate: this.formatBitrate(s.outBps) }))
+            }
+            if (s.inBps) {
+                lines.push(t('bv.bitrateInFull', { rate: this.formatBitrate(s.inBps) }))
+            }
+            if (s.targetVideoBps) {
+                lines.push(t('bv.bitrateTargetFull', {
+                    video: this.formatBitrate(s.targetVideoBps),
+                    audio: this.formatBitrate(s.targetAudioBps),
+                }))
+            }
+            if (s.src && (s.src.videoBps || s.src.audioBps)) {
+                lines.push(t('bv.bitrateSourceFull', {
+                    video: this.formatBitrate(s.src.videoBps) || t('bv.bitrateUnknown'),
+                    audio: this.formatBitrate(s.src.audioBps) || t('bv.bitrateUnknown'),
+                }))
+            }
+            if (s.src && s.src.width) {
+                lines.push(t('bv.bitrateRes', {
+                    width: s.src.width,
+                    height: s.src.height,
+                    fps: s.src.fps ? Number(s.src.fps).toFixed(2) : t('bv.bitrateUnknown'),
+                }))
+            }
+            if (s.mime) {
+                lines.push(t('bv.bitrateCodec', { codec: s.mime }))
+            }
+            return lines.join('\n')
+        },
+        /**
+         * peer 芯片上的文字：进房就有（哪怕一个 peer 都没有），
+         * 这样主播能一眼看出「房间里还没人」，而不是「这个功能没工作」。
+         */
+        peerChipText() {
+            if (!this.peerTransport || this.peerTransport === 'none') return ''
+            return t('bv.peersChip', { count: this.peerList.length })
+        },
+        /** 面板头部显示当前链路类型 */
+        peerTransportLabel() {
+            if (this.peerTransport === 'p2p') return t('bv.peerTransportP2p')
+            if (this.peerTransport === 'ws') return t('bv.peerTransportWs')
+            return ''
+        },
+        /** peer 面板的每一行 */
+        peerRows() {
+            return this.peerList.map((p) => {
+                const rates = computePeerRates(this.peerHistory[p.key] || [])
+                let roleText = ''
+                if (p.self) {
+                    roleText = t('bv.peerSelf')
+                } else if (!p.stateSeen) {
+                    roleText = t('bv.peerPending')
+                } else if (p.role === 'pub') {
+                    roleText = t('bv.peerRolePub')
+                } else if (p.role === 'peer') {
+                    roleText = t('bv.peerRolePeer')
+                }
+                return {
+                    key: p.key,
+                    label: p.label,
+                    roleText: roleText,
+                    upText: this.formatPeerRate(rates.outBps),
+                    downText: this.formatPeerRate(rates.inBps),
+                    bytesInText: this.formatSize(p.bytesIn),
+                    bytesOutText: this.formatSize(p.bytesOut),
+                }
+            })
+        },
     },
     //
     watch: {
@@ -1150,7 +1742,29 @@ export default {
             playlistFiles: [],
             playlistPlayer: null,
             playlistNowPlaying: "",
+            // 当前文件没有可解码的音轨 → 直播是静音的（工具条上挂常驻警告）
+            playlistSilent: false,
             playlistBusy: false,
+            // 本机监听（轮播源）：输出设备 + 出声开关
+            audioOutputs: [],
+            sinkDeviceId: "",
+            localAudio: false,
+            // 码流统计（直播中每 1 秒刷新一次）
+            streamStats: null,
+            // 出流 / 收流的字节采样窗口（每项 = {t: 毫秒时间戳, bytes: 字节数}）
+            outSamples: [],
+            inSamples: [],
+            statsTimer: null,
+            // 录制器目标码率（不是实测值，只是配置值，界面上分开显示）
+            targetVideoBps: 0,
+            targetAudioBps: 0,
+            // peer 列表：房间里连着的节点 + 每个节点的累计收发字节
+            peerList: [],
+            peerTransport: "none",
+            // 每个 peer 的累计字节采样历史（用来差分出速率）
+            peerHistory: {},
+            peerStatsTimer: null,
+            peersOpen: false,
         }
     },
     mounted() {
@@ -1161,6 +1775,9 @@ export default {
         // 主播端：枚举摄像头 + 监听热插拔
         if (this.mode === 'server') {
             this.loadCameras()
+            // 本机监听：恢复上次的开关/输出设备，并枚举输出设备
+            this.localAudio = this.loadMonitorPref()
+            this.loadAudioOutputs()
             if (navigator.mediaDevices && navigator.mediaDevices.addEventListener) {
                 navigator.mediaDevices.addEventListener('devicechange', this.onDeviceChange)
             }
@@ -1180,6 +1797,8 @@ export default {
                 if (self.mode !== "client") return
                 if (!payload || payload.roomId !== self.roomId) return
                 const blob = new Blob([payload.data], { type: 'video/webm' })
+                // 收流码率计量（P2P 通道）
+                self.pushSample(self.inSamples, blob.size)
                 self.datalist.push(blob)
                 self.handleDataPushed()
             })
@@ -1203,6 +1822,7 @@ export default {
             navigator.mediaDevices.removeEventListener('devicechange', this.onDeviceChange)
         }
         this.stopStuckWatch()
+        this.stopStatsTimer()
         this.stopTransport()
         this.cleanupMediaSource()
         this.stopPlaylistSource()
@@ -1247,6 +1867,140 @@ export default {
 .stage-src-btn.is-on {
     background: rgba(47, 91, 255, 0.55);
     border-color: rgba(255, 255, 255, 0.45);
+}
+
+/* 本机监听（轮播源）：出声开关 + 输出设备下拉 */
+.stage-monitor {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 3px 8px 3px 3px;
+    border-radius: 9px;
+    border: 1px solid rgba(255, 255, 255, 0.2);
+    background: rgba(255, 255, 255, 0.08);
+    color: #fff;
+}
+
+.stage-monitor-btn.is-on {
+    background: rgba(47, 168, 105, 0.5);
+    border-color: rgba(120, 225, 165, 0.55);
+}
+
+.stage-monitor .device-select {
+    max-width: 170px;
+}
+
+/* 码率 chip：跟工具条上其它 chip 排在一起（.stage-chip 默认是 margin-left:auto） */
+.stage-chip-stat {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    margin-left: 8px;
+    font-variant-numeric: tabular-nums;
+}
+
+/* peer 芯片：点开 peer 面板（按钮要自己清掉浏览器默认背景） */
+.stage-peer-toggle {
+    cursor: pointer;
+    background: transparent;
+    color: #d6dae0;
+    font-family: var(--mono);
+    font-size: 11.5px;
+}
+
+.stage-peer-toggle:hover {
+    background: rgba(255, 255, 255, 0.12);
+}
+
+.stage-peer-toggle.is-on {
+    background: rgba(47, 168, 105, 0.45);
+    border-color: rgba(120, 225, 165, 0.5);
+}
+
+/* peer 面板：浮在舞台底部工具条之上 */
+.stage-peer-panel {
+    position: absolute;
+    right: 12px;
+    bottom: 56px;
+    width: 400px;
+    max-width: calc(100% - 24px);
+    padding: 10px 12px;
+    border-radius: 12px;
+    border: 1px solid var(--border);
+    background: var(--surface);
+    box-shadow: 0 8px 28px rgba(0, 0, 0, 0.28);
+    color: var(--ink);
+    font-size: 12px;
+    z-index: 6;
+}
+
+.stage-peer-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    font-weight: 600;
+    margin-bottom: 6px;
+}
+
+.stage-peer-transport {
+    color: var(--muted);
+    font-weight: 400;
+    font-size: 11px;
+}
+
+.stage-peer-empty {
+    color: var(--muted);
+    padding: 4px 0;
+}
+
+.stage-peer-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 5px 0;
+    border-top: 1px solid var(--border);
+}
+
+.stage-peer-id {
+    flex: none;
+}
+
+.stage-peer-tag {
+    flex: none;
+    color: var(--muted);
+    font-size: 11px;
+}
+
+.stage-peer-rates {
+    margin-left: auto;
+    display: flex;
+    gap: 10px;
+    font-variant-numeric: tabular-nums;
+}
+
+.stage-peer-rates .up {
+    color: #7ce0b0;
+}
+
+.stage-peer-rates .down {
+    color: #9fc7ff;
+}
+
+.stage-peer-total {
+    flex: none;
+    color: var(--muted);
+    font-size: 11px;
+    font-variant-numeric: tabular-nums;
+}
+
+/* 静音直播警告：当前文件的音轨解不出来（AC-3 / DTS 等） */.stage-chip-warn {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    margin-left: 8px;
+    color: #ffdcd6;
+    border-color: rgba(255, 130, 110, 0.6);
+    background: rgba(168, 44, 28, 0.5);
 }
 
 /* 本地轮播的目录面板：浮在舞台底部工具条之上 */

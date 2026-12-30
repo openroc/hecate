@@ -19,13 +19,12 @@
 
       <button
         type="button"
-        class="btn btn-ghost btn-about"
+        class="btn btn-icon btn-ghost btn-about"
         :class="{ 'is-active': aboutOpen }"
         :title="t('about.title')"
         @click="openAbout"
       >
         <AppIcon name="info" size="sm" />
-        <span>{{ t('about.entry') }}</span>
       </button>
 
       <button

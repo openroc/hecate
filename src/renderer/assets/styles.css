@@ -1156,7 +1156,7 @@ input[type='number'] {
   margin-top: 18px;
 }
 
-/* 顶栏的「关于」入口：文字按钮，和齿轮图标区分开 */
+/* 顶栏的「关于」入口：纯图标按钮（跟齿轮图标区分开） */
 .btn-about {
   font-size: 13px;
   gap: 6px;

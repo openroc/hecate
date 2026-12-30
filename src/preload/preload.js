@@ -94,6 +94,11 @@ contextBridge.exposeInMainWorld('main', {
   p2pPublish: (roomId, data) => ipcRenderer.invoke('p2p:publish', { roomId, data }),
   /** 房间诊断信息（NAT 地址、peer 数、framer 状态等） */
   p2pDiagnostics: (roomId) => ipcRenderer.invoke('p2p:diagnostics', { roomId }),
+  /**
+   * 房间里连着的节点 + 每个节点的累计收发字节（peer 面板用）。
+   * 只给累计字节；速率由渲染层做差分。
+   */
+  peerStats: (roomId) => ipcRenderer.invoke('peer:stats', { roomId }),
   /** 当前使用的 bootstrap（公网/自建）及其 IP，供界面显示 */
   p2pBootstrapInfo: () => ipcRenderer.invoke('p2p:bootstrapInfo'),
   /** 读取设置（保存值 + 本次运行实际生效值） */

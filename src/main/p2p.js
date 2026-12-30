@@ -2418,6 +2418,11 @@ class P2PRoom extends EventEmitter {
         pongSeen: p.pongSeen,
         rtt: p.rtt,
         lastSeen: p.at,
+        /** per-peer 线缆字节（收/发），用于界面上的每节点带宽统计 */
+        bytesIn: p.bytesIn || 0,
+        bytesOut: p.bytesOut || 0,
+        /** 是否已经完成状态交换（true = 媒体关系已建立；false = 还在握手） */
+        stateSeen: !!p.stateSeen,
         /** 这条连接是不是「先当候选、后连上」的 */
         wasCandidate: !!p.wasCandidate,
         /** 这条连接是不是「我主动拨号」发起的（更严格口径） */
@@ -2579,6 +2584,15 @@ class P2PRoom extends EventEmitter {
       mediaFrom: 0,
       /** 我转发给它的媒体帧数（它对我有无转发价值） */
       mediaTo: 0,
+      /**
+       * 这条连接上累计的**线缆字节**（收/发各一份，含 14 字节帧头）。
+       *
+       * 为什么按「线缆字节」记而不是载荷字节：出站是 conn.write(frame)，
+       * frame.byteLength 本身就含帧头；入站如果不加帧头，两边口径就不一致
+       * （差 14 字节/帧，长时间累积会明显偏低）。带宽统计必须两边同口径。
+       */
+      bytesIn: 0,
+      bytesOut: 0,
       /** 是否已经从它拿到过 init/bootstrap */
       initSeen: false,
       /** 对端自报：它手上有没有 init（它缺不缺数据） */
@@ -2635,6 +2649,8 @@ class P2PRoom extends EventEmitter {
       for (const f of frames) {
         // 任何入站帧都算「对端还活着」
         peer.at = Date.now()
+        // per-peer 线缆字节：帧头 + 载荷（与出站 frame.byteLength 同口径）
+        peer.bytesIn += FRAME_HEADER + f.payload.byteLength
         this.stats.bytesIn += f.payload.byteLength
         this.stats.framesIn += 1
         try {
@@ -3189,6 +3205,9 @@ class P2PRoom extends EventEmitter {
     try {
       conn.write(frame)
       this.stats.bytesOut += frame.byteLength
+      // per-peer 线缆字节：frame.byteLength 已含 14 字节帧头
+      const peer = this.peers.get(conn)
+      if (peer) peer.bytesOut += frame.byteLength
       this.stats.framesOut += 1
       return true
     } catch (err) {

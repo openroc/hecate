@@ -99,6 +99,8 @@ const PATHS = {
   // 窗口：还原
   'win-restore':
     '<rect x="4" y="8" width="12" height="12" rx="1.6"/><path d="M8 8V5.6A1.6 1.6 0 0 1 9.6 4H18.4A1.6 1.6 0 0 1 20 5.6v8.8A1.6 1.6 0 0 1 18.4 16H16"/>',
+  // 码率信号格
+  signal: '<path d="M4 20v-4M9.3 20v-8M14.7 20v-12M20 20V4"/>',
 }
 
 export default {

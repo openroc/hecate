@@ -440,6 +440,31 @@ class P2PHub {
     }
   }
 
+  /**
+   * 房间里的 peer 列表 + 每个 peer 的累计收发字节（界面上的 peer 面板用）。
+   *
+   * 字节口径：**线缆字节**（含帧头），与 p2p.js 里 peer.bytesIn/bytesOut 一致。
+   * 速率由渲染层按累计值做差分得到（这里只给累计值，避免两边各算一套口径）。
+   *
+   * 没加入房间时返回 null（不是空列表：空列表会被误读成「房间在，但没有 peer」）。
+   */
+  peerStats(roomId) {
+    const entry = this.rooms.get(roomId)
+    if (!entry || !entry.room) return null
+    const diag = entry.room.diagnostics()
+    const peers = (diag.peerStates || []).map((p) => ({
+      id: p.id || p.pk || '?',
+      role: p.role || '',
+      hop: p.hop,
+      rtt: p.rtt || 0,
+      stateSeen: !!p.stateSeen,
+      lastSeen: p.lastSeen || 0,
+      bytesIn: p.bytesIn || 0,
+      bytesOut: p.bytesOut || 0,
+    }))
+    return { transport: 'p2p', role: diag.role || '', peers }
+  }
+
   /** 关闭所有房间与共享 DHT */
   async destroy() {
     for (const [, entry] of this.rooms) {

@@ -149,7 +149,7 @@ const rooms = new Map()
 function getRoom(roomId) {
   let room = rooms.get(roomId)
   if (!room) {
-    room = { clients: new Set(), framer: new ContainerFramer(), dumpIndex: 0 }
+    room = { clients: new Set(), framer: new ContainerFramer(), dumpIndex: 0, id: roomId }
     rooms.set(roomId, room)
   }
   return room
@@ -174,6 +174,12 @@ wss.on('connection', (ws, req) => {
   ws.roomId = roomId
   ws.uid = uid
   ws.isAlive = true
+  // per-client 字节记账（peer 面板用）：
+  //   bytesIn  = 这个客户端发给我的字节（主播端就是它推上来的媒体分片）
+  //   bytesOut = 我发给它的字节（观众端就是它收到的媒体分片）
+  ws.bytesIn = 0
+  ws.bytesOut = 0
+  ws.connectedAt = Date.now()
 
   logger.info(`ws connected uid=${uid} room=${roomId} from=${req.socket.remoteAddress} clients=${room.clients.size}`)
 
@@ -184,11 +190,13 @@ wss.on('connection', (ws, req) => {
   const init = room.framer.initSegment
   if (init) {
     ws.send(init)
+    ws.bytesOut += init.byteLength
     logger.info(`sent init segment to uid=${uid} room=${roomId} (${init.byteLength} B, ${room.framer.kind})`)
   }
   const tail = room.framer.joinTail()
   if (tail && tail.byteLength > 0) {
     ws.send(tail)
+    ws.bytesOut += tail.byteLength
     logger.info(`sent live tail to uid=${uid} room=${roomId} (${tail.byteLength} B)`)
   }
 
@@ -200,6 +208,7 @@ wss.on('connection', (ws, req) => {
     if (!isBinary) return
 
     const buf = Buffer.isBuffer(message) ? message : Buffer.from(message)
+    ws.bytesIn += buf.byteLength
 
     // 按容器片段边界分帧：定位初始化段、片段起止与关键帧
     // （WebM 是 Cluster，MP4 是 moof+mdat；容器由魔数自动判别）
@@ -221,6 +230,7 @@ wss.on('connection', (ws, req) => {
       if (client.readyState !== WebSocket.OPEN) continue
       try {
         client.send(buf)
+        client.bytesOut += buf.byteLength
         sent += 1
       } catch (err) {
         logger.warn(`broadcast failed: ${err.message}`)
@@ -261,8 +271,55 @@ wss.on('error', (err) => {
   logger.error(`wss error: ${err.message}`)
 })
 
+/**
+ * 每 2 秒把房间里的客户端列表推给该房间的每个客户端（peer 面板用）。
+ *
+ * 为什么需要这条控制消息：WS 链路里**服务器就住在主播进程内**，
+ * 观众是另一个进程，它自己看不见房间里还有谁 —— 只有服务器知道。
+ * 所以服务器必须把 peer 列表（含每个客户端的累计收发字节）推下去。
+ *
+ * 消息形态：JSON **文本**帧（type = 'hecate-peers'）。
+ * 媒体是**二进制**帧，渲染层按类型分流（字符串 -> 控制消息，二进制 -> 媒体），
+ * 所以这条消息不会混进媒体流里。
+ */
+const PEER_PUSH_INTERVAL = 2000
+function peerSnapshot(room) {
+  return {
+    type: 'hecate-peers',
+    roomId: room.id || '',
+    peers: [...room.clients].map((c) => ({
+      uid: c.uid,
+      bytesIn: c.bytesIn || 0,
+      bytesOut: c.bytesOut || 0,
+      connectedAt: c.connectedAt || 0,
+    })),
+  }
+}
+
+const peerPushTimer = setInterval(() => {
+  for (const [, room] of rooms) {
+    if (room.clients.size === 0) continue
+    let payload
+    try {
+      payload = JSON.stringify(peerSnapshot(room))
+    } catch (err) {
+      logger.warn(`peer snapshot failed: ${err.message}`)
+      continue
+    }
+    for (const client of room.clients) {
+      if (client.readyState !== WebSocket.OPEN) continue
+      try {
+        client.send(payload)
+      } catch (err) {
+        logger.warn(`peer push failed: ${err.message}`)
+      }
+    }
+  }
+}, PEER_PUSH_INTERVAL)
+
 wss.on('close', () => {
   clearInterval(heartbeatTimer)
+  clearInterval(peerPushTimer)
 })
 
 logger.info(`wss up on ${WS_HOST}:${WS_PORT} (advertise ${WS_ADVERTISE_HOST})`)
@@ -319,6 +376,7 @@ const hub = new P2PHub({
             if (client.readyState !== WebSocket.OPEN) continue
             try {
               client.send(buf)
+              client.bytesOut += buf.byteLength
             } catch (err) {
               logger.warn(`ws forward failed: ${err.message}`)
             }
@@ -392,6 +450,34 @@ ipcMain.handle('p2p:publish', async (event, payload) => {
 ipcMain.handle('p2p:diagnostics', (event, payload) => {
   const roomId = String((payload && payload.roomId) || '').trim()
   return { ok: true, diagnostics: hub.diagnostics(roomId) }
+})
+
+/**
+ * peer 面板的数据源：房间里连着的节点 + 每个节点的累计收发字节。
+ *
+ * 两条链路各给各的：
+ *  - P2P：本进程里的 hub 直接知道每条 hyperswarm 连接的收发字节；
+ *  - WS ：服务器在本进程内时也能看到（主播端就在服务器进程里）；
+ *         观众在**别的进程**，它拿不到本进程的房间，只能靠服务器推下去的
+ *         'hecate-peers' 控制消息（渲染层两条路都收）。
+ *
+ * 这里只给**累计字节**，速率由渲染层做差分（时间基准只有一处，避免两边口径打架）。
+ */
+ipcMain.handle('peer:stats', (event, payload) => {
+  const roomId = String((payload && payload.roomId) || '').trim()
+  if (!roomId) return { ok: false, transport: 'none', peers: [] }
+  try {
+    const p2p = hub.peerStats(roomId)
+    if (p2p) return { ok: true, transport: 'p2p', role: p2p.role, peers: p2p.peers }
+    const room = rooms.get(roomId)
+    if (room) {
+      return { ok: true, transport: 'ws', role: '', peers: peerSnapshot(room).peers }
+    }
+    return { ok: true, transport: 'none', role: '', peers: [] }
+  } catch (err) {
+    logger.warn(`peer stats failed room=${roomId}: ${err.message}`)
+    return { ok: false, transport: 'none', peers: [] }
+  }
 })
 
 // 当前使用的 bootstrap（公网 / 自建）及其 IP，供界面显示
