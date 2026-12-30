@@ -355,8 +355,11 @@ bv.source                 bv.sourceCamera       bv.sourcePlaylist
 bv.pickFolder             bv.browseFolder       bv.folderHint
 bv.playlistEmpty          bv.playlistFiles      bv.playlistSelected
 bv.nowPlaying             bv.playlistSkip       bv.playlistEmptyHint
+bv.localMonitor           bv.localMonitorOn     bv.localMonitorOff
+bv.audioOutput            bv.audioOutputAuto
 err.playlistFolderUnreadable  err.playlistEmptyFolder  err.playlistFileFailed
 err.playlistAllFailed         err.playlistAutoplay     err.playlistFailed
+err.audioOutputGone
 ```
 
 轮播直播时，工具条显示当前文件名和进度的标签，紧挨着房间号标签：
@@ -977,8 +980,8 @@ Disable D3D12 video encoder on Windows versions older 11 24H2
 - **MP4 分片粒度与端到端延迟**：实测约 2.2 s/片，延迟影响未测。
 - §10 其余条目：2（2.3 GB 长文件的长时间跑；**源片本身已经是 2.15 GB 的真文件**，
   但没跑满 30 分钟）、3（真实应用 autoplay：开播链路未报 `playlistAutoplay`，
-  但「切换文件之后」的自动播放没单独验）、4（切换点音画同步）、8（主播本机静音）、
-  10（成千上万个文件的目录扫描性能）。
+  但「切换文件之后」的自动播放没单独验）、4（切换点音画同步）、
+  ~~8（主播本机静音）~~ → **已实现并实测**（见 §14）、10（成千上万个文件的目录扫描性能）。
 - 平台与版本的剩余缺口：**D3D12 视频编码路径**（需要 Windows 11 24H2+ 的机器）、
   **macOS 的观众端可靠性**（音频 codec 协商 —— macOS 写 Opus 而候选表写 AAC，
   需要「主播把实际 mime 告知观众端」的信令改动；外加 demuxer 丢片）、
@@ -987,3 +990,417 @@ Disable D3D12 video encoder on Windows versions older 11 24H2
 协议层有一处已知毛刺：畸形或无法满足的 `Range` 头目前会退回成普通的 `200` 全量响应，
 而不是 `416 Range Not Satisfiable`。格式正确的 Range（也就是 seek 真正会用到的那种）
 一律按 `206` 处理。
+
+---
+
+## 14. 本机监听：指定输出设备（2026-12-29 实现 + 实测）
+
+### 需求
+
+主播用「本地轮播」开播时，想在**本机**（而且是指定的那台设备，比如耳机 / 声卡）
+听到轮播的声音；直播流里的声音照旧，不受任何影响。
+
+### 平台能力实测（Electron 45.8.2 / Chromium 156.0.8078.159）
+
+| 能力 | 结果 |
+|---|---|
+| `AudioContext.prototype.setSinkId` | **存在**（function） |
+| `HTMLMediaElement.prototype.setSinkId` | 存在 |
+| `navigator.mediaDevices.selectAudioOutput` | **undefined** —— Electron 没有原生选设备弹窗，下拉框必须自己建 |
+| `enumerateDevices()` 里的 `audiooutput` | 13 个，**label 全部非空**（audiooutput 不需要授权就能读到设备名） |
+| `ac.setSinkId(<每一个 deviceId>)` | 13/13 成功，`ac.sinkId` 回读与目标一致 |
+| 切 sink 会不会掐掉直播音轨 | **不会**（录制字节数前后一致，轨 `readyState` 一直 `live`） |
+| 开关本机监听会不会掐掉直播音轨 | **不会** |
+
+### 实现
+
+音频图本来就是两条支路（见 §5.3）：
+
+```
+解码器 <video> ──MediaElementSource──▶ node
+                                          ├─▶ MediaStreamAudioDestinationNode ──▶ 音轨（进直播）
+                                          └─▶ monitorGain ──▶ ac.destination ──▶ 本机监听
+```
+
+本机监听只动**第二条支路**：`monitorGain` 的增益（0/1）决定出不出声，
+`ac.setSinkId()` 决定声音落到哪台设备。**绝不碰解码器元素的 `muted` / `volume`**（P7：
+那样会把整场直播的声音掐掉）。
+
+| 文件 | 改动 |
+|---|---|
+| `src/renderer/lib/playlist.js` | 新增 `setSinkDevice(deviceId)`（走 `ac.setSinkId`）、`setLocalAudio(enabled)`；`resume()` 统一改成 `_resumeWithTimeout(1500)`；`getState()` 增加 `sinkId` / `sinkDeviceId` |
+| `src/renderer/lib/media.js` | 新增 `listAudioOutputs()`（枚举 `audiooutput`，label 直接可读） |
+| `src/renderer/components/BroadcastVideo.vue` | 舞台工具条加「本机监听」开关 + 输出设备下拉（仅轮播源；**开播前开播后都可见**）；选择记在 `localStorage`（`hecate.audioOutputId` / `hecate.audioOutputLabel` / `hecate.localAudio`）；设备热插拔时重新枚举，选中设备消失则退回系统默认并提示 `err.audioOutputGone` |
+| `src/renderer/lib/i18n.js` | `bv.localMonitor` / `bv.localMonitorOn` / `bv.localMonitorOff` / `bv.audioOutput` / `bv.audioOutputAuto` / `err.audioOutputGone`（中英各一份） |
+
+两个必须记住的坑：
+
+1. **自动播放策略**：没有用户手势时 `ac.resume()` 的 promise 可能永远不落地
+   （探针里直接挂死过一次）。所以 `resume()` 一律走有界等待，
+   并且「打开本机监听」这个点击手势里再 `resumeAudio()` 一次。
+2. **`setSinkId` 只改 `ac.destination` 的落点**，进直播那条
+   `MediaStreamAudioDestinationNode` 音轨完全不受影响 —— 这正是本功能能安全存在的前提。
+
+### 端到端实测（用生产模块，不复刻）
+
+探针在 `.smoke/monitorprobe/`：页面直接 `import` 真实的 `src/renderer/lib/playlist.js`，
+主进程 `require` 真实的 `src/main/media-source.js`（`hecate-media://` 协议 + 目录枚举），
+用 ffmpeg 生成的 8 秒测试片（320×180 + 440 Hz 正弦，音量 0.05）当片源。
+
+| 检查 | 结果 |
+|---|---|
+| `setSinkDevice()` 有没有真的切过去 | `ac.sinkId` 变成目标 deviceId（`Voicemeeter In 1`），切回 `default` 也成功 |
+| 直播音轨有没有被切 sink 弄坏 | 四个阶段（基线 / 切 sink 后 / 开监听后 / 切回默认后）录制分片拼成一条 webm，`volumedetect` 逐段量：**mean −47.1 dB / max −43.7 dB，四段完全一致** |
+| 本机监听支路有没有真的有声 | 接在 `monitorGain` 后面的 AnalyserNode：增益 0 时 RMS = **0**，增益 1 时 RMS = **0.00438**（≈ −47 dBFS，与录制电平一致） |
+| 轨道有没有断 | audio/video 轨全程 `live`，`AudioContext` 全程 `running` |
+
+### 还没做的
+
+- 只在 Windows / Electron 45.8.2 上实测过，**macOS 未验**。
+- 设备被拔出瞬间的音频连续性没测（当前行为：退回系统默认 + 提示 `err.audioOutputGone`）。
+## 15. MKV「有画面没声音」的诊断与处理（2026-12-29）
+
+### 症状
+
+轮播 `S:\share\Incredibles.2.2018.1080p.WEB-DL.DD5.1.H264-FGT\*.mkv` 时，
+画面正常推进，**完全没有声音**——本机监听无声，观众端也无声。
+
+### 实测结论：Chromium 没有 AC-3 解码器
+
+探针在 `.smoke/mkvprobe/`，直接 `import` 生产模块 `src/renderer/lib/playlist.js`，
+主进程 `require` 真实的 `src/main/media-source.js`。
+
+| 检查 | 结果 |
+|---|---|
+| 源文件音轨 | **AC-3 / Dolby Digital（6ch 5.1(side), 48 kHz, 384 kb/s）** |
+| 视频轨 | H.264 High 1920×804, 23.976 fps，播放正常（readyState 4，时间推进正常） |
+| `canPlayType('video/x-matroska')` | `maybe`（容器能解） |
+| `canPlayType('video/x-matroska;codecs="avc1.640028,ac-3"')` | `''`（**音轨解不了**） |
+| `MediaSource.isTypeSupported('audio/mp4;codecs="ac-3"')` | `false`（`ec-3` 同样 false） |
+| 对照：`audio/webm;codecs="opus"` | `true` |
+
+关键在于：**元素压根不产生音频轨**（不是「有轨但静音」）。
+`video.captureStream().getAudioTracks().length === 0` ⇒ WebAudio 图里没有信号
+⇒ 直播流里那一条音轨是**数字静音**。
+
+内容级证据（`volumedetect` 打在合成出来的直播流 webm 上）：
+
+| 文件 | 直播流音频内容级 |
+|---|---|
+| 源文件（AC-3 5.1） | **mean −91.0 dB / max −91.0 dB**（全零） |
+| 对照组（AAC 立体声，同一容器、同一生产链路） | mean −50.1 dB / max −46.8 dB（有声） |
+
+⇒ 结论：**不是链路坏，是编码解不了**。观众端同样一点声音都没有（静音在源侧就已经产生了）。
+
+补充平台信号：`webkitAudioDecodedByteCount` 存在（true），但 `audioTracks` API 不存在、
+`mozHasAudio` 不存在——所以「有没有音轨」不能靠这些标志位判断。
+
+### 修法一：应用内明确告警（应用不再默默静音直播）
+
+| 文件 | 改动 |
+|---|---|
+| `src/renderer/lib/playlist.js` | 新增 `currentHasAudio`；新增 `_detectAudioTrack()`（用 `video.captureStream().getAudioTracks()` 的条数判断）；`playFile()` 在 `_emitFileChange()` 之后检测，为 false 时发 `playlistNoAudio` 错误；`getState()` 暴露 `currentHasAudio` |
+| `src/renderer/components/BroadcastVideo.vue` | 舞台工具条常驻警告 chip（喇叭叉号图标）；`onError` 收到 `playlistNoAudio` 时置位并同时发 toast；切文件 / 停轮播时复位；新增 `.stage-chip-warn` 样式 |
+| `src/renderer/lib/i18n.js` | 新增 `bv.playlistSilent` / `bv.playlistSilentTip` / `err.playlistNoAudio`（中英各一份） |
+
+设计要点：
+
+1. **判定口径用 `captureStream()` 的音轨条数**，不用 `canPlayType`——后者需要先解析
+   容器头才知道内嵌 codec，而 captureStream 的计数**实测会跟着文件刷新**
+   （AAC→1 条、AC-3→0 条、切回 AAC→1 条）。
+2. **在文件真正播起来之后才检测**（等 600 ms → 2000 ms 两次复查），避免「太早查、
+   轨还没建出来」造成误报。
+3. **测不出来就不下结论**：平台不支持采集时返回 `null`，既不告警也不假装有声音。
+4. **告警文案是「没有可解码的音轨」**，而不是直接断言「AC-3」——0 条轨也可能来自
+   本来就没音轨的文件，文案必须留余地。
+5. **告警形态是 toast + 常驻 chip**：toast 3.2 秒就没了，而「直播在静音」这件事必须
+   常驻可见。
+
+端到端验证（用改后的生产 `playlist.js`）：AC-3 文件 → 事件流里出现
+`{event:'error', code:'playlistNoAudio'}`、`currentHasAudio=false`、音轨 0 条、monitor RMS 0；
+AAC 对照组 → 无告警、`currentHasAudio=true`、音轨 1 条、monitor RMS 0.00315 ⇒ **无误报**。
+
+### 修法二：转码出可播版本
+
+```powershell
+& 'S:\win-apps\ffmpeg-5.1\bin\ffmpeg.exe' -y -v error -stats `
+  -i '<源文件>' -map 0:v -map 0:a -c:v copy -c:a aac -ac 2 -b:a 192k '<输出>'
+```
+
+- `-c:v copy` 视频不重编码 ⇒ 快、画质无损（实测 18.8x realtime，87 分钟片子约 6 分钟转完）。
+- `-map 0:v:0 -map 0:a:0` 只取主视频轨（跳过 MKV 里的 mjpeg 封面轨）和第一条音轨。
+- **输出写到独立目录** `<目录>-aac`，**不要写回原目录**：否则轮播会把没声音的原文件
+  也排进播放列表。
+
+本例产物：`S:\share\hecate-aac\Incredibles.2.2018.1080p.WEB-DL.H264-FGT.aac2ch.mkv`
+（3,054,669,910 B，aac 48 kHz 2ch，内容级 mean −33.6 dB / max −11.0 dB ⇒ 有声）。
+
+批量转码脚本：`scripts/fix-audio-codec.ps1`（UTF-8 BOM，PowerShell 5.1 可直接跑）。
+
+```powershell
+powershell -NoProfile -File scripts\fix-audio-codec.ps1 -Dir 'S:\share\某目录'
+powershell -NoProfile -File scripts\fix-audio-codec.ps1 -Dir 'S:\share\Movies' -Recurse
+```
+
+脚本逻辑：扫目录 → `ffprobe -select_streams a:0` 读音轨 codec → 命中黑名单
+（`ac3 / eac3 / dts / truehd / mlp / pcm_s24 / pcm_s32 / pcm_f32 / pcm_f64 / vorbis`）
+才转 → 输出到 `<目录>-aac`；参数 `-Dir`（必填）`-OutDir` `-Recurse` `-Bitrate` `-Ffmpeg`。
+
+**应用侧不做自动转码、不做自动跳过**：那会改变「播什么」的语义，而且要把 ffmpeg
+打进应用体积。应用只负责「明确告警 + 给出脚本」，处置权在使用者手上。
+
+### 附带发现：源文件本身就是不完整拷贝
+
+该 MKV **容器头声明 duration 7069.248 s（1:57:49），但媒体数据只到 5246.5 s（1:27:26）**：
+
+- 视频包最后一个 pts = 5246.371，音频包最后一个 pts = 5246.528；
+- ffmpeg 报 `File ended prematurely`；
+- 请求 6000 s 处的包，实际只返回到 ~5242 s。
+
+按实际码率 4.84 Mbps 推算，完整文件约 4.28 GB，现存 3.17 GB（约 74%）⇒ **缺最后约 30 分钟**。
+转码产物同样只到 5246.581 s。**这不是 hecate 的问题**，但会让「播完」看起来像「播一半就断」。
+
+### 还没做的
+
+- 应用侧不自动转码（见上）。
+- macOS / 其它 Chromium 版本未验 AC-3 行为（结论来自 Electron 45.8.2 / Chromium 156）。
+- `_detectAudioTrack()` 用 `captureStream()`，会额外建一到两个采集汇；切文件密集时
+  有轻微开销，未做压力测试。
+
+---
+
+## 16. 码流显示（2026-12-29）
+
+诉求：**「支持显示直播,或轮播时视频的码流」** —— 界面上要能看见当前直播/轮播的码流。
+
+### 16.1 展示口径：四种码率必须分开标
+
+| 名称 | 是什么 | 怎么来的 | 谁看得到 |
+| --- | --- | --- | --- |
+| **出流码率** | 真正推出去的那条流的码率（观众收到的就是这个） | MediaRecorder 分片的实际字节 ÷ 时间（**实测**，含容器开销） | 主播端 |
+| **收流码率** | 收到的分片的码率 | 收到的分片字节 ÷ 时间（**实测**） | 观众端 |
+| **源码率** | 轮播文件本身被解码出来的码率 | 解码器字节计数 `webkitVideoDecodedByteCount` / `webkitAudioDecodedByteCount` 的增量 ÷ 媒体时间（**实测**） | 主播端（轮播源） |
+| **目标码率** | 录制器的编码目标 | `videoBitsPerSecond` / `audioBitsPerSecond`（**配置值，不是实测**） | 主播端 tooltip |
+
+界面上：工具条有一个 chip（信号图标），**只在有实测码率时渲染**，**一行摘要**（`Out 1.62 Mbps` / `In 1.62 Mbps`），
+**悬停 tooltip 多行**（出流 / 收流 / 目标 / 源码率 / 分辨率帧率 / 编码格式）。
+
+为什么必须分开：观众端收到的字节数 ≠ 源文件码率 ≠ 录制器配置值。混着标就是在骗人。
+
+### 16.2 改了哪些文件
+
+| 文件 | 改了什么 |
+| --- | --- |
+| `src/renderer/lib/playlist.js` | 码率计量器：`_startBitrateMeter` / `_stopBitrateMeter` / `_resetBitrateBaseline` / `_sampleBitrate`；`getState()` 增 `bitrate` |
+| `src/renderer/components/BroadcastVideo.vue` | `pushSample` / `rateFromSamples` / `startStatsTimer` / `stopStatsTimer` / `updateStats` / `formatBitrate`；computed `bitrateSummary` / `bitrateTip`；模板加 `.stage-chip-stat` |
+| `src/renderer/components/AppIcon.vue` | 新增 `signal` 图标（4 格信号） |
+| `src/renderer/lib/i18n.js` | 新增 10 个 `bv.bitrate*` 键（中英各一份） |
+
+### 16.3 数值验证（全部内容级实测，不是推断）
+
+**验证 A —— 源码率 vs ffprobe 同一文件同一时段**
+
+小夹具（8.023 s，AAC MKV，320×180@15）：解码字节计数的终值与 ffprobe 分包求和
+**完全一致**（视频 23,999 B、音频 60,174 B）⇒ 计量口径本身是准的。
+
+大文件（`S:\share\hecate-aac\Incredibles.2.2018.1080p.WEB-DL.H264-FGT.aac2ch.mkv`，
+3,054,669,910 B，1920×804@23.976，AAC 48 kHz 2ch）：
+
+| 量 | 探针实测 | ffprobe 实测 | 误差 |
+| --- | --- | --- | --- |
+| 视频码率 | 2,640,601 bps | 2,648,175 bps | **−0.3%** |
+| 音频码率 | 196,389 bps | 194,588 bps | **+0.9%** |
+| 帧率 | 23.968 | 23.976 | **−0.03%** |
+
+（探针窗口 media 3.10–62.72 s；ffprobe 窗口 [0,60] s，`-show_entries packet=size` 分包求和。）
+
+**验证 B —— 出流码率 vs 录制产物**
+
+| 次 | 探针自算（分片字节 ÷ 时间） | 产物（ffmpeg 解码出的时长） | 误差 |
+| --- | --- | --- | --- |
+| 大文件 | 995,965 bps | 1,867,509 B ÷ 15.03 s = 993,616 bps | **+0.24%** |
+| 小文件 | 982,032 bps | 1,841,359 B ÷ 15.03 s = 980,178 bps | **+0.19%** |
+
+**验证 C —— 界面（DOM 级断言，不是看图猜）**
+
+把**真实的** `BroadcastVideo.vue` 挂起来喂实测数据，读回 `.stage-chip-stat` 的文字与 tooltip：
+
+| 场景 | chip 文字 | tooltip |
+| --- | --- | --- |
+| 主播端 / 轮播源 | `Out 1.62 Mbps` | 出流(实测) + 目标码率(配置值) + 源码率(实测 2.64 Mbps / 196 kbps) + `1920×804 @ 23.97 fps` + 容器/编码格式(配置目标) |
+| 主播端 / 摄像头源 | `Out 1.62 Mbps` | 同上但**没有源码率**（摄像头是未编码的原始采集，拿不到码率） |
+| 观众端 | `In 1.62 Mbps` | `Inbound bitrate (measured from received chunks)` + 容器/编码格式(配置目标) |
+| 观众端 / 还没收到数据 | *chip 不渲染* | — |
+
+### 16.4 读数为什么会跳
+
+视频是 VBR 的：电影里一段静止画面，码率能从 4 Mbps 掉到 34 kbps。
+实测证据：ffprobe 对同一文件逐秒求和，45–48 s 那四秒就是 **34 kbps**（画面几乎不动），
+所以界面上那一段读数掉到 0.8–1.3 Mbps 是**内容本身**，不是测错。
+
+因此：
+
+- 源码率显示的是**最近约 6 秒的时间加权平均**（不是某一秒的瞬时值，也不是对每秒码率求算术平均）；
+- 出流 / 收流显示的是**最近 6 秒窗口内分片字节 ÷ 实际时间**，窗口不足 1.5 s 或已经停流则**不显示**，
+  不拿一个数糊弄人。
+
+### 16.5 口径边界（哪些是「实测」，哪些不是）
+
+- **源码率 / 出流 / 收流是实测**；**目标码率是配置值**；tooltip 里逐行写明，不会混。
+- tooltip 的「容器 / 编码格式」行是**配置目标**（`MediaRecorder` / `MediaSource` 用的那个
+  `mimeType` 字符串），**不是**对实际输出码流做的探测 —— 这一行不构成「实际编码格式已确认」的证据。
+- **收流码率不会被 WS 与 P2P 双通道重复计**：同一个窗口里 `startTransport()` 只选一条链路
+  （`p2pAvailable()` 是 preload 级的窗口级开关），所以 `ws.onmessage` 与 `p2pOnMedia` 不可能
+  同时喂同一个实例的 `inSamples`。唯一的例外是显式开启 `HECATE_P2P_FORWARD_WS=1`
+  （P2P 收来的分片额外转发一份到 WS 房间）时，两条链路会同时有数据；该开关默认关闭。
+- 验证 B 里的录制用的是探针默认的 MediaRecorder 参数，**不是**生产的 1.5 Mbps 配置，
+  所以 B 只能说明**计量公式**准确，不能声称「生产配置下的出流码率已验证」。
+
+### 16.6 还没做的
+
+- **没在真实应用窗口里点过**：组件级 UI 探针只验了 DOM 文本；真实窗口里的观感
+  （chip 的位置、换行、hover 提示）未人工复核。
+- macOS / 其它 Chromium 版本未验 `webkitVideoDecodedByteCount` 是否存在
+  （不存在时整个字段留空，不显示，不猜）。
+
+---
+
+## 17. Peer 面板：已连接的节点 + 每个节点的带宽统计（2026-12-30）
+
+本轮做了两件事：顶栏 About 按钮改成纯图标；主播端和观众端都加上「已连接的节点列表 +
+每个节点的收发带宽」面板。
+
+### 17.1 左上角 About 按钮改成纯图标
+
+`src/renderer/App.vue` 顶栏的 About 按钮去掉了「About」文字，只留 `info` 图标：
+
+- class 由 `btn btn-ghost btn-about` 改成 `btn btn-icon btn-ghost btn-about`；
+- 删掉 `<span>{{ t('about.entry') }}</span>`，i18n 里的 `about.entry`（中英各一条）一并删除；
+- **保留** `:title="t('about.title')"` —— 鼠标悬停仍有「关于 hecate / About hecate」提示，
+  文字信息没有丢，只是不再常驻占位。
+
+DOM 级断言（挂载真实的 `App.vue`，直接读按钮）：
+
+| 项 | 实测 |
+| --- | --- |
+| 按钮文字 | `""`（长度 0） |
+| 子元素 | 只有 `svg`（1 条 path） |
+| title | `About hecate`（英文界面） |
+| 对照：设置按钮 | 同样文字长度 0、1 条 path —— 两枚纯图标按钮形态一致 |
+
+### 17.2 面板
+
+舞台工具条上多了一枚 `users` 图标芯片：**节点 {count}**（英文界面 `Peers {count}`）。
+
+- **进房即显示**，哪怕一个节点都没有也显示「节点 0」——这样能一眼分清
+  「房间里还没人」和「这个功能没工作」；链路还没建起来时（transport = none）不渲染芯片。
+- 默认收起，点芯片展开面板（再点收起）。
+- 面板头部：标题 + 链路标签（`P2P` / `WebSocket`）。
+- 每一行：节点标识 / 角色标签 / `↑ 发出` `↓ 收到` / `累计 ↑x ↑y`。
+  角色标签有四种：**本机**（WS 链路里服务器把自己也列进去了）、**主播**、**观众**、
+  **握手中**（连接已建立但还没完成状态交换）。
+- 节点标识：P2P 是 16 位十六进制 id，显示前 8 位加省略号（`a1b2c3d4…`）；
+  WS 是 uid，超长截断。
+- 一个节点都没有时面板里显示「还没有连上任何节点」。
+
+### 17.3 字节从哪来：两条链路，两套来源
+
+渲染层只拿**累计字节**，速率统一在渲染层差分出来（时间基准只有一处，两边不会各算一套口径）。
+
+**P2P 链路**（主力）
+
+- `src/main/p2p.js`：每条 hyperswarm 连接（peer）记 `bytesIn` / `bytesOut`，
+  口径是**线缆字节**（含 14 字节帧头）。入向按 `FRAME_HEADER + 载荷长度` 累加，
+  出向按 `conn.write(frame)` 的 `frame.byteLength` 累加（本身已含帧头）——
+  两边同口径，不存在「入向少 14 字节/帧」的系统性偏低。
+- `diagnostics().peerStates[]` 暴露 `bytesIn` / `bytesOut` / `stateSeen`；
+- `src/main/p2p-hub.js` 的 `peerStats(roomId)` 把它们整理成
+  `{ transport:'p2p', role, peers:[{id, role, hop, rtt, stateSeen, bytesIn, bytesOut}] }`；
+- `src/main/index.js` 的 IPC `peer:stats` 转发；`src/preload/preload.js` 暴露
+  `peerStats(roomId)`；渲染层**每秒轮询一次**。
+
+**WS 链路**（回退 / 对照）
+
+- WS 服务器住在**主播进程**里，观众在别的进程，自己看不见房间里还有谁 —— 只有服务器知道。
+- 所以服务器给每个客户端记 `bytesIn` / `bytesOut`，并**每 2 秒**往房间里推一条
+  JSON **文本**帧：`{ type:'hecate-peers', roomId, peers:[{uid, bytesIn, bytesOut, connectedAt}] }`。
+- 媒体是**二进制**帧，渲染层按类型分流：`typeof message.data === 'string'` → 控制消息，
+  否则 → 媒体进 MSE。（老版本渲染层没有这个分支，会把 peer 列表当媒体喂给 MSE，
+  所以这条控制帧是**协议变更，两端必须同版本**。）
+
+### 17.4 速率怎么算
+
+渲染层 `src/renderer/lib/peer-stats.js`：
+
+- 窗口 = 最近 **6 秒**；
+- **排除最老的一片**（那片跨在窗口边界上，算进来会把速率压低）；
+- 窗口跨度不足 **1.5 秒** → 不给数（显示「测量中…」，不编一个假数）；
+- 差分得到的是 **bit/s**，与出流 / 收流码率共用同一个格式化函数；
+- 累计字节**归零**视为对端重连（新的连接 = 新的计数器），旧样本作废，
+  否则速率会算出负数。
+
+### 17.5 验证（全部内容级）
+
+**A. UI DOM 断言**（挂载真实的 `BroadcastVideo.vue` / `App.vue`，读 DOM 文本，不看图）
+
+| 场景 | 实测 |
+| --- | --- |
+| 主播端 P2P，0 个节点 | 芯片文字 `Peers 0`（面板里是「还没有连上任何节点」）——**进房就有芯片**，能分清「没人」和「功能没工作」 |
+| 链路还没建起来（transport = none） | 芯片不渲染 |
+| 主播端 P2P，2 个节点 | 芯片文字 `Peers 2`；面板**默认不渲染**；点开后 2 行，角色分别是 `viewer` / `handshaking`，标识 `a1b2c3d4…` / `ffeeddcc…` |
+| 速率数值（假时钟，4 个采样点） | 期望 ↑1.60 Mbps / ↓800 kbps，实测 **↑ 1.60 Mbps ↓ 800 kbps**（完全一致） |
+| WS 控制帧 | 链路标签变 `WebSocket`；`uid` 等于自己的那行角色是 `this node` |
+| 计数器归零 | 累计字节归 `0 B`，速率回到 `measuring…`（旧样本已作废） |
+| 无关 / 非法控制消息 | peer 列表长度不变，不抛异常 |
+
+**B. WS 链路端到端字节对账**（真实主进程 WS 服务器 + 两个 node 客户端）
+
+客户端 A 向服务器发 123,456 B 二进制分片，客户端 B 收到，然后从服务器下发的
+`hecate-peers` 控制帧里把每个 peer 的计数读回来对账：
+
+| 断言 | 实测 |
+| --- | --- |
+| B 实际收到 | 123,456 B（= 发出量） |
+| A 的 `bytesIn` | 123,456 B |
+| B 的 `bytesOut` | 123,456 B |
+| A 的 `bytesOut` / B 的 `bytesIn` | 0 B（没互相发过） |
+| 两端都收到控制帧 | 各 3 帧，`type = hecate-peers` |
+| 两端看到的 peer 列表 | 一致（都是 clientA + clientB） |
+
+**C. P2P 链路端到端字节对账**（本机自建 DHT 引导节点 + 两个进程，一条真实 hyperswarm 连接）
+
+主播发 10 片 × 5,000 B 载荷（媒体线缆字节 = 50,000 + 10×14 = **50,140 B**）：
+
+| 量 | 实测 |
+| --- | --- |
+| 观众侧 peer `bytesIn` | 50,869 B |
+| 主播侧 peer `bytesOut` | 50,781 B |
+| 两者差 | 88 B（控制帧，见 §17.6） |
+| 观众侧收到的媒体载荷 | 50,000 B（10 片全到） |
+| 角色识别 | 主播侧看到对方 `role=peer`，观众侧看到对方 `role=pub` |
+
+**D. 控制帧不污染媒体流**
+
+喂一个 JSON 文本帧 → 媒体队列 `datalist` 长度**不变**（0 → 0），peer 列表已更新；
+再喂一个二进制帧 → `datalist` 变 1。说明分流生效。
+
+### 17.6 口径边界
+
+- **两条链路的字节口径不同，不要跨链路相加比较**：P2P 是应用层线缆字节（含 14 B 帧头），
+  WS 是 WebSocket 消息负载字节（不含 WS 自身的协议开销）。
+- **P2P 两侧差几十字节是正常的**：入向计的是收到的**所有**帧（含控制帧），
+  出向计的是经 `_writeFrame` 写出的帧，而候选列表那条帧走的是 `conn.write`、不计入出向 ——
+  实测差 88 B。
+- 速率是**最近约 6 秒的平均**，不是瞬时值；内容本身有起伏时读数会跟着动。
+- WS 链路的 peer 列表是**服务器推**的：服务器进程不在了就没有列表。
+- 累计字节是**单调计数器**，对端重连后从头计。
+
+### 17.7 还没做的
+
+- **没在真实应用窗口里人工复核**面板的观感（位置、换行、hover 提示）——组件级探针只断言了 DOM 文本。
+- P2P 侧只在**本机双进程 + 自建 DHT**下实测过，**没有跨公网多 peer 的实测**。
+- 本轮**改了 `src/main/`**（`index.js` / `p2p.js` / `p2p-hub.js`），
+  因为每条 hyperswarm 连接、每个 WS 客户端的字节数只有主进程数得出来。
+  这些改动**未提交**，请在合入前确认没有和别的会话的改动打架。
+
+

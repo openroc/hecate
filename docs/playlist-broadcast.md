@@ -380,8 +380,11 @@ bv.source                 bv.sourceCamera       bv.sourcePlaylist
 bv.pickFolder             bv.browseFolder       bv.folderHint
 bv.playlistEmpty          bv.playlistFiles      bv.playlistSelected
 bv.nowPlaying             bv.playlistSkip       bv.playlistEmptyHint
+bv.localMonitor           bv.localMonitorOn     bv.localMonitorOff
+bv.audioOutput            bv.audioOutputAuto
 err.playlistFolderUnreadable  err.playlistEmptyFolder  err.playlistFileFailed
 err.playlistAllFailed         err.playlistAutoplay     err.playlistFailed
+err.audioOutputGone
 ```
 
 While broadcasting in playlist mode the stage bar shows a chip with the current file
@@ -1126,7 +1129,9 @@ What is still not done:
 - The rest of §10: item 2 (the long 2.3 GB file — **the source clip itself is the real 2.15 GB
   file**, but a full 30-minute run was not done), item 3 (autoplay in the real app: the start path
   never reported `playlistAutoplay`, but the autoplay *after a file switch* was not checked on its
-  own), item 4 (audio/video sync at the cut), item 8 (broadcaster machine really staying silent),
+  own), item 4 (audio/video sync at the cut),
+  ~~item 8 (broadcaster machine really staying silent)~~ → **implemented and measured**
+  (see §14),
   item 10 (scan performance for a folder with thousands of files).
 - Platform and version coverage — the remaining gaps: **the D3D12 video-encoding path**
   (needs a Windows 11 24H2+ machine), **macOS viewer-side reliability** (audio-codec negotiation —
@@ -1139,3 +1144,471 @@ What is still not done:
 One known roughness in the protocol: a malformed or unsatisfiable `Range` header currently falls
 back to a plain `200` full-body response instead of `416 Range Not Satisfiable`. Range requests
 that are well-formed — the case that matters for seeking — are honoured with `206`.
+
+---
+
+## 14. Local monitor on a chosen output device (implemented + measured 2026-12-29)
+
+### Requirement
+
+When broadcasting from the *local playlist* source, the broadcaster wants to hear the
+playlist audio **on their own machine**, and on a **chosen output device** (headset,
+sound card, …). The audio on the live stream must stay exactly as it was.
+
+### Platform capability (measured, Electron 45.8.2 / Chromium 156.0.8078.159)
+
+| Capability | Result |
+|---|---|
+| `AudioContext.prototype.setSinkId` | **present** (a function) |
+| `HTMLMediaElement.prototype.setSinkId` | present |
+| `navigator.mediaDevices.selectAudioOutput` | **undefined** — Electron has no native device picker, so the dropdown has to be built by hand |
+| `audiooutput` from `enumerateDevices()` | 13 devices, **every label non-empty** (audiooutput needs no permission) |
+| `ac.setSinkId(<each deviceId>)` | 13/13 succeeded, `ac.sinkId` read back equal to the target |
+| Does switching the sink kill the live audio track? | **No** (recorded byte count unchanged, track `readyState` stayed `live`) |
+| Does toggling the local monitor kill it? | **No** |
+
+### Implementation
+
+The audio graph already had two branches (§5.3):
+
+```
+decoder <video> ──MediaElementSource──▶ node
+                                           ├─▶ MediaStreamAudioDestinationNode ──▶ track (live)
+                                           └─▶ monitorGain ──▶ ac.destination ──▶ local monitor
+```
+
+The local monitor only touches the **second** branch: `monitorGain`'s gain (0/1) decides
+whether sound is heard, `ac.setSinkId()` decides which device it lands on. The decoder
+element's `muted` / `volume` are **never** touched (P7: that would mute the whole live stream).
+
+| File | Change |
+|---|---|
+| `src/renderer/lib/playlist.js` | new `setSinkDevice(deviceId)` (uses `ac.setSinkId`), `setLocalAudio(enabled)`; `resume()` now always goes through `_resumeWithTimeout(1500)`; `getState()` reports `sinkId` / `sinkDeviceId` |
+| `src/renderer/lib/media.js` | new `listAudioOutputs()` (enumerates `audiooutput`; labels are readable without permission) |
+| `src/renderer/components/BroadcastVideo.vue` | stage bar gains a *local monitor* toggle plus an output-device dropdown (playlist source only, **visible before and during the broadcast**); the choice is stored in `localStorage` (`hecate.audioOutputId` / `hecate.audioOutputLabel` / `hecate.localAudio`); on device change the list is re-enumerated and a vanished device falls back to the system default with an `err.audioOutputGone` notice |
+| `src/renderer/lib/i18n.js` | `bv.localMonitor` / `bv.localMonitorOn` / `bv.localMonitorOff` / `bv.audioOutput` / `bv.audioOutputAuto` / `err.audioOutputGone` (en + zh) |
+
+Two traps worth remembering:
+
+1. **Autoplay policy**: without a user gesture the `ac.resume()` promise may never settle
+   (it hung a probe once). `resume()` therefore always waits with a bound, and the
+   *enable local monitor* click calls `resumeAudio()` again inside the gesture.
+2. **`setSinkId` only moves `ac.destination`**; the `MediaStreamAudioDestinationNode` track
+   that feeds the live stream is untouched — that is exactly what makes this feature safe.
+
+### End-to-end measurement (production modules, not a replica)
+
+The probe lives in `.smoke/monitorprobe/`: the page imports the real
+`src/renderer/lib/playlist.js`, the main process requires the real
+`src/main/media-source.js` (`hecate-media://` scheme + directory listing), and the clip is
+an 8-second 320×180 test file with a 440 Hz sine at volume 0.05, generated with ffmpeg.
+
+| Check | Result |
+|---|---|
+| Did `setSinkDevice()` really switch? | `ac.sinkId` became the target id (`Voicemeeter In 1`), and switching back to `default` also succeeded |
+| Did the live audio track survive? | The four phase recordings (base / after sink switch / after monitor on / after switching back) were concatenated into one webm; `volumedetect` per 3 s window: **mean −47.1 dB / max −43.7 dB — identical in all four** |
+| Does the local monitor actually make sound? | An AnalyserNode tapped onto `monitorGain`: RMS = **0** with gain 0, RMS = **0.00438** with gain 1 (≈ −47 dBFS, matching the recorded level) |
+| Did any track break? | audio/video tracks stayed `live` throughout, `AudioContext` stayed `running` |
+
+### Not done yet
+
+- Measured on Windows / Electron 45.8.2 only; **macOS is unverified**.
+- Audio continuity during the instant a device is unplugged was not measured (current
+  behaviour: fall back to the system default and raise `err.audioOutputGone`).
+## 15. Diagnosing "picture but no sound" on MKV (2026-12-29)
+
+### Symptom
+
+While looping `S:\share\Incredibles.2.2018.1080p.WEB-DL.DD5.1.H264-FGT\*.mkv`, the picture
+plays fine but there is **no sound at all** — nothing on the local monitor, nothing for the
+viewers.
+
+### Measured conclusion: this Chromium has no AC-3 decoder
+
+The probe lives in `.smoke/mkvprobe/`; it imports the real production module
+`src/renderer/lib/playlist.js` and the main process requires the real
+`src/main/media-source.js`.
+
+| Check | Result |
+|---|---|
+| Source audio track | **AC-3 / Dolby Digital (6ch 5.1(side), 48 kHz, 384 kb/s)** |
+| Video track | H.264 High 1920×804, 23.976 fps — plays fine (readyState 4, clock advancing) |
+| `canPlayType('video/x-matroska')` | `maybe` (container is fine) |
+| `canPlayType('video/x-matroska;codecs="avc1.640028,ac-3"')` | `''` (**audio track cannot be decoded**) |
+| `MediaSource.isTypeSupported('audio/mp4;codecs="ac-3"')` | `false` (`ec-3` likewise) |
+| Control: `audio/webm;codecs="opus"` | `true` |
+
+The crucial part: **the element produces no audio track at all** (this is not "a track that
+is silent"). `video.captureStream().getAudioTracks().length === 0` ⇒ there is no signal in
+the WebAudio graph ⇒ the audio track in the live stream is **digital silence**.
+
+Content-level evidence (`volumedetect` on the composed live-stream webm):
+
+| File | Live-stream audio, content level |
+|---|---|
+| Source (AC-3 5.1) | **mean −91.0 dB / max −91.0 dB** (all zeros) |
+| Control (AAC stereo, same container, same production path) | mean −50.1 dB / max −46.8 dB (audible) |
+
+⇒ **The pipeline is not broken; the codec is undecodable.** Viewers hear nothing either,
+because the silence is already baked in on the source side.
+
+Platform side notes: `webkitAudioDecodedByteCount` exists (true), but the `audioTracks` API
+and `mozHasAudio` do not — so "is there an audio track" cannot be decided with those flags.
+
+### Fix 1: the app now says so explicitly (it no longer broadcasts silence silently)
+
+| File | Change |
+|---|---|
+| `src/renderer/lib/playlist.js` | new `currentHasAudio`; new `_detectAudioTrack()` (decides from the number of `video.captureStream().getAudioTracks()`); `playFile()` detects after `_emitFileChange()` and raises `playlistNoAudio` when false; `getState()` exposes `currentHasAudio` |
+| `src/renderer/components/BroadcastVideo.vue` | a permanent warning chip on the stage bar (muted-speaker icon); `onError` sets the flag on `playlistNoAudio` and also raises a toast; reset on file change / playlist stop; new `.stage-chip-warn` style |
+| `src/renderer/lib/i18n.js` | new `bv.playlistSilent` / `bv.playlistSilentTip` / `err.playlistNoAudio` (en + zh) |
+
+Design points:
+
+1. **The decision uses the `captureStream()` audio-track count**, not `canPlayType` — the
+   latter needs the container header parsed to learn the inner codec, while the
+   captureStream count was **measured to refresh with the file** (AAC→1, AC-3→0, back to
+   AAC→1).
+2. **Detection runs only after the file is actually playing** (a 600 ms and a 2000 ms
+   re-check), so "checked too early, the track has not been created yet" cannot cause a
+   false alarm.
+3. **Unmeasurable means no conclusion**: when the platform cannot capture, the result is
+   `null` — no warning, and no pretending there is sound.
+4. **The wording is "no decodable audio track"**, not "AC-3": zero tracks could also come
+   from a file that never had audio, so the text must leave room.
+5. **Warning shape is toast + permanent chip**: a toast is gone in 3.2 s, but "the
+   broadcast is silent" must stay visible.
+
+End-to-end verification with the modified production `playlist.js`: for the AC-3 file the
+event stream contains `{event:'error', code:'playlistNoAudio'}`, `currentHasAudio=false`,
+0 audio tracks, monitor RMS 0; for the AAC control there is no warning,
+`currentHasAudio=true`, 1 audio track, monitor RMS 0.00315 ⇒ **no false positives**.
+
+### Fix 2: transcode into a playable version
+
+```powershell
+& 'S:\win-apps\ffmpeg-5.1\bin\ffmpeg.exe' -y -v error -stats `
+  -i '<source>' -map 0:v -map 0:a -c:v copy -c:a aac -ac 2 -b:a 192k '<output>'
+```
+
+- `-c:v copy` leaves the video untouched ⇒ fast and lossless (measured 18.8x realtime;
+  an 87-minute film took about 6 minutes).
+- `-map 0:v:0 -map 0:a:0` takes only the main video track (skipping the mjpeg cover art
+  track MKV files often carry) and the first audio track.
+- **Write the output to a separate directory** `<dir>-aac`, **never back into the source
+  directory**: otherwise the playlist would schedule the silent original too.
+
+Artifact for this case:
+`S:\share\hecate-aac\Incredibles.2.2018.1080p.WEB-DL.H264-FGT.aac2ch.mkv`
+(3,054,669,910 B, aac 48 kHz 2ch, content level mean −33.6 dB / max −11.0 dB ⇒ audible).
+
+Batch script: `scripts/fix-audio-codec.ps1` (UTF-8 BOM, runs on Windows PowerShell 5.1).
+
+```powershell
+powershell -NoProfile -File scripts\fix-audio-codec.ps1 -Dir 'S:\share\some-dir'
+powershell -NoProfile -File scripts\fix-audio-codec.ps1 -Dir 'S:\share\Movies' -Recurse
+```
+
+Logic: scan the directory → read the audio codec with `ffprobe -select_streams a:0` →
+transcode only if it hits the blacklist (`ac3 / eac3 / dts / truehd / mlp / pcm_s24 /
+pcm_s32 / pcm_f32 / pcm_f64 / vorbis`) → output into `<dir>-aac`; flags `-Dir` (required),
+`-OutDir`, `-Recurse`, `-Bitrate`, `-Ffmpeg`.
+
+**The app does not transcode or auto-skip on its own**: that would change the semantics of
+"what gets played" and would mean shipping ffmpeg inside the app. The app only warns
+clearly and ships the script; the decision stays with the operator.
+
+### Side finding: the source file itself is an incomplete copy
+
+That MKV **declares duration 7069.248 s (1:57:49) in the container header, but the media
+data stops at 5246.5 s (1:27:26)**:
+
+- last video packet pts = 5246.371, last audio packet pts = 5246.528;
+- ffmpeg reports `File ended prematurely`;
+- asking for packets at 6000 s only returns packets up to ~5242 s.
+
+At the measured bitrate of 4.84 Mbps the complete file would be about 4.28 GB; 3.17 GB is
+present (~74%) ⇒ **roughly the last 30 minutes are missing**. The transcode inherits the
+same cut. **This is not a hecate problem**, but it makes "the file ended" look like
+"playback died halfway".
+
+### Not done yet
+
+- No automatic transcoding on the app side (see above).
+- AC-3 behaviour on macOS / other Chromium builds is unverified (the conclusion comes from
+  Electron 45.8.2 / Chromium 156).
+- `_detectAudioTrack()` uses `captureStream()`, which creates one or two extra capture
+  sinks; there is a small per-file-change cost that was not stress-tested.
+
+---
+
+## 16. Bitrate / stream-rate display (2026-12-29)
+
+Request: **"support showing the bitrate of the live stream, or of the video while it loops"** —
+the UI has to show the current bitrate of the broadcast or of the played file.
+
+### 16.1 Four rates, four labels — never mixed
+
+| Name | What it is | How it is obtained | Who sees it |
+| --- | --- | --- | --- |
+| **Outbound** | the bitrate of the stream actually being pushed (this is what viewers receive) | actual MediaRecorder chunk bytes ÷ time (**measured**, container overhead included) | broadcaster |
+| **Inbound** | the bitrate of the received chunks | received chunk bytes ÷ time (**measured**) | viewer |
+| **Source** | the bitrate of the looped file as it is decoded | decoder byte counters `webkitVideoDecodedByteCount` / `webkitAudioDecodedByteCount`, delta ÷ media time (**measured**) | broadcaster (playlist source) |
+| **Encoder target** | the recorder's encoding target | `videoBitsPerSecond` / `audioBitsPerSecond` (**configured value, NOT measured**) | broadcaster tooltip |
+
+In the UI: one chip in the toolbar (signal icon), rendered **only while a measured rate is
+available**, carrying a **one-line summary**
+(`Out 1.62 Mbps` / `In 1.62 Mbps`) and a **multi-line tooltip** on hover
+(outbound / inbound / target / source / resolution+fps / container+codec).
+
+Why they must stay separate: what the viewer receives ≠ the source file's bitrate ≠ the
+recorder's configured value. Labelling them as one thing would be lying.
+
+### 16.2 Files touched
+
+| File | Change |
+| --- | --- |
+| `src/renderer/lib/playlist.js` | bitrate meter: `_startBitrateMeter` / `_stopBitrateMeter` / `_resetBitrateBaseline` / `_sampleBitrate`; `getState()` gained `bitrate` |
+| `src/renderer/components/BroadcastVideo.vue` | `pushSample` / `rateFromSamples` / `startStatsTimer` / `stopStatsTimer` / `updateStats` / `formatBitrate`; computed `bitrateSummary` / `bitrateTip`; template gained `.stage-chip-stat` |
+| `src/renderer/components/AppIcon.vue` | new `signal` icon (4 ascending bars) |
+| `src/renderer/lib/i18n.js` | 10 new `bv.bitrate*` keys (zh + en) |
+
+### 16.3 Numerical validation (all content-level measurements)
+
+**Check A — source rate vs ffprobe, same file, same window**
+
+Small fixture (8.023 s, AAC MKV, 320×180@15): the decoder byte counters ended at exactly
+the ffprobe packet sums (video 23,999 B, audio 60,174 B) ⇒ the measurement basis itself is exact.
+
+Large file (`S:\share\hecate-aac\Incredibles.2.2018.1080p.WEB-DL.H264-FGT.aac2ch.mkv`,
+3,054,669,910 B, 1920×804@23.976, AAC 48 kHz 2ch):
+
+| Quantity | Probe | ffprobe | Error |
+| --- | --- | --- | --- |
+| video bitrate | 2,640,601 bps | 2,648,175 bps | **−0.3%** |
+| audio bitrate | 196,389 bps | 194,588 bps | **+0.9%** |
+| frame rate | 23.968 | 23.976 | **−0.03%** |
+
+(probe window media 3.10–62.72 s; ffprobe window [0,60] s, `-show_entries packet=size` summed.)
+
+**Check B — outbound rate vs the recorded artefact**
+
+| Run | Probe (chunk bytes ÷ time) | Artefact (duration from ffmpeg decode) | Error |
+| --- | --- | --- | --- |
+| large file | 995,965 bps | 1,867,509 B ÷ 15.03 s = 993,616 bps | **+0.24%** |
+| small file | 982,032 bps | 1,841,359 B ÷ 15.03 s = 980,178 bps | **+0.19%** |
+
+**Check C — UI (DOM-level assertions, not eyeballing a picture)**
+
+The **real** `BroadcastVideo.vue` was mounted and fed measured data; the text and tooltip of
+`.stage-chip-stat` were read back:
+
+| Scenario | Chip text | Tooltip |
+| --- | --- | --- |
+| broadcaster / playlist source | `Out 1.62 Mbps` | outbound (measured) + encoder target (configured) + source rate (measured 2.64 Mbps / 196 kbps) + `1920×804 @ 23.97 fps` + container/codec (configured target) |
+| broadcaster / camera source | `Out 1.62 Mbps` | same but **no source rate** (a camera is raw, unencoded capture — no bitrate to report) |
+| viewer | `In 1.62 Mbps` | `Inbound bitrate (measured from received chunks)` + container/codec (configured target) |
+| viewer / nothing received yet | *chip not rendered* | — |
+
+### 16.4 Why the numbers move
+
+Video is VBR: a static shot in a movie can drop from 4 Mbps to 34 kbps.
+Measured proof: ffprobe per-second sums over the same file give **34 kbps for the four
+seconds at 45–48 s** (almost no motion), so the on-screen dip to 0.8–1.3 Mbps in that
+stretch is the **content**, not a measurement error.
+
+Therefore:
+
+- The source rate shown is a **time-weighted average over roughly the last 6 seconds**
+  (not a one-second instant, and not an arithmetic mean of per-second rates).
+- The outbound / inbound rate is **bytes inside the last 6 s ÷ the actual elapsed time**;
+  if the window is shorter than 1.5 s or the stream has stalled, **nothing is shown** —
+  better no number than a made-up one.
+
+### 16.5 Scope boundaries (what is measured and what is not)
+
+- **Source / outbound / inbound rates are measured**; the **encoder target is a configured
+  value**. Every row of the tooltip says which one it is, so the two are never conflated.
+- The tooltip's "Container / codec (configured target)" row is the **configured target**
+  (the `mimeType` string handed to `MediaRecorder` / `MediaSource`), **not** a probe of the
+  actual output stream — this row is no evidence that the real codec was confirmed.
+- **The inbound rate is never double-counted across the WS and P2P channels**: inside one
+  window `startTransport()` picks exactly one link (`p2pAvailable()` is a window-level
+  preload switch), so `ws.onmessage` and `p2pOnMedia` can never feed the same instance's
+  `inSamples` at the same time. The only exception is explicitly enabling
+  `HECATE_P2P_FORWARD_WS=1` (P2P-received chunks are additionally forwarded to the WS
+  room), in which case both links carry data; that switch is off by default.
+- Check B recorded with the probe's default `MediaRecorder` parameters, **not** the
+  production 1.5 Mbps configuration, so B only demonstrates that the **measurement
+  formula** is accurate — it does not claim the outbound rate under the production
+  configuration has been verified.
+
+### 16.6 Not done yet
+
+- **Never clicked in a real app window**: the component-level UI probe only asserts DOM
+  text. How the chip looks in the real window (position, wrapping, hover tooltip) has not
+  been reviewed by a human.
+- `webkitVideoDecodedByteCount` was not verified on macOS / other Chromium builds
+  (when absent the whole field stays empty — nothing is displayed, nothing is guessed).
+
+---
+
+## 17. Peer panel: connected nodes + per-peer bandwidth (2026-12-30)
+
+Two things this round: the About button in the top bar became icon-only, and both the
+broadcaster and the viewer got a "connected peers + per-peer bandwidth" panel.
+
+### 17.1 The About button is now icon-only
+
+`src/renderer/App.vue`: the top-bar About button dropped its "About" text and keeps only
+the `info` icon.
+
+- class changed from `btn btn-ghost btn-about` to `btn btn-icon btn-ghost btn-about`;
+- `<span>{{ t('about.entry') }}</span>` was removed, and the `about.entry` i18n key
+  (one per language) was deleted with it;
+- **`:title="t('about.title')"` is kept** — hovering still shows "About hecate", so no
+  information is lost; it just no longer occupies space permanently.
+
+DOM-level assertion (mounting the real `App.vue` and reading the button):
+
+| Item | Measured |
+| --- | --- |
+| Button text | `""` (length 0) |
+| Children | only `svg` (1 path) |
+| title | `About hecate` (English UI) |
+| Reference: settings button | also text length 0, 1 path — the two icon-only buttons match |
+
+### 17.2 What the panel looks like
+
+The stage toolbar gains a `users`-icon chip: **Peers {count}** ("节点 {count}" in Chinese).
+
+- **Shown as soon as you are in a room**, even with zero peers ("Peers 0") — that tells
+  "nobody is here yet" apart from "this feature is broken". While the link isn't up yet
+  (transport = none) the chip is not rendered at all.
+- Collapsed by default; click the chip to open the panel, click again to close.
+- Panel header: title + transport label (`P2P` / `WebSocket`).
+- Each row: node id / role tag / `↑ sent` `↓ received` / `total ↑x ↑y`.
+  Four role tags: **this node** (on the WS link the server also lists itself),
+  **broadcaster**, **viewer**, **handshaking** (connected but the state exchange has not
+  completed yet).
+- Node id: on P2P it is the 16-hex id, shown as the first 8 digits plus an ellipsis
+  (`a1b2c3d4…`); on WS it is the uid, truncated when long.
+- With no peers at all, the panel shows "No peer connected yet".
+
+### 17.3 Where the bytes come from: two links, two sources
+
+The renderer only ever gets **cumulative byte counters**; the rate is differenced in the
+renderer (one single time base, so the two sides can never compute different things).
+
+**P2P link** (the main one)
+
+- `src/main/p2p.js` keeps `bytesIn` / `bytesOut` per hyperswarm connection (per peer),
+  counted as **wire bytes** (including the 14-byte frame header). Inbound accumulates
+  `FRAME_HEADER + payload length`; outbound accumulates `conn.write(frame)`'s
+  `frame.byteLength` (which already includes the header) — same scale on both sides, so
+  inbound is not systematically 14 bytes/frame low.
+- `diagnostics().peerStates[]` exposes `bytesIn` / `bytesOut` / `stateSeen`;
+- `src/main/p2p-hub.js`'s `peerStats(roomId)` shapes them into
+  `{ transport:'p2p', role, peers:[{id, role, hop, rtt, stateSeen, bytesIn, bytesOut}] }`;
+- the IPC handler `peer:stats` in `src/main/index.js` forwards it, `src/preload/preload.js`
+  exposes `peerStats(roomId)`, and the renderer **polls it once per second**.
+
+**WS link** (fallback / reference)
+
+- The WS server lives in the **broadcaster's process**; a viewer in another process cannot
+  see who else is in the room — only the server can.
+- So the server counts `bytesIn` / `bytesOut` per client and **pushes a JSON *text* frame
+  every 2 seconds**: `{ type:'hecate-peers', roomId, peers:[{uid, bytesIn, bytesOut, connectedAt}] }`.
+- Media is **binary**; the renderer splits by type: `typeof message.data === 'string'` →
+  control message, otherwise → media into MSE. (Older renderers have no such branch and
+  would feed the peer list into MSE, so this control frame is a **protocol change — both
+  ends must run the same version**.)
+
+### 17.4 How the rate is computed
+
+`src/renderer/lib/peer-stats.js`:
+
+- window = the last **6 seconds**;
+- the **oldest sample is excluded** (it straddles the window edge and would drag the rate down);
+- a window shorter than **1.5 seconds** yields **no number** ("measuring…" — better no
+  number than a made-up one);
+- the difference is produced in **bit/s** and formatted with the same formatter the
+  outbound / inbound bitrate chip uses;
+- a cumulative counter that **drops back to zero** means the peer reconnected (new
+  connection = new counter); the stale samples are discarded, otherwise the rate would
+  come out negative.
+
+### 17.5 Validation (all content-level)
+
+**A. UI DOM assertions** (mounting the real `BroadcastVideo.vue` / `App.vue`, reading DOM
+text — not looking at pictures)
+
+| Scenario | Measured |
+| --- | --- |
+| Broadcaster, P2P, 0 peers | chip text `Peers 0` (panel shows "No peer connected yet") — the chip exists as soon as you join, so "nobody here" is distinguishable from "the feature is dead" |
+| Link not up yet (transport = none) | chip not rendered |
+| Broadcaster, P2P, 2 peers | chip text `Peers 2`; panel **not rendered** while collapsed; opened it shows 2 rows with roles `viewer` / `handshaking` and ids `a1b2c3d4…` / `ffeeddcc…` |
+| Rate numbers (fake clock, 4 samples) | expected ↑1.60 Mbps / ↓800 kbps, measured **↑ 1.60 Mbps ↓ 800 kbps** (exact match) |
+| WS control frame | transport label becomes `WebSocket`; the row whose `uid` is ours is tagged `this node` |
+| Counter reset | cumulative bytes back to `0 B`, rate back to `measuring…` (stale samples discarded) |
+| Unrelated / malformed control message | peer list length unchanged, no exception |
+
+**B. WS end-to-end byte reconciliation** (real main-process WS server + two node clients)
+
+Client A sends 123,456 B of binary chunks to the server, client B receives them, and the
+counters are read back from the `hecate-peers` control frame the server pushes:
+
+| Assertion | Measured |
+| --- | --- |
+| B actually received | 123,456 B (= what was sent) |
+| A's `bytesIn` | 123,456 B |
+| B's `bytesOut` | 123,456 B |
+| A's `bytesOut` / B's `bytesIn` | 0 B (they never sent to each other) |
+| Control frame received by both | 3 frames each, `type = hecate-peers` |
+| Peer list seen by both | identical (clientA + clientB) |
+
+**C. P2P end-to-end byte reconciliation** (self-hosted DHT bootstrap + two processes, one
+real hyperswarm connection)
+
+The broadcaster sent 10 × 5,000 B of payload (media wire bytes = 50,000 + 10×14 =
+**50,140 B**):
+
+| Quantity | Measured |
+| --- | --- |
+| Viewer-side peer `bytesIn` | 50,869 B |
+| Broadcaster-side peer `bytesOut` | 50,781 B |
+| Difference | 88 B (control frames — see §17.6) |
+| Media payload received by the viewer | 50,000 B (all 10 chunks) |
+| Role detection | broadcaster sees the other side as `role=peer`, viewer sees `role=pub` |
+
+**D. Control frames do not pollute the media queue**
+
+Feeding a JSON text frame leaves the media queue length **unchanged** (0 → 0) while the
+peer list is updated; feeding a binary frame afterwards makes it 1. The split works.
+
+### 17.6 Scope boundaries
+
+- **The two links count different things — do not add or compare them across links**:
+  P2P counts application-level wire bytes (including the 14 B frame header), WS counts
+  WebSocket message payload bytes (without the WS protocol overhead).
+- **A few dozen bytes of asymmetry on P2P is normal**: inbound counts **all** received
+  frames (control frames included), outbound counts the frames written through
+  `_writeFrame`, while the candidate-list frame goes out through `conn.write` and is not
+  counted — measured difference: 88 B.
+- The rate is an **average over roughly the last 6 seconds**, not an instant value; it
+  moves with the content.
+- On the WS link the peer list is **pushed by the server**: if the server process dies,
+  there is no list.
+- Cumulative bytes are **monotonic counters**; after a reconnect they start from zero.
+
+### 17.7 Not done yet
+
+- **Never reviewed by a human in a real app window** (position, wrapping, hover tooltip) —
+  the component-level probe only asserts DOM text.
+- The P2P side was only exercised **between two processes on this machine with a
+  self-hosted DHT**; there is **no cross-network multi-peer measurement**.
+- This round **touched `src/main/`** (`index.js` / `p2p.js` / `p2p-hub.js`), because the
+  per-connection byte counters only exist in the main process. These changes are
+  **not committed** — check them for conflicts with other work before merging.
+
+
