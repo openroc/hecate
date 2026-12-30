@@ -189,6 +189,8 @@ const DICT = {
         'bv.playlistNoDir': 'Pick a folder first',
         'bv.playlistNowPlaying': 'Now playing: {name}',
         'bv.playlistSkip': 'Skip',
+        'bv.playlistLiveTitle': 'Playlist control',
+        'bv.playlistPickHint': 'Click a file to jump · Skip plays the next one',
         'bv.playlistUse': 'Use this folder',
         'bv.playlistSilent': 'Silent: audio track not decodable',
         'bv.playlistSilentTip': 'This file has no decodable audio track (AC-3 / DTS and similar codecs are not supported by this Electron build), so the live stream is silent — viewers hear nothing either. Transcode the audio to AAC stereo to fix it.',
@@ -244,6 +246,7 @@ const DICT = {
         'err.playlistAllFailed': 'Every video in that folder failed to decode',
         'err.playlistAutoplay': 'Autoplay was blocked — click the picture once',
         'err.playlistFileFailed': 'A video in the playlist failed to decode',
+        'err.playlistSwitchFailed': 'Could not switch to that video',
         'err.playlistNoAudio': 'That file has no decodable audio track (AC-3 / DTS and similar codecs are not supported by this build) — the broadcast is silent',
     },
     zh: {
@@ -402,6 +405,8 @@ const DICT = {
         'bv.playlistNoDir': '先选一个目录',
         'bv.playlistNowPlaying': '正在播：{name}',
         'bv.playlistSkip': '跳过',
+        'bv.playlistLiveTitle': '轮播控制',
+        'bv.playlistPickHint': '点文件直接跳转，「跳过」播下一个',
         'bv.playlistUse': '用这个目录',
         'bv.playlistSilent': '静音：音轨无法解码',
         'bv.playlistSilentTip': '这个文件没有可解码的音轨（AC-3 / DTS 等编码这个 Electron 版本解不了），直播流是静音的 —— 观众端也一点声音都没有。把音轨转成 AAC 立体声即可解决。',
@@ -457,6 +462,7 @@ const DICT = {
         'err.playlistAllFailed': '目录里的视频全部解码失败',
         'err.playlistAutoplay': '浏览器拦截了自动播放，请点一下画面',
         'err.playlistFileFailed': '播放列表里有一个视频解码失败',
+        'err.playlistSwitchFailed': '没能切到那个视频',
         'err.playlistNoAudio': '该文件没有可解码的音轨（这个版本解不了 AC-3 / DTS 等编码）—— 本场直播是静音的',
     },
 }

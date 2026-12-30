@@ -256,6 +256,55 @@
           </template>
         </div>
       </div>
+
+      <!--
+        直播中的轮播控制面板：开播之后主播还能直接切。
+
+        为什么开播前的那块面板不够用：它整个挂在 `!isBroadcast` 上，
+        开播就消失 —— 主播想换一个视频只能停播、重选、再开播。
+
+        这里做的是**纯 UI 接线**，不动引擎（playlist.js）：
+          · 列表每一行是可点的按钮 → 直接跳到那个文件；
+          · 「跳过」按钮 → 跳到下一个（末尾绕回开头）。
+
+        引擎侧本来就支持（playFile(index) 越界绕回），但有两道门：
+          1. 正在切换中（_switching）时再调 playFile 会被直接丢掉；
+          2. 目标文件解不出来会自动跳下一个。
+        所以切换不能「调一次就完事」，见 switchPlaylistTo() 的重发 + 轮询。
+      -->
+      <div v-if="mode === 'server' && isBroadcast && sourceMode === 'playlist'" class="pl-panel pl-panel-live">
+        <button type="button" class="pl-title-btn" @click="playlistPanelOpen = !playlistPanelOpen">
+          <span class="pl-title">{{ t('bv.playlistLiveTitle') }}</span>
+          <span class="pl-title-hint">{{ t('bv.playlistPickHint') }}</span>
+          <span class="pl-caret">{{ playlistPanelOpen ? '▾' : '▸' }}</span>
+        </button>
+        <div v-if="playlistPanelOpen" class="pl-live-body">
+          <div class="pl-now">
+            <span class="pl-now-name">{{ playlistNowPlaying || t('bv.playlistCount', { n: playlistFiles.length }) }}</span>
+            <button type="button" class="pl-btn" :disabled="playlistSwitching" @click="skipPlaylist">
+              {{ t('bv.playlistSkip') }}
+            </button>
+          </div>
+          <div class="pl-list">
+            <div v-if="!playlistFiles.length" class="pl-hint">{{ t('bv.playlistEmpty') }}</div>
+            <template v-else>
+              <button
+                v-for="(f, i) in playlistFiles"
+                :key="f.id"
+                type="button"
+                class="pl-file pl-file-btn"
+                :class="{ 'is-current': i === playlistIndex }"
+                :disabled="playlistSwitching"
+                @click="onPlaylistPick(i)"
+              >
+                <span class="pl-file-idx">{{ i + 1 }}</span>
+                <span class="pl-file-name">{{ f.name }}</span>
+                <span class="pl-file-size">{{ formatSize(f.size) }}</span>
+              </button>
+            </template>
+          </div>
+        </div>
+      </div>
     </div>
   </div>
 </template>
@@ -274,6 +323,8 @@ import {
 
 // 本地视频轮播播放器（不开摄像头，轮播本地目录里的视频）
 import { PlaylistPlayer } from "../lib/playlist.js"
+
+import { markRaw } from "vue"
 
 import { t } from "../lib/i18n.js"
 import {
@@ -653,12 +704,22 @@ export default {
             })
             player.onFileChange((name, index, total) => {
                 self.playlistNowPlaying = t('bv.playlistNowPlaying', { name })
+                // 当前播到第几个（列表高亮 + 「跳过」的起点）
+                self.playlistIndex = index
+                self.playlistTotal = total
                 // 换文件了：先清掉上一条的静音标记，等新文件的检测结果再决定
                 self.playlistSilent = false
                 console.log('playlist file ->', index + 1 + '/' + total, name)
             })
             player.onError((code, detail) => {
                 console.warn('playlist error', code, detail)
+                // 手动切换失败判定：只有「目标文件本身」解不出来才算这次切换失败。
+                // detail.index 是引擎那边的下标，和我们请求的目标下标是同一个坐标系。
+                if (self.playlistSwitching && detail && detail.index === self.playlistSwitchTarget) {
+                    if (code === 'playlistFileFailed' || code === 'playlistAllFailed') {
+                        self.playlistSwitchFailed = true
+                    }
+                }
                 // playlist.js 的错误码统一映射到 err.* 键
                 const key = 'err.' + String(code || '')
                 if (code === 'playlistFileFailed') {
@@ -686,7 +747,12 @@ export default {
                 self.$emit('error', 'err.playlistFailed')
                 return null
             }
-            self.playlistPlayer = player
+            // markRaw：这个播放器实例持有 <video> 元素和 AudioContext。
+            // 放进响应式 data 的话，Vue 会给它套一层 Proxy，
+            // 于是 `video.src = url` / `video.load()` 这些平台对象调用
+            // 会带着 Proxy 当 this → Chromium 直接抛 Illegal invocation。
+            // 引擎对象不进响应式，图省事，也少一层坑。
+            self.playlistPlayer = markRaw(player)
             self.playlistNowPlaying = ''
             // 开播是用户点击触发的，趁用户激活还在把 AudioContext 恢复掉，
             // 这样「本机监听」从第一秒就有声（自动播放策略拦下时靠这一步补救）。
@@ -702,11 +768,93 @@ export default {
             this.playlistPlayer = null
             this.playlistNowPlaying = ''
             this.playlistSilent = false
+            this.playlistIndex = -1
+            this.playlistTotal = 0
+            this.playlistSwitching = false
+            this.playlistSwitchFailed = false
             if (!player) return
             try {
                 player.stop()
             } catch (e) {
                 console.warn('playlist stop failed', e)
+            }
+        },
+        // =============================================================
+        // 直播中的轮播切换（跳过 / 列表点选）
+        // =============================================================
+        //
+        // 只做 UI 接线，不改引擎。引擎侧（playlist.js）已经支持：
+        //   playFile(index) 播第 index 个文件，越界自动绕回；
+        //   next() / skip() 跳下一个。
+        //
+        // 但引擎有两道门，直接调一次是不够的：
+        //   1. 正在切换中（_switching）时再调 playFile → 这次请求被直接丢掉；
+        //   2. 目标文件解不出来 → 引擎自动跳下一个（不是我们要的文件）。
+        // 所以这里是「重发 + 轮询」：每隔一小段时间重发一次目标，
+        // 直到索引落到目标（成功）或引擎报告目标解不出来（失败）。
+        //
+        /** 点列表里的第 index 个文件 */
+        async onPlaylistPick(index) {
+            if (this.playlistSwitching) return
+            if (index === this.playlistIndex) return
+            await this.switchPlaylistTo(index)
+        },
+        /** 跳到下一个（末尾绕回开头） */
+        async skipPlaylist() {
+            if (this.playlistSwitching) return
+            const player = this.playlistPlayer
+            if (!player) return
+            const total = player.getState().total
+            if (!total) return
+            const cur = player.getState().index
+            const next = cur < 0 ? 0 : (cur + 1) % total
+            await this.switchPlaylistTo(next)
+        },
+        /**
+         * 让轮播播放器切到第 index 个文件。
+         *
+         * 超时窗口必须盖过引擎自己的 loadTimeout（15 s），
+         * 否则「文件大一点、加载慢一点」会被误判成切换失败。
+         *
+         * @returns {Promise<boolean>} true = 切到了
+         */
+        async switchPlaylistTo(index) {
+            const player = this.playlistPlayer
+            if (!player) return false
+            const total = player.getState().total
+            if (!total) return false
+            const target = ((index % total) + total) % total
+
+            this.playlistSwitching = true
+            this.playlistSwitchFailed = false
+            this.playlistSwitchTarget = target
+            console.log('HE:PL switch ->', target + 1 + '/' + total)
+
+            try {
+                const deadline = Date.now() + 20000
+                while (Date.now() < deadline) {
+                    const st = player.getState()
+                    if (st.index === target) {
+                        console.log('HE:PL switch ok ->', target)
+                        return true
+                    }
+                    if (this.playlistSwitchFailed) {
+                        console.warn('HE:PL switch failed, target undecodable ->', target)
+                        this.$emit('error', 'err.playlistSwitchFailed')
+                        return false
+                    }
+                    // 重发：引擎正在切换时这次调用会被丢掉，下一轮再补上；
+                    // 不在切换中时这次调用就真的开始切。
+                    const p = player.playFile(target)
+                    if (p && typeof p.catch === 'function') p.catch(() => { /* ignore */ })
+                    await new Promise((r) => setTimeout(r, 250))
+                }
+                console.warn('HE:PL switch timeout ->', target)
+                this.$emit('error', 'err.playlistSwitchFailed')
+                return false
+            } finally {
+                this.playlistSwitching = false
+                this.playlistSwitchTarget = -1
             }
         },
         /** 文件大小显示 */
@@ -1764,6 +1912,17 @@ export default {
             playlistFiles: [],
             playlistPlayer: null,
             playlistNowPlaying: "",
+            // 当前播到第几个（列表高亮 + 「跳过」的起点）；-1 = 还没开始
+            playlistIndex: -1,
+            playlistTotal: 0,
+            // 直播中的轮播控制面板：折叠状态
+            playlistPanelOpen: true,
+            // 正在切文件（点选/跳过）→ 期间按钮禁用
+            playlistSwitching: false,
+            // 这次切换的目标下标（-1 = 没有进行中的切换）
+            playlistSwitchTarget: -1,
+            // 这次切换失败（目标文件解不出来）
+            playlistSwitchFailed: false,
             // 当前文件没有可解码的音轨 → 直播是静音的（工具条上挂常驻警告）
             playlistSilent: false,
             playlistBusy: false,
@@ -2119,5 +2278,99 @@ export default {
     font-family: var(--mono);
     font-size: 11px;
     color: var(--faint);
+}
+
+/* 直播中的轮播控制面板 */
+.pl-panel-live {
+    max-width: 460px;
+}
+
+.pl-title-btn {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    width: 100%;
+    padding: 0;
+    border: none;
+    background: none;
+    color: var(--ink);
+    font-family: inherit;
+    font-size: 12.5px;
+    font-weight: 600;
+    text-align: left;
+    cursor: pointer;
+}
+
+.pl-title-hint {
+    flex: 1;
+    min-width: 0;
+    font-size: 11.5px;
+    font-weight: 400;
+    color: var(--muted);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.pl-caret {
+    font-size: 11px;
+    color: var(--faint);
+}
+
+.pl-live-body {
+    margin-top: 8px;
+}
+
+.pl-now {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 4px;
+}
+
+.pl-now-name {
+    flex: 1;
+    min-width: 0;
+    font-size: 12px;
+    color: var(--ink);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+/* 列表行变成可点的按钮（直播中直接跳到那个文件） */
+.pl-file-btn {
+    width: 100%;
+    border: none;
+    background: none;
+    color: var(--ink);
+    font-family: inherit;
+    text-align: left;
+    cursor: pointer;
+}
+
+.pl-file-btn:hover:not(:disabled) {
+    background: var(--accent-soft);
+}
+
+.pl-file-btn.is-current {
+    color: var(--accent);
+}
+
+.pl-file-btn:disabled {
+    opacity: 0.55;
+    cursor: default;
+}
+
+.pl-file-idx {
+    font-family: var(--mono);
+    font-size: 11px;
+    color: var(--faint);
+    min-width: 18px;
+}
+
+.pl-btn:disabled {
+    opacity: 0.55;
+    cursor: default;
 }
 </style>
