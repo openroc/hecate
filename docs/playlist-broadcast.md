@@ -1767,3 +1767,110 @@ err.playlistSwitchFailed
 ```
 
 
+## 19. One control spec for the whole playlist panel (2026-12-30)
+
+### 19.1 Requirement and boundaries
+
+Feedback: the new playlist controls are all stacked under the player and are **of different
+sizes**, so the panel looked like several unrelated controls glued together.
+
+Chosen approach (confirmed by the user):
+
+- **The panel does not move** — it stays the `.pl-panel` overlay at
+  `left:12px / right:12px / bottom:56px`, sitting right above the stage toolbar.
+  This round **only unifies the control specs and visuals**; no structural or positional change.
+- Files touched: `src/renderer/components/BroadcastVideo.vue` only (CSS + two aria attributes).
+  **No** i18n change (the key count stays at 189), **no** change to the engine
+  `src/renderer/lib/playlist.js`, and the version number is untouched.
+
+### 19.2 Approach: four CSS variables
+
+The variables live on `.pl-panel`, so every control on the panel shares one set of values:
+
+| Variable | Value | Purpose |
+| --- | --- | --- |
+| `--pl-ctl-h` | `28px` | Control height (title row / now-playing row / Skip / list rows) |
+| `--pl-ctl-radius` | `8px` | Corner radius |
+| `--pl-ctl-font` | `12px` | Control body font size |
+| `--pl-ctl-inset` | `8px` | Content left inset (aligns the title row, now-playing row and list rows) |
+
+Supporting changes:
+
+- Border, hover, `:focus-visible` outline, current state and disabled state now have **one**
+  implementation each (previously the rules were scattered).
+- **No negative margins** were used to "nudge" things into alignment, so the list cannot
+  overflow horizontally (measured: `scrollWidth === clientWidth`).
+- The title row went from "a div that looks like a heading" to a **real `<button>`**
+  (`border: 1px solid transparent` + hover `var(--surface-2)` + focus outline), and it now
+  carries `aria-expanded` (`true` / `false`).
+- List rows carry `aria-current="true"` — **only the current row has it**, the others are `null`.
+- *Skip* uses the accent colour (accent border + accent-soft fill + accent text + font weight
+  500) to separate it from the plain list rows.
+- The position column became `flex: none; width: 16px`, fixed-width and right-aligned, so the
+  numbers line up; the file size became `flex: none` and is no longer squeezed.
+
+### 19.3 Measurement (content-level, no screenshots)
+
+Same setup as §18.5 (three 13.9 MB mp4 files, source instance + CDP 9441,
+`HECATE_ROOM_ID=PLSW1`, `HECATE_WS_PORT=7799`). Four samples were taken:
+**width 843 / width 520 × dark / light**.
+
+**Heights** (the "before" column is the measurement taken in the previous round):
+
+| Control | Before | After (identical in all four samples) |
+| --- | --- | --- |
+| Title row `.pl-title-btn` | 24px | **28px** |
+| Now-playing row `.pl-now` | no fixed height | **28px** |
+| Skip `.pl-btn` | 30px | **28px** |
+| List row `.pl-file-btn` | 20px | **28px** |
+
+**Measured values after the change**:
+
+| Item | Width 843 | Width 520 |
+| --- | --- | --- |
+| Panel `.pl-panel-live` | 460 × 176, padding 10px, radius 12px | 458 × 176, same |
+| Title-row button | 438 × 28, radius 8px, text 12.5px/600 | same |
+| Now-playing row | h = 28 | h = 28 |
+| Skip button | 49 × 28, 12px/500 | same |
+| List row | 438 × 28, 12px, radius 8px | 436 × 28 |
+| Position column | 16px, fixed width, right-aligned | same |
+
+**Alignment / overflow / accessibility** (identical in all four samples):
+
+- `.pl-list`: `scrollWidth === clientWidth` (438/438 and 436/436) → **no horizontal scrollbar**;
+  the panel itself has `scrollWidth === clientWidth` (458/458 and 456/456).
+- Left alignment: title text at x = 51 (8px inset + 1px border), "now playing" text inset 8px,
+  file name at x = 77.
+- `aria-expanded = "true"`; `aria-current` = `["true", null, null]` (only the current row).
+
+**Light theme**: panel fill `rgb(255,255,255)` / border `rgb(231,231,227)`; Skip button fill
+`rgb(238,242,255)`, border and text `rgb(47,91,255)`.
+
+**Long file name**: after replacing the first file name with a very long string,
+`scrollWidth 404 > clientWidth 342`, `text-overflow: ellipsis` applies and the list shows
+**no** horizontal scrollbar.
+
+**Pre-broadcast directory panel** (it shares the same shell, so it was affected by the
+`.pl-panel` change as well): input 357 × 28, button 73 × 28, radius 8px throughout, no
+horizontal overflow in the list; its file rows are **not** buttons (plain text rows, 18px high)
+and therefore keep the compact layout.
+
+### 19.4 Scope boundaries (what was measured and what was not)
+
+**Measured**: every number in the tables above (DOM assertions + computed-style sampling),
+overflow and alignment across all four theme/width combinations, the aria attributes,
+long-name truncation, and the pre-broadcast panel not breaking.
+
+**Not measured**:
+
+- **No visual review by eye** (position, wrapping, hover appearance) — this round's criterion is
+  content-level, no screenshots.
+- The narrow window (520px) is a **CDP viewport emulation**
+  (`Emulation.setDeviceMetricsOverride`), **not** an actually narrowed Electron window; behaviour
+  under a real window resize was not measured.
+- The long file name was verified by **injecting text**, not by adding a real long-named file.
+- hover / `:focus-visible` were asserted at the style level only; they were not walked through
+  with a real mouse.
+- Display scaling (Windows 125% / 150%) and any resulting 1px misalignment were not measured.
+
+
