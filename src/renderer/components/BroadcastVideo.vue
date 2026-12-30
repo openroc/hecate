@@ -273,7 +273,12 @@
         所以切换不能「调一次就完事」，见 switchPlaylistTo() 的重发 + 轮询。
       -->
       <div v-if="mode === 'server' && isBroadcast && sourceMode === 'playlist'" class="pl-panel pl-panel-live">
-        <button type="button" class="pl-title-btn" @click="playlistPanelOpen = !playlistPanelOpen">
+        <button
+          type="button"
+          class="pl-title-btn"
+          :aria-expanded="playlistPanelOpen ? 'true' : 'false'"
+          @click="playlistPanelOpen = !playlistPanelOpen"
+        >
           <span class="pl-title">{{ t('bv.playlistLiveTitle') }}</span>
           <span class="pl-title-hint">{{ t('bv.playlistPickHint') }}</span>
           <span class="pl-caret">{{ playlistPanelOpen ? '▾' : '▸' }}</span>
@@ -294,6 +299,7 @@
                 type="button"
                 class="pl-file pl-file-btn"
                 :class="{ 'is-current': i === playlistIndex }"
+                :aria-current="i === playlistIndex ? 'true' : null"
                 :disabled="playlistSwitching"
                 @click="onPlaylistPick(i)"
               >
@@ -2190,19 +2196,31 @@ export default {
     left: 12px;
     right: 12px;
     bottom: 56px;
-    max-width: 520px;
-    padding: 12px;
+    max-width: 460px;
+    padding: 10px;
     border-radius: 12px;
     border: 1px solid var(--border);
     background: var(--surface);
     box-shadow: 0 8px 28px rgba(0, 0, 0, 0.28);
     color: var(--ink);
+
+    /*
+     * 轮播面板的统一控件规格。
+     * 这块面板上所有能点的东西（标题行 / 跳过 / 列表行）共用同一套
+     * 高度、圆角、字号和左内缩，边框、hover、当前态、禁用态也只有一套写法，
+     * 免得看起来像几种不同控件拼起来的。
+     */
+    --pl-ctl-h: 28px;         /* 控件高度 */
+    --pl-ctl-radius: 8px;     /* 圆角 */
+    --pl-ctl-font: 12px;      /* 控件正文字号 */
+    --pl-ctl-inset: 8px;      /* 内容左内缩（标题行和列表行对齐用） */
 }
 
 .pl-title {
     font-size: 12.5px;
     font-weight: 600;
     margin-bottom: 8px;
+    padding-left: var(--pl-ctl-inset);
 }
 
 .pl-row {
@@ -2214,12 +2232,13 @@ export default {
 .pl-input {
     flex: 1;
     min-width: 0;
-    height: 30px;
+    height: var(--pl-ctl-h);
     padding: 0 9px;
-    border-radius: 8px;
+    border-radius: var(--pl-ctl-radius);
     border: 1px solid var(--border-strong);
     background: var(--bg);
     color: var(--ink);
+    font-family: inherit;
     font-size: 12.5px;
     outline: none;
 }
@@ -2229,20 +2248,29 @@ export default {
 }
 
 .pl-btn {
-    height: 30px;
+    height: var(--pl-ctl-h);
     padding: 0 12px;
-    border-radius: 8px;
+    border-radius: var(--pl-ctl-radius);
     border: 1px solid var(--border-strong);
     background: var(--bg);
     color: var(--ink);
-    font-size: 12.5px;
+    font-family: inherit;
+    font-size: var(--pl-ctl-font);
+    line-height: 1;
     cursor: pointer;
     white-space: nowrap;
+    transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
 }
 
-.pl-btn:hover {
+.pl-btn:hover:not(:disabled) {
     background: var(--accent-soft);
     border-color: var(--accent);
+    color: var(--accent);
+}
+
+.pl-btn:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 1px;
 }
 
 .pl-list {
@@ -2254,15 +2282,15 @@ export default {
 .pl-hint {
     font-size: 12px;
     color: var(--muted);
-    padding: 3px 0;
+    padding: 3px var(--pl-ctl-inset);
 }
 
 .pl-file {
     display: flex;
-    align-items: baseline;
-    gap: 8px;
-    font-size: 12px;
-    padding: 2px 0;
+    align-items: center;
+    gap: 10px;
+    font-size: var(--pl-ctl-font);
+    padding: 0 var(--pl-ctl-inset);
     color: var(--ink);
 }
 
@@ -2275,30 +2303,47 @@ export default {
 }
 
 .pl-file-size {
+    flex: none;
     font-family: var(--mono);
     font-size: 11px;
     color: var(--faint);
 }
 
-/* 直播中的轮播控制面板 */
-.pl-panel-live {
-    max-width: 460px;
-}
+/* 直播中的轮播控制面板（宽度沿用 .pl-panel 的统一值） */
 
+/* 标题行：真按钮（点一下折叠/展开），规格和下面的行一致 */
 .pl-title-btn {
     display: flex;
-    align-items: baseline;
+    align-items: center;
     gap: 8px;
     width: 100%;
-    padding: 0;
-    border: none;
+    height: var(--pl-ctl-h);
+    padding: 0 var(--pl-ctl-inset);
+    border: 1px solid transparent;
+    border-radius: var(--pl-ctl-radius);
     background: none;
     color: var(--ink);
     font-family: inherit;
-    font-size: 12.5px;
-    font-weight: 600;
     text-align: left;
     cursor: pointer;
+    transition: background 0.12s ease;
+}
+
+.pl-title-btn:hover {
+    background: var(--surface-2);
+}
+
+.pl-title-btn:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 1px;
+}
+
+/* 标题行里的标题：去掉 .pl-title 的下边距（它是 flex 子项，基线会被顶歪） */
+.pl-title-btn .pl-title {
+    margin: 0;
+    padding: 0;
+    font-size: 12.5px;
+    font-weight: 600;
 }
 
 .pl-title-hint {
@@ -2313,64 +2358,104 @@ export default {
 }
 
 .pl-caret {
-    font-size: 11px;
-    color: var(--faint);
+    flex: none;
+    width: 12px;
+    text-align: center;
+    font-size: 12px;
+    line-height: 1;
+    color: var(--muted);
 }
 
 .pl-live-body {
-    margin-top: 8px;
+    margin-top: 6px;
 }
 
+/* 「正在播 + 跳过」这一行 */
 .pl-now {
     display: flex;
     align-items: center;
     gap: 8px;
-    margin-bottom: 4px;
+    height: var(--pl-ctl-h);
+    margin-bottom: 6px;
 }
 
 .pl-now-name {
     flex: 1;
     min-width: 0;
-    font-size: 12px;
+    padding-left: var(--pl-ctl-inset);
+    font-size: var(--pl-ctl-font);
     color: var(--ink);
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
 }
 
+/* 「跳过」是这块面板的主操作，染成强调色，和列表行拉开层级 */
+.pl-panel-live .pl-btn {
+    border-color: var(--accent);
+    background: var(--accent-soft);
+    color: var(--accent);
+    font-weight: 500;
+}
+
 /* 列表行变成可点的按钮（直播中直接跳到那个文件） */
 .pl-file-btn {
+    display: flex;
+    align-items: center;
+    gap: 10px;
     width: 100%;
-    border: none;
+    height: var(--pl-ctl-h);
+    padding: 0 var(--pl-ctl-inset);
+    border: 1px solid transparent;
+    border-radius: var(--pl-ctl-radius);
     background: none;
     color: var(--ink);
     font-family: inherit;
+    font-size: var(--pl-ctl-font);
     text-align: left;
     cursor: pointer;
+    transition: background 0.12s ease, color 0.12s ease;
 }
 
 .pl-file-btn:hover:not(:disabled) {
-    background: var(--accent-soft);
+    background: var(--surface-2);
 }
 
+.pl-file-btn:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 1px;
+}
+
+/* 当前正在播的那一行 */
 .pl-file-btn.is-current {
+    background: var(--accent-soft);
     color: var(--accent);
+    font-weight: 500;
+}
+
+.pl-file-btn.is-current .pl-file-idx,
+.pl-file-btn.is-current .pl-file-size {
+    color: var(--accent);
+    opacity: 0.85;
 }
 
 .pl-file-btn:disabled {
-    opacity: 0.55;
+    opacity: 0.5;
     cursor: default;
 }
 
+/* 序号列：等宽、右对齐，行与行对得齐 */
 .pl-file-idx {
+    flex: none;
+    width: 16px;
+    text-align: right;
     font-family: var(--mono);
     font-size: 11px;
     color: var(--faint);
-    min-width: 18px;
 }
 
 .pl-btn:disabled {
-    opacity: 0.55;
+    opacity: 0.5;
     cursor: default;
 }
 </style>
