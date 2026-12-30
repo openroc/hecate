@@ -119,9 +119,14 @@ measurements above were taken on the source build.
 
 ---
 
+## Release status
+
+- Tagged as the **annotated tag `v0.3.7`** → commit `52f97a3` (tag object
+  `2ff05faddd624e1c6c06d1065cb6957726a051d5`, pushed to `origin`).
+- **No GitHub Release page**: the installer was not uploaded as a release asset.
+
 ## Not included in this release
 
-- **No GitHub release**: no tag, no uploaded asset, no release page.
 - **macOS / Linux artifacts were not rebuilt** — only the Windows installer exists.
 - **The installer is unsigned** (Windows shows "Unknown publisher").
 - The 0.3.6 installer in `dist_electron_v036` is left untouched as the previous
