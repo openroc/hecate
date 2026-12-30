@@ -86,7 +86,7 @@
       </section>
 
       <!-- ========================== 创建直播间 ========================== -->
-      <section v-else-if="view === 'publish'" class="room" :class="{ 'is-max': maximized }">
+      <section v-else-if="view === 'publish'" ref="roomEl" class="room" :class="{ 'is-max': roomMax }">
         <div class="room-head">
           <button type="button" class="btn btn-icon btn-ghost" :title="t('room.back')" @click="leaveToHome">
             <AppIcon name="back" />
@@ -166,7 +166,7 @@
       </section>
 
       <!-- ========================== 加入直播间 ========================== -->
-      <section v-else-if="view === 'watch'" class="room" :class="{ 'is-max': maximized }">
+      <section v-else-if="view === 'watch'" ref="roomEl" class="room" :class="{ 'is-max': roomMax }">
         <div class="room-head">
           <button type="button" class="btn btn-icon btn-ghost" :title="t('room.back')" @click="leaveToHome">
             <AppIcon name="back" />
@@ -528,7 +528,8 @@ export default {
       this.joinInput = ''
       this.watching = false
       this.view = VIEW_PUBLISH
-      this.maximized = false
+      this.roomMax = false
+      this.exitFullscreen()
       // 立刻加入 topic 房间：这样别的机器能通过 DHT 找到我们
       this.$nextTick(() => {
         const bv = this.$refs.bvServer
@@ -539,7 +540,8 @@ export default {
     },
     enterWatch() {
       this.view = VIEW_WATCH
-      this.maximized = false
+      this.roomMax = false
+      this.exitFullscreen()
       this.watching = false
       this.watchStatus = 'idle'
       this.transportKind = 'none'
@@ -609,7 +611,8 @@ export default {
       this.peerCount = 0
       this.watchStatus = 'idle'
       this.transportKind = 'none'
-      this.maximized = false
+      this.roomMax = false
+      await this.exitFullscreen()
       this.view = VIEW_HOME
     },
     // =============================================================
@@ -720,11 +723,62 @@ export default {
       if (m.winResizeEnd) m.winResizeEnd()
     },
     // =============================================================
-    // 最大化（页内视频）
+    // 画面放大：屏幕全屏（Fullscreen API）
     // =============================================================
     //
-    toggleMax() {
-      this.maximized = !this.maximized
+    // 以前是「页内最大化」：.room.is-max 只把视频撑满内容区，标题栏和
+    // 底栏按钮都留着，但整个应用窗口还是那么大。现在改成**屏幕最大化**：
+    // 对整个 .room 分段调用 requestFullscreen()，让这一段占满整块屏幕。
+    //
+    // 为什么全屏的是 .room 而不是 .stage（画面）：
+    //   .room 里还有标题栏（返回按钮）和底栏（「结束并返回」）。主播全屏后
+    //   仍然需要能停播、能退出 —— 只全屏画面会把这些控件一起关在屏幕外。
+    //
+    // 兜底：浏览器 / Electron 不支持 Fullscreen API 时，退回旧的页内最大化
+    // （.room.is-max），至少不会让按钮没反应。
+    async toggleMax() {
+      if (document.fullscreenElement) {
+        try {
+          await document.exitFullscreen()
+        } catch (e) {
+          /* 退出失败就当没退出，状态由 fullscreenchange 事件同步 */
+        }
+        return
+      }
+      // 已经处于兜底的页内最大化：这次点击是「还原」，不要再进全屏
+      if (this.roomMax) {
+        this.roomMax = false
+        return
+      }
+      const el = this.$refs.roomEl
+      if (el && el.requestFullscreen) {
+        try {
+          await el.requestFullscreen()
+          return
+        } catch (e) {
+          /* 落到页内最大化兜底 */
+        }
+      }
+      this.roomMax = !this.roomMax
+    },
+    /**
+     * 浏览器全屏状态变化（用户按 Esc、主进程切走等都会触发）。
+     * 这里同步 fullscreen，保证放大/还原按钮的图标和提示跟实际一致。
+     */
+    onFullscreenChange() {
+      this.fullscreen = !!document.fullscreenElement
+      if (this.fullscreen) this.roomMax = false
+    },
+    /** 离开房间 / 切换视图时退出全屏（否则会把旧页面留在屏幕上） */
+    async exitFullscreen() {
+      if (document.fullscreenElement) {
+        try {
+          await document.exitFullscreen()
+        } catch (e) {
+          /* 忽略 */
+        }
+      }
+      this.fullscreen = false
     },
     // =============================================================
     // bootstrap 信息
@@ -928,8 +982,14 @@ export default {
       /** 当前传输方式：p2p / ws / none */
       transportKind: 'none',
 
-      /** 视频是否最大化（页内占满内容区） */
-      maximized: false,
+      /**
+       * 画面是否处于放大状态。
+       * fullscreen = 真正的屏幕全屏（Fullscreen API，全屏后标题栏、底栏按钮都还在）；
+       * roomMax    = 页内最大化的兜底（浏览器不支持全屏时才用）。
+       * maximized 由两者合成，只用来驱动放大/还原按钮的图标与提示。
+       */
+      fullscreen: false,
+      roomMax: false,
 
       /** 引导节点信息（公网 / 自建 + IP），由主进程提供 */
       bootstrapInfo: null,
@@ -1073,6 +1133,10 @@ export default {
       }
       return parts.join(' ')
     },
+    /** 放大状态（全屏或页内最大化）—— 用来驱动放大 / 还原按钮的图标与提示 */
+    maximized() {
+      return this.fullscreen || this.roomMax
+    },
     /** 公网节点提示（设置页用） */
     publicBootstrapHint() {
       if (!this.bootstrapInfo) return '88.99.3.86 / 142.93.90.113 / 138.68.147.8'
@@ -1118,9 +1182,13 @@ export default {
     //
     // 房间 peer 数：进入房间后每 2 秒查一次
     this.roomTimer = setInterval(this.refreshRoomState, 2000)
+    //
+    // 屏幕全屏状态：用户按 Esc 退出时也要把按钮图标换回来
+    document.addEventListener('fullscreenchange', this.onFullscreenChange)
   },
   beforeUnmount() {
     const m = window.main || {}
+    document.removeEventListener('fullscreenchange', this.onFullscreenChange)
     if (this.winStateListenerId && m.winOffState) m.winOffState(this.winStateListenerId)
     this.winStateListenerId = null
     window.removeEventListener('mousemove', this.onResizeMove)

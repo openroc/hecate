@@ -6,7 +6,7 @@
         - server：srcObject = 本地 MediaStream（预览）
         - client：src = MediaSource 的 object URL（远端流）
     -->
-    <div class="stage" :class="{ 'is-max': maximized }">
+    <div class="stage">
       <video
         ref="video"
         playsinline
@@ -208,6 +208,9 @@
         面板的标题/开关按钮**不在面板里** —— 它被移到了应用底栏
         中段（见下面的 Teleport），
         这里只留内容：提示 + 正在播 + 跳过 + 文件列表。
+
+        面板**默认收起**（playlistPanelOpen 初始为 false）：开播时不再自动
+        弹出轮播列表（用户要求），要切文件时点底栏的「轮播控制」按钮展开。
       -->
       <div
         v-if="mode === 'server' && isBroadcast && sourceMode === 'playlist' && playlistPanelOpen"
@@ -279,17 +282,18 @@
 
         为什么只有开播前能切：MediaRecorder 在 recorder.start() 时就绑定了轨道集合，
         没有 replaceTrack 这类 API，换源只能停掉重建 recorder —— 那会打断分片的
-        连续性，观众端会花屏。所以开播后这组按钮**保留但禁用**（标题改成
-        「直播中不能切换源」）：控件如果直接消失，底栏左端会在开播瞬间空出一块，
-        其它控件整体右移；保留禁用态既守住了「直播中不能换源」，
-        也让底栏的排布纹丝不动。
+        连续性，观众端会花屏。所以**开播后这整组直接隐藏**（Teleport 上的
+        `!isBroadcast` 守卫，摄像头设备下拉也一起消失）：用户要求开播后底栏左端
+        不再留着这两个按钮。隐藏而不是「保留但禁用」，是因为它们在直播中本来
+        就点不动，留着只是占位置；底栏右端的动作按钮是 `margin-left: auto`
+        靠右对齐的，左端空出来不影响它贴右。
         轮播源**完全不调用 getUserMedia**，所以用它开播不需要摄像头权限。
 
         为什么点开才去拿摄像头 label：Chromium 在摄像头权限授予前不给 label
         （枚举得到设备，但认不出是哪个）。要拿到 label 就得先开一次流，那会点亮
         摄像头指示灯 —— 所以不无条件探测，等用户真的要用这个下拉框时再探。
       -->
-      <Teleport v-if="mode === 'server'" defer to="#room-start-host">
+      <Teleport v-if="mode === 'server' && !isBroadcast" defer to="#room-start-host">
         <div class="foot-src">
           <!--
             两个图标按钮的左右顺序：**轮播在前、摄像头在后**。
@@ -2048,7 +2052,9 @@ export default {
             playlistIndex: -1,
             playlistTotal: 0,
             // 直播中的轮播控制面板：折叠状态
-            playlistPanelOpen: true,
+            // 默认**收起**：开播不再自动弹出轮播列表（用户要求）。
+            // 想看列表 / 切文件时点底栏的「轮播控制」按钮展开。
+            playlistPanelOpen: false,
             // 正在切文件（点选/跳过）→ 期间按钮禁用
             playlistSwitching: false,
             // 这次切换的目标下标（-1 = 没有进行中的切换）

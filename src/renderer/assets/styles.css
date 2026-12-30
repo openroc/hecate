@@ -457,6 +457,15 @@ input[type='number'] {
   gap: 12px;
 }
 
+/* 屏幕全屏（Fullscreen API）：整段 .room 占满屏幕。
+   标题栏和底栏按钮都留在里面 —— 主播全屏后仍然要能停播、能退出。
+   背景色跟着主题走，不然全屏时会露出 body 的底色。 */
+.room:fullscreen {
+  background: var(--bg);
+  width: 100%;
+  height: 100%;
+}
+
 .room-head {
   display: flex;
   align-items: center;
