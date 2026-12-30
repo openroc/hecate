@@ -44,19 +44,17 @@
         </button>
 
         <!--
-          工具条右侧的芯片组：摄像头名 / 静音告警 / 码率 / peers。
+          工具条右侧的芯片组：静音告警 / 码率 / peers。
 
           为什么分组：.stage-chip 之前各自带 margin-left:auto，
           几个芯片会被 auto 撑开、散在一条线上。现在合成一个组，
           组整体靠右、组内并排 —— peers 按钮落在最右下角，
           和它展开的 peer 面板（右下角浮层）同侧对齐。
+
+          摄像头名（原在这里）已移到画面左上角，和轮播的「正在播」合并成
+          一枚统一的「当前源信息」芯片（见 .stage-tl）。
         -->
         <div class="stage-bar-right">
-          <!-- 直播中显示实际在用的摄像头（可能与用户所选不同：降级回默认时） -->
-          <span v-if="mode === 'server' && isBroadcast && cameraName" class="stage-chip">
-            {{ cameraName }}
-          </span>
-
           <!--
             静音直播警告：当前文件的音轨解不出来（AC-3 / DTS 等编码这个 Electron 版本
             没有解码器）→ 元素压根不产生音频轨，直播流是数字静音（实测 −91 dB），
@@ -116,18 +114,23 @@
       </div>
 
       <!--
-        舞台左上角：正在播的文件名（轮播源）。
+        舞台左上角：当前源信息（统一的「现在在播什么」）。
 
-        原来它挤在工具条里，和摄像头名、码率、peers 混在一起，
-        主播想确认「现在在播哪个」得在一堆芯片里找。现在独占左上角。
+        原来这里只放轮播的文件名，摄像头名挤在画面工具条右侧那一堆芯片里，
+        主播要在两处找同一个问题的答案。现在合并成左上角一枚芯片：
+          · 摄像头直播 → 实际在用的摄像头名（降级回默认时也如实显示）
+          · 轮播直播   → 当前正在播的文件（带本地化的「正在播：」前缀）
+
+        图标区分两种源（camera / play），文字是详细信息。
       -->
       <div class="stage-corner stage-tl">
         <span
-          v-if="mode === 'server' && isBroadcast && playlistNowPlaying"
-          class="stage-chip stage-chip-now"
-          :title="playlistNowPlaying"
+          v-if="sourceChip"
+          class="stage-chip stage-chip-src"
+          :title="sourceChip.title"
         >
-          {{ playlistNowPlaying }}
+          <AppIcon :name="sourceChip.icon" size="sm" />
+          <span class="stage-chip-src-text">{{ sourceChip.text }}</span>
         </span>
       </div>
 
@@ -1870,6 +1873,23 @@ export default {
             return this.status === 'receiving' || this.status === 'playing'
         },
         /**
+         * 左上角「当前源信息」芯片（主播端）。
+         *
+         * 摄像头直播 → 实际在用的摄像头名（可能与用户所选不同：降级回默认时）；
+         * 轮播直播   → 当前正在播的文件（playlistNowPlaying，带本地化前缀）。
+         *
+         * 只在直播中显示：没开播时画面上还没有「在播的是什么」可言。
+         */
+        sourceChip() {
+            if (this.mode !== 'server' || !this.isBroadcast) return null
+            if (this.sourceMode === 'playlist') {
+                if (!this.playlistNowPlaying) return null
+                return { icon: 'play', text: this.playlistNowPlaying, title: this.playlistNowPlaying }
+            }
+            if (!this.cameraName) return null
+            return { icon: 'camera', text: this.cameraName, title: this.cameraName }
+        },
+        /**
          * 工具条上的码率摘要（一行）。
          *
          * 主播端永远是「出流 xx」，观众端永远是「收流 xx」——
@@ -2222,6 +2242,23 @@ export default {
     background: rgba(0, 0, 0, 0.45);
     border-color: rgba(255, 255, 255, 0.28);
     color: #fff;
+}
+
+/* 左上角「当前源信息」芯片：图标 + 文字（摄像头名 / 正在播的文件名） */
+.stage-chip-src {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    max-width: 460px;
+}
+
+/* 文字部分单独截断：外层 chip 是 inline-flex，
+   ellipsis 必须落在文字节点上，否则长文件名会顶开芯片。 */
+.stage-chip-src-text {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
 }
 
 /* 码率 chip：跟工具条上其它 chip 排在一起 */
