@@ -1960,3 +1960,111 @@ title 同文字、`iconIsPlay: true`（SVG 里是播放三角那条 path），
 - 没有重新打包安装包（`dist_electron_v036` 里的 0.3.6 安装包仍然是本轮改动之前的产物）；
 - 截图已生成（`.smoke/plswitch/shot-chip-cam.png`、`shot-chip-pl.png`）供人工核对，
   但本轮**没有**逐张目视复核（判定口径是内容级测量，本模型读不了图）。
+
+## 23. 底栏重排：源切换按钮对调、动作按钮移到右端、开始/结束互斥显示（2026-12-30）
+
+### 23.1 需求（用户原话）
+
+> 进入"create a room", 左下 选择摄像头按钮和轮播按钮调换位置; "start streaming" "end and return" 这两个按钮移到右侧, 且不用同时展示 没有开始直播回放显示"start ...", 隐藏"end...". 开始直播轮播后, 隐藏"start...", 显示"end...."
+
+拆成三件事：
+
+1. 底栏左端的源切换组里，「选择摄像头」与「轮播」两个图标按钮**左右位置对调**；
+2. 「Start streaming」与「End and return」两个按钮**移到底栏右端**；
+3. 两个按钮**不同时展示**：未开播只显示 "Start ..."，开播后（摄像头源或轮播源都算）
+   隐藏 "Start ..."、显示 "End ..."。
+
+### 23.2 做法
+
+**① 源切换两个图标按钮对调**（`src/renderer/components/BroadcastVideo.vue`）
+
+Teleport 到 `#room-start-host` 的 `.foot-src` 里，两个图标按钮的 DOM 顺序由
+「摄像头 → 轮播」改成「**轮播 → 摄像头**」。摄像头设备下拉（`.foot-select`）
+**紧跟在摄像头按钮后面**：它只在摄像头源下出现，挨着摄像头按钮才读得出
+「这个下拉选的是哪个源」（对调后它离摄像头按钮更近了，语义更清楚）。
+
+**② 动作按钮移到右端**（`src/renderer/App.vue` + `src/renderer/assets/styles.css`）
+
+底栏 `.room-foot` 的 DOM 顺序改成：
+
+```
+#room-start-host（源切换组） → #room-foot-host（轮播控制 / 本机监听 / 音频输出） → .room-foot-action（动作按钮）
+```
+
+靠 `.room-foot-action { margin-left: auto; }` 把动作按钮顶到最右端。
+**auto 外边距必须挂在按钮自己身上**，不能另做一个常驻占位元素 ——
+因为这两个按钮互斥显示（同一时刻只有一个在 DOM 里），占位元素会在
+「开始直播」换成「结束并返回」时留下一个空洞。
+
+> 顺带改了 §21 的一条约定：当时定的是「`#room-foot-host` 排在『结束并返回』的**右侧**」。
+> 本轮把动作按钮移到右端后，这条关系反过来了（`#room-foot-host` 变成在动作按钮**左侧**），
+> 代码注释与文档已同步更新。
+
+**③ 两个按钮互斥显示**（`src/renderer/App.vue`）
+
+```html
+<button v-if="!broadcasting" class="btn btn-primary room-foot-action" @click="toggleBroadcast">…开始直播…</button>
+<button v-else              class="btn room-foot-action"                     @click="leaveToHome">…结束并返回…</button>
+```
+
+- 主按钮不再有 `:disabled="broadcasting"`（直播中它根本不渲染，禁用态没有意义）；
+- 文案也不再在 `room.start` / `room.stop` 之间切换 —— `room.stop`（"Stop streaming" /
+  "停止直播"）这个 i18n 键现在**界面里已经没有引用**了，键本身保留在两张表里，
+  中英两表仍是 **190 / 190** 对齐（`node .smoke/i18n-check.js` → `ALIGNED`）；
+- 「结束并返回」走 `leaveToHome()`：先 `bv.closeBroadcast()` 停播、再 `stopTransport()`、
+  最后回首页。**直播中仍然有办法把直播停下来**，代价是「停播但留在房间里」这条路没有了。
+
+### 23.3 实测（内容级，不看图）
+
+源码实例 + CDP 9441（`HECATE_ROOM_ID=PLSW1`、`HECATE_WS_PORT=7799`、`HECATE_AUTO_BROADCAST=0`）。
+脚本 `.smoke/plswitch/pl-foot-layout.js`，原始输出 `.smoke/plswitch/out-foot-layout.json`。
+
+**底栏 DOM 顺序**
+
+| 状态 | `.room-foot` 子元素顺序 |
+| --- | --- |
+| 未开播 | `room-start-host` → `room-foot-host` → `btn btn-primary room-foot-action` |
+| 开播中 | `room-start-host` → `room-foot-host` → `btn room-foot-action` |
+
+**① 源切换按钮顺序**（未开播，摄像头源）
+
+- 第一个图标按钮：`title="Local playlist"`、图标 = 播放三角、x=18 / w=34 / right=52；
+- 第二个图标按钮：`title="Camera"`、图标 = 摄像头、x=62 / w=34 / right=96、`is-on`；
+- 摄像头设备下拉：`selectAfterCameraBtn: true`（x=117，紧跟在摄像头按钮 right=96 之后）；
+- 切到轮播源后：`is-on` 落到轮播按钮上，下拉整组消失（`selectPresent: false`）。
+
+**② 动作按钮在最右端**
+
+- 未开播（摄像头源）：按钮 x=679 / right=825，底栏 right=825 → `actionFlushRight: true`，
+  计算样式 `margin-left: 349.484px`（auto 生效）；
+- 轮播源未开播：`margin-left: 312.484px`；轮播开播中：`147.688px`；
+  摄像头开播中：`352.469px` —— 始终右对齐（`actionFlushRight: true`）。
+
+**③ 互斥显示**
+
+- `actionCount` 恒为 **1**（四个快照全是 1），底栏里不会同时出现两个按钮；
+- 未开播：按钮文字 `Start streaming`；
+- 轮播开播后：按钮文字 `End and return`（`btn` 而非 `btn btn-primary`）；
+- 点「结束并返回」→ 回到首页（`backHome: true` / `view: home`），
+  重新进房切回摄像头源开播 → 按钮仍是 `End and return`；
+- **中文界面复核**：未开播 `开始直播`，开播中 `结束并返回`，各 1 个
+  （`.smoke/plswitch/pl-foot-zh.js`）。
+
+**附带确认**：开播中源切换两个按钮仍是 `disabled: true`、`title` 变成
+`Source is locked while streaming`（§21 的约定没被这次重排破坏）。
+
+### 23.4 口径边界（哪些是实测，哪些没测）
+
+**实测**：底栏 DOM 顺序；两个源按钮的左右位置（图标 + title + 坐标）与下拉的位置关系；
+动作按钮右端对齐（矩形 + `margin-left` 计算值）；互斥显示（按钮数量 + 文案，中英文，
+摄像头源与轮播源各测一遍）；点「结束并返回」确实停播并回首页；开播中源按钮仍禁用。
+
+**没测**：
+
+- **没有人工按观感复核**（按钮是否真的"看着在右下角"、间距是否舒服）——
+  判定口径是内容级测量，截图只用来交付给用户肉眼核对；
+- **窄窗口没有复测**（本轮只测了 843 × 900 这一档视口），窄窗口下底栏会换行，
+  动作按钮仍会靠 `margin-left: auto` 贴到行尾，但没有数值断言；
+- 没有重新打包安装包（`dist_electron_v036` 里的 0.3.6 安装包仍然是本轮改动之前的产物）；
+- 截图 `.smoke/plswitch/shot-foot-idle.png`（未开播）、`shot-foot-broadcast.png`（开播中）
+  已生成供人工核对，本轮**没有**逐张目视复核。

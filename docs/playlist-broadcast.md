@@ -2254,3 +2254,125 @@ the chip staying inside the stage and clear of the toolbar in all four
 - Screenshots were captured (`.smoke/plswitch/shot-chip-cam.png`, `shot-chip-pl.png`)
   for a manual look, but they were **not** reviewed image by image this round (the
   criterion is content-level measurement; this model cannot read images).
+
+## 23. Footer rework: source buttons swapped, action button pushed to the right end, start/end shown exclusively (2026-12-30)
+
+### 23.1 Requirement (user's own wording)
+
+> 进入"create a room", 左下 选择摄像头按钮和轮播按钮调换位置; "start streaming" "end and return" 这两个按钮移到右侧, 且不用同时展示 没有开始直播回放显示"start ...", 隐藏"end...". 开始直播轮播后, 隐藏"start...", 显示"end...."
+
+Split into three things:
+
+1. In the source-switch group at the **left** end of the footer, the "camera" and "playlist"
+   icon buttons **swap left/right positions**;
+2. The "Start streaming" and "End and return" buttons **move to the right end** of the footer;
+3. The two buttons are **never shown at the same time**: before going live only "Start ..." is
+   shown; once live (camera source *or* playlist source) "Start ..." is hidden and
+   "End ..." is shown.
+
+### 23.2 Approach
+
+**① Swap the two source icon buttons** (`src/renderer/components/BroadcastVideo.vue`)
+
+Inside the `.foot-src` group teleported to `#room-start-host`, the DOM order of the two icon
+buttons changed from "camera → playlist" to "**playlist → camera**". The camera device
+dropdown (`.foot-select`) stays **immediately after the camera button**: it only exists in
+camera mode, and after the swap it sits closer to the button it belongs to.
+
+**② Move the action buttons to the right end** (`src/renderer/App.vue` +
+`src/renderer/assets/styles.css`)
+
+The DOM order of the footer `.room-foot` is now:
+
+```
+#room-start-host (source group) → #room-foot-host (playlist control / local monitor / audio output) → .room-foot-action (action button)
+```
+
+`.room-foot-action { margin-left: auto; }` pushes the action button to the far right.
+**The auto margin has to live on the button itself** — no permanent spacer element — because
+the two buttons are shown exclusively (only one of them is in the DOM at a time), so a spacer
+would leave a hole when "Start streaming" is replaced by "End and return".
+
+> This also flips one rule from §21: back then the agreed layout was "`#room-foot-host` sits to
+> the **right** of 'End and return'". Now that the action button lives at the right end,
+> `#room-foot-host` sits to its **left**. Code comments and this document were updated.
+
+**③ Show the two buttons exclusively** (`src/renderer/App.vue`)
+
+```html
+<button v-if="!broadcasting" class="btn btn-primary room-foot-action" @click="toggleBroadcast">…Start streaming…</button>
+<button v-else              class="btn room-foot-action"                     @click="leaveToHome">…End and return…</button>
+```
+
+- The main button no longer carries `:disabled="broadcasting"` (it is not rendered while
+  live, so a disabled state would be meaningless);
+- The label no longer flips between `room.start` / `room.stop` — the `room.stop` i18n key
+  ("Stop streaming" / "停止直播") now has **no reference in the UI**; the key itself is kept in
+  both tables, which remain **190 / 190** aligned (`node .smoke/i18n-check.js` → `ALIGNED`);
+- "End and return" runs `leaveToHome()`: it calls `bv.closeBroadcast()` first (stops the
+  stream), then `stopTransport()`, then returns to the home screen. **There is still a way to
+  stop a live broadcast while live** — the price is that "stop but stay in the room" is gone.
+
+### 23.3 Measured (content-level, no image review)
+
+Source instance + CDP 9441 (`HECATE_ROOM_ID=PLSW1`, `HECATE_WS_PORT=7799`,
+`HECATE_AUTO_BROADCAST=0`). Script `.smoke/plswitch/pl-foot-layout.js`, raw output
+`.smoke/plswitch/out-foot-layout.json`.
+
+**Footer DOM order**
+
+| state | children of `.room-foot` |
+| --- | --- |
+| before going live | `room-start-host` → `room-foot-host` → `btn btn-primary room-foot-action` |
+| while live | `room-start-host` → `room-foot-host` → `btn room-foot-action` |
+
+**① Source button order** (idle, camera source)
+
+- first icon button: `title="Local playlist"`, play-triangle icon, x=18 / w=34 / right=52;
+- second icon button: `title="Camera"`, camera icon, x=62 / w=34 / right=96, `is-on`;
+- camera device dropdown: `selectAfterCameraBtn: true` (x=117, right after the camera
+  button whose right edge is 96);
+- after switching to the playlist source: `is-on` moves to the playlist button and the
+  dropdown disappears entirely (`selectPresent: false`).
+
+**② The action button sits at the right end**
+
+- idle (camera source): button x=679 / right=825, footer right=825 → `actionFlushRight: true`,
+  computed `margin-left: 349.484px` (auto in effect);
+- idle in playlist mode: `margin-left: 312.484px`; playlist live: `147.688px`;
+  camera live: `352.469px` — right-aligned in every case (`actionFlushRight: true`).
+
+**③ Exclusive display**
+
+- `actionCount` is **1** in all four snapshots — the two buttons never coexist;
+- idle: button label `Start streaming`;
+- playlist live: button label `End and return` (class `btn`, not `btn btn-primary`);
+- clicking "End and return" returns to the home screen (`backHome: true` / `view: home`);
+  re-entering the room, switching back to the camera source and going live again still shows
+  `End and return`;
+- **Chinese UI re-check**: idle `开始直播`, live `结束并返回`, one button each
+  (`.smoke/plswitch/pl-foot-zh.js`).
+
+**Also confirmed**: while live, both source buttons are still `disabled: true` with
+`title="Source is locked while streaming"` — the §21 rule survived the rework.
+
+### 23.4 Scope of the evidence (what was measured, what was not)
+
+**Measured**: footer DOM order; left/right positions of the two source buttons (icon + title +
+coordinates) and the dropdown's position relative to them; right-end alignment of the action
+button (rect + computed `margin-left`); exclusive display (button count + label, in both
+languages, for camera and playlist sources); clicking "End and return" really stops the
+broadcast and returns home; source buttons still disabled while live.
+
+**Not measured**:
+
+- **No human visual review** (does the button really "look" bottom-right, are the gaps
+  comfortable?) — the criterion here is content-level measurement; the screenshots are only
+  handed to the user for eyeballing;
+- **No narrow-window re-check** (only the 843 × 900 viewport was measured). The footer wraps
+  at narrow widths and the action button still lands at the end of its line thanks to
+  `margin-left: auto`, but there is no numeric assertion for that case;
+- the installer was not rebuilt (the 0.3.6 package in `dist_electron_v036` still predates
+  this round);
+- screenshots `.smoke/plswitch/shot-foot-idle.png` (idle) and `shot-foot-broadcast.png`
+  (live) were generated for human review but **not** inspected one by one in this round.
