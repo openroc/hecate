@@ -2699,3 +2699,162 @@ the viewer side behaves the same; the maximize button icon flips.
 - multiple monitors / hot-plugging a second screen were not tested;
 - the installer was not rebuilt (the 0.3.6 package in `dist_electron_v036` still predates
   this round and the previous ones).
+## 26. True fullscreen keeps only the lower-left Restore button; every other stage overlay is hidden (white-edge fix in the light theme)
+
+### 26.1 Requirement
+
+§25 made fullscreen "fullscreen the picture only", but the overlays floating on the
+picture were still there: the mute button, the bitrate / peers chips, the top-left
+"current source" chip, the top-right channel-id chip, the peer panel and the
+playlist panel.
+
+The rule for this section: **in fullscreen, keep only one Restore button in the
+lower-left corner of the picture; hide every other overlay on the picture**.
+
+Along with it, a bug the user reported is fixed: **a white edge appears after
+maximizing in the light theme**.
+
+### 26.2 Implementation (why CSS `:fullscreen`)
+
+The fullscreen element is `.stage` (conclusion of §25), and all of these overlays
+are **children of `.stage`**, so a single `.stage:fullscreen …` rule covers them.
+The publisher side and the viewer side share the same rule, and **not a single
+line of component logic changed**.
+
+Two prerequisites had to be solid first:
+
+1. **The mute button needs a stable class name.** It only had `.stage-btn` plus a
+   conditional class `is-off` (which is present only while muted), so it could not
+   be addressed reliably. `.stage-btn-mute` was added; the maximize / restore
+   button got `.stage-btn-max` (in fullscreen it is the only way out, so it has to
+   be addressable precisely).
+2. **`:fullscreen` matches the fullscreen element itself**, i.e. `.stage`. Hiding
+   descendants therefore has to be written as "`.stage:fullscreen` + a descendant
+   selector"; `:fullscreen .stage-bar-right` would never match.
+
+What is hidden and what is kept:
+
+| Overlay | Handling in fullscreen |
+| --- | --- |
+| `.stage-btn-mute` mute button (viewer side only) | hidden |
+| `.stage-bar-right` bitrate / peers / silent-alert chips | hidden |
+| `.stage-tl` top-left "current source" chip | hidden |
+| `.stage-tr` top-right channel-id chip | hidden |
+| `.stage-peer-panel` peer panel | hidden |
+| `.pl-panel` / `.pl-panel-live` playlist panels | hidden |
+| the gradient background of `.stage-bar` (a black band across the bottom) | removed |
+| `.stage-btn-max` restore button (lower-left of the picture) | **kept** — the only exit in fullscreen |
+| `.stage-empty` empty-state hint ("no picture yet") | **kept** |
+
+Why `.stage-empty` is kept: it is a content hint rather than interface chrome,
+and during normal viewing it does not exist at all (`showEmpty` is true only
+while there is no stream). Keeping it avoids a black screen that looks like a
+frozen application.
+
+### 26.3 Cause and fix of the white edge in the light theme
+
+**Cause**: `.stage` normally carries `border: 1px solid var(--border)` and
+`border-radius: var(--radius-lg)`. The border colour follows the theme — in the
+light theme `--border` is `#e7e7e3` (almost white). In fullscreen `.stage` fills
+the whole screen, so that 1px light outline is drawn right at the four edges of
+the display: that is the "white edge" the user saw. The rounded corners cut the
+four corners away, and what shows through there is Chromium's `::backdrop`.
+
+**Fix**: in fullscreen, drop `border` and `border-radius`, and pin `::backdrop`
+to black as well (in the light theme the `body` background is `rgb(251,251,250)`,
+so a visible backdrop is a white ring).
+
+**Evidence** (`.smoke/plswitch/pl-fs-edge.js`, decoding the PNG and reading the
+real pixels):
+
+| Sample point | Before the fix (light theme) | After the fix |
+| --- | --- | --- |
+| top edge (1280, 0) | **(231, 231, 227)** ← light outline | (0, 0, 0) |
+| left edge (0, 720) | **(231, 231, 227)** ← light outline | (0, 0, 0) |
+| bottom-right corner (2559, 1439) | (0, 0, 0) | (0, 0, 0) |
+| computed `border` of `.stage` | `1px solid rgb(231, 231, 227)` | `0px none` |
+| computed `radius` of `.stage` | `14px` | `0px` |
+
+After the fix, **all 19 edge sample points** (four corners + four edges +
+centre) of the 2560×1440 fullscreen are `(0, 0, 0)`, and the list of non-black
+sample points is empty. The dark theme shows no regression either.
+
+### 26.4 Content-level measurements (publisher + viewer × dark / light)
+
+Script: `.smoke/plswitch/pl-fs-clean.js` (enter fullscreen → assert the computed
+style and visible rectangle of every overlay → take a fullscreen screenshot →
+real mouse click on the Restore button → assert that fullscreen was left).
+
+**Publisher side (9441, broadcasting, peer panel expanded)**:
+
+| Item | Before fullscreen | After fullscreen |
+| --- | --- | --- |
+| `document.fullscreenElement` | null | `stage` |
+| viewport | 1200 × 900 | **2560 × 1440** |
+| `.stage` background / gradient under `.stage-bar` | `rgb(13,15,18)` / gradient present | `rgb(0,0,0)` / **none** |
+| `.stage-bar-right` chip group | `display: flex`, visible rectangle | **`display: none`**, rectangle 0×0 |
+| `.stage-tl` top-left chip | `display: flex`, visible rectangle | **`display: none`**, rectangle 0×0 |
+| `.stage-tr` top-right chip | `display: flex`, visible rectangle | **`display: none`**, rectangle 0×0 |
+| `.stage-peer-panel` | `display: block`, 400×105 | **`display: none`**, rectangle 0×0 |
+| restore button | title `Maximize`, (31,761) | title `Restore`, **(12,1398)** lower-left, `display: flex`, visible rectangle |
+
+**Viewer side (9442, peer panel expanded)**: additionally covers the mute button
+that only exists on the viewer side — before fullscreen `.stage-btn-mute` is
+`display: flex` at (31,761), in fullscreen it is **`display: none`**, rectangle
+0×0.
+
+**Restore button click leaves fullscreen**: a real mouse click at (27, 1413)
+inside fullscreen → `fullscreenElement: null`, the viewport returns to
+1200×900, the overlays come back (chip group `flex`, peer panel `block`).
+
+**Light theme re-run**: one pass each on the publisher and the viewer side —
+all overlays again `display: none`, the restore button again lands in the
+lower-left corner at (12,1398) and clicking it leaves fullscreen; the edge
+pixels are all black.
+
+**Full enumeration of the visible elements in fullscreen**
+(`.smoke/plswitch/pl-fs-only.js`): instead of checking named selectors one by
+one, every descendant of the fullscreen element is enumerated and filtered by
+"computed style is visible and the rectangle is not empty":
+
+| Side | Visible elements in fullscreen |
+| --- | --- |
+| viewer (9442) | `video` (2560×1440), `.stage-bar` (its only visible child is the restore button), the restore button (12,1398) 30×30 and its icon |
+| publisher (9441) | the same, plus `.stage-empty` ("Camera is off") with its icon and text — the empty state, which only exists while there is no stream |
+
+So the *only* interface element left on the picture is the Restore button; the
+remaining visible nodes are the video itself and, when there is no stream, the
+empty-state content.
+
+The playlist panels are inside `.stage` in the template (`.pl-panel` and
+`.pl-panel-live` are siblings of `.stage-peer-panel`), so the
+`.stage:fullscreen .pl-panel, .stage:fullscreen .pl-panel-live` rule does apply
+to them.
+
+### 26.5 Boundaries of the claim (what was measured, what was not)
+
+**Measured**: in fullscreen every named overlay has computed `display: none` and
+no visible rectangle (publisher + viewer, dark + light); the enumeration of all
+visible descendants of the fullscreen element leaves only the Restore button as
+interface chrome; the Restore button sits in the lower-left corner in fullscreen,
+is visible, is clickable, and clicking it leaves fullscreen; `border` / `radius`
+of `.stage` are zeroed in fullscreen; the edge pixels of the light theme changed
+from `(231,231,227)` to `(0,0,0)`; the dark theme shows no regression.
+
+**Not measured**:
+
+- **No manual visual review** (how the picture looks in fullscreen, how the
+  Restore button looks) — the screenshots
+  `.smoke/plswitch/fs-clean-light-fullscreen.png` etc. are handed to the user for
+  eyeball verification, **they were not reviewed one by one**;
+- with the mute button hidden in fullscreen, how to mute was not verified (clicking
+  the picture itself toggles mute, that path was not specifically tested);
+- with the peer panel hidden in fullscreen, how to inspect the peer list again was
+  not verified;
+- the hiding of the playlist panels (`.pl-panel` / `.pl-panel-live`) in fullscreen
+  is guaranteed at the CSS-rule level, but it was **not measured separately in a
+  "playlist source + panel expanded" state** (the instances measured in this
+  round use the camera source);
+- multi-monitor / hot-plug of a second display was not tested;
+- no installer was rebuilt (`dist_electron_v036` still holds a 0.3.6 package that
+  predates this round and the earlier rounds).
