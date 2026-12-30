@@ -459,16 +459,69 @@ input[type='number'] {
 
 /* 真全屏（Fullscreen API）：只把画面舞台（.stage）铺满整屏。
    标题栏、底栏、顶栏都不在 fullscreen 元素里 → 全屏时它们不显示，
-   画面之外的部分是纯黑。 */
+   画面之外的部分是纯黑。
+
+   border / border-radius 必须一起去掉：
+   .stage 平时带 1px 边框和圆角（--radius-lg），那条边框的颜色跟着主题走 ——
+   浅色主题下 --border 是 #e7e7e3（近乎白），全屏时它就变成一圈贴在
+   屏幕四周的白色描边（实测：上边 (1280,0) 采样 = rgb(231,231,227)）。
+   圆角同理：四角被切掉，露出来的是 Chromium 的 ::backdrop。 */
 .stage:fullscreen {
   background: #000;
   width: 100%;
   height: 100%;
+  border: 0;
+  border-radius: 0;
 }
 
 /* 全屏时视频的留白边（letterbox）也是纯黑 */
 .stage:fullscreen video {
   background: #000;
+}
+
+/* 全屏元素的 backdrop 同样钉成黑色：
+   浅色主题下 body 背景是 rgb(251,251,250)，backdrop 一旦透出来就是一圈白。 */
+.stage:fullscreen::backdrop {
+  background: #000;
+}
+
+/* 全屏：只保留画面左下角的「还原」按钮，其余画面浮层全部隐藏。
+
+   为什么用 CSS 的 :fullscreen 而不是在组件里加状态：
+   全屏元素就是 .stage（见上面两条规则），这些浮层全是它的子元素，
+   一条选择器就能盖住，主播端和观众端也不用各写一遍逻辑。
+   注意 :fullscreen 只匹配「全屏元素自己」（.stage），
+   所以得写成「.stage:fullscreen + 子孙选择器」的形式。
+
+   隐藏清单：
+     · .stage-btn-mute    静音按钮（只有观众端有）
+     · .stage-bar-right  码率 / peers / 静音告警那一组芯片
+     · .stage-tl         左上角「当前源信息」芯片
+     · .stage-tr         右上角频道 id 芯片
+     · .stage-peer-panel peer 面板
+     · .pl-panel / .pl-panel-live  轮播目录面板（开播前 / 开播中）
+
+   保留：
+     · .stage-btn-max    还原按钮（画面左下角）—— 全屏唯一的出口
+     · .stage-empty      空状态提示（「还没收到画面」那行）
+                         它是内容提示而不是界面 chrome，而且正常观看时
+                         根本不存在（showEmpty 只在没流时为真），
+                         留着免得全屏下黑屏一片让人以为程序卡死。
+
+   .stage-bar 自己的渐变底也一起去掉：它是一条横在画面底部的黑带，
+   留着就跟「画面上只留一颗按钮」的诉求对不上。 */
+.stage:fullscreen .stage-btn-mute,
+.stage:fullscreen .stage-bar-right,
+.stage:fullscreen .stage-tl,
+.stage:fullscreen .stage-tr,
+.stage:fullscreen .stage-peer-panel,
+.stage:fullscreen .pl-panel,
+.stage:fullscreen .pl-panel-live {
+  display: none;
+}
+
+.stage:fullscreen .stage-bar {
+  background: none;
 }
 
 .room-head {

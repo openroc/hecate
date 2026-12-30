@@ -24,19 +24,30 @@
 
       <!-- 画面浮层工具条 -->
       <div class="stage-bar">
+        <!--
+          静音按钮只在观众端有（主播端预览必须静音，避免啸叫）。
+          class="stage-btn stage-btn-mute" 里的 stage-btn-mute 是给全屏用的：
+          真全屏时只保留「还原」按钮，这颗静音按钮要整颗藏掉。
+          不能靠按钮顺序或 is-off（只有静音时才有）来定位它。
+        -->
         <button
           v-if="mode === 'client'"
           type="button"
-          class="stage-btn"
+          class="stage-btn stage-btn-mute"
           :class="{ 'is-off': muted }"
           :title="muted ? t('bv.unmute') : t('bv.mute')"
           @click="toggleMute"
         >
           <AppIcon :name="muted ? 'volume-off' : 'volume'" size="sm" />
         </button>
+        <!--
+          放大 / 还原按钮：全屏时它是画面上唯一的出口，必须留着。
+          stage-btn-max 让全屏样式能精确地认出它（见 styles.css 里的
+          「全屏：只留还原按钮」一段）。
+        -->
         <button
           type="button"
-          class="stage-btn"
+          class="stage-btn stage-btn-max"
           :title="maximized ? t('bv.restore') : t('bv.maximize')"
           @click="$emit('toggle-max')"
         >
