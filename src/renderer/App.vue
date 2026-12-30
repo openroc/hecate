@@ -123,35 +123,45 @@
 
         <div class="room-foot">
           <!--
-            开播前的源切换控件落点（摄像头 / 选择摄像头 / 选择轮播）。
-            BroadcastVideo 用 <Teleport defer> 把它们搬到这里，
-            排在「开始/停止直播」按钮的**左侧**（用户要求）。
+            底栏左端：源切换控件（轮播按钮 → 摄像头按钮 → 摄像头设备下拉）。
+            BroadcastVideo 用 <Teleport defer> 把它们搬到这里。
             defer 必需：底栏在 DOM 里排在 BroadcastVideo 后面。
           -->
           <span id="room-start-host" class="room-foot-host room-foot-host-start"></span>
 
+          <!--
+            底栏中段：轮播控制开关、本机监听开关、音频输出设备下拉。
+            它们的状态全在 BroadcastVideo 里，所以那边用 <Teleport defer>
+            把控件直接搬到这里（而不是把状态上抛到 App.vue）。
+          -->
+          <span id="room-foot-host" class="room-foot-host"></span>
+
+          <!--
+            底栏右端的动作按钮（用户要求「移到右侧」）：
+            两个按钮**不同时出现** —— 未开播只显示「开始直播」，
+            开播后（摄像头源或轮播源都算）隐藏「开始直播」、显示「结束并返回」。
+            「结束并返回」走 leaveToHome()，会先 closeBroadcast() 停播再回首页，
+            所以开播状态下仍然有办法把直播停下来。
+          -->
           <button
+            v-if="!broadcasting"
             type="button"
-            class="btn btn-primary"
+            class="btn btn-primary room-foot-action"
             @click="toggleBroadcast"
-            :disabled="broadcasting"
           >
-            <AppIcon :name="broadcasting ? 'stop' : 'camera'" size="sm" />
-            <span>{{ broadcasting ? t('room.stop') : t('room.start') }}</span>
+            <AppIcon name="camera" size="sm" />
+            <span>{{ t('room.start') }}</span>
           </button>
 
-          <button type="button" class="btn" @click="leaveToHome">
+          <button
+            v-else
+            type="button"
+            class="btn room-foot-action"
+            @click="leaveToHome"
+          >
             <AppIcon name="power" size="sm" />
             <span>{{ t('room.end') }}</span>
           </button>
-
-          <!--
-            底栏控件的落点：轮播控制开关、本机监听开关、音频输出设备下拉。
-            它们的状态全在 BroadcastVideo 里，所以那边用 <Teleport defer>
-            把控件直接搬到这里（而不是把状态上抛到 App.vue）。
-            必须排在「结束并返回」之后 —— 用户要求它们在这个按钮的右侧。
-          -->
-          <span id="room-foot-host" class="room-foot-host"></span>
         </div>
       </section>
 

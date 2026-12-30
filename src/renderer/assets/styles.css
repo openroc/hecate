@@ -656,14 +656,22 @@ input[type='number'] {
   height: var(--foot-h);
 }
 
-/* Teleport 落点：BroadcastVideo 把底栏控件传送到这里，
-   排在「结束并返回」按钮的右侧。 */
+/* Teleport 落点：BroadcastVideo 把底栏控件传送到这里。
+   底栏从左到右：源切换组 → 轮播控制/本机监听/音频输出 → 右端的动作按钮
+   （开始直播 / 结束并返回，两者互斥显示）。 */
 .room-foot-host {
   display: flex;
   align-items: center;
   gap: 10px;
   min-width: 0;
   flex-wrap: wrap;
+}
+
+/* 右端的动作按钮：靠 auto 外边距把它顶到底栏最右端。
+   未开播时是「开始直播」，开播后换成「结束并返回」，两个按钮不同时出现，
+   所以 auto 边距要挂在按钮自己身上，而不是某个一直存在的占位元素上。 */
+.room-foot-action {
+  margin-left: auto;
 }
 
 /* ---------------------------------------------------------------- 输入 */

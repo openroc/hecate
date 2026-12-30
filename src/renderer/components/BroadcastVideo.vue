@@ -206,7 +206,7 @@
         所以切换不能「调一次就完事」，见 switchPlaylistTo() 的重发 + 轮询。
 
         面板的标题/开关按钮**不在面板里** —— 它被移到了应用底栏
-        「结束并返回」的右侧（见下面的 Teleport），
+        中段（见下面的 Teleport），
         这里只留内容：提示 + 正在播 + 跳过 + 文件列表。
       -->
       <div
@@ -250,7 +250,7 @@
           · 「轮播控制」开关和「本机监听 + 音频输出设备」的状态、事件全在
             BroadcastVideo 里（playlistPanelOpen / sinkDeviceId / audioOutputs …）；
           · 搬到 App.vue 要把十几项状态和四五个事件来回倒，收益只是换个渲染位置；
-          · Teleport 让控件**物理上**待在底栏（排版跟「结束并返回」一致），
+          · Teleport 让控件**物理上**待在底栏（排版跟「开始直播」一致），
             状态和事件原地不动。
 
         defer 是必须的：底栏那个容器在 DOM 里排在 BroadcastVideo 后面，
@@ -265,7 +265,8 @@
       <!--
         开播前的源切换控件：摄像头 / 选择摄像头 / 选择轮播。
 
-        原来这组在画面左下角的工具条里，用户要求挪到底栏「开始直播」按钮的**左侧**：
+        原来这组在画面左下角的工具条里，用户要求挪到底栏**左端**
+        （源切换组在左、动作按钮在右，两头分开）：
         换源和开播是开播前最常做的两步，放在同一处一眼可见。
 
         为什么用 Teleport 而不是把状态搬到 App.vue：
@@ -279,9 +280,9 @@
         为什么只有开播前能切：MediaRecorder 在 recorder.start() 时就绑定了轨道集合，
         没有 replaceTrack 这类 API，换源只能停掉重建 recorder —— 那会打断分片的
         连续性，观众端会花屏。所以开播后这组按钮**保留但禁用**（标题改成
-        「直播中不能切换源」）：控件如果直接消失，紧挨着它的「开始/停止直播」
-        按钮会在开播瞬间横向跳一下；保留禁用态既守住了「直播中不能换源」，
-        也让主按钮的位置纹丝不动。
+        「直播中不能切换源」）：控件如果直接消失，底栏左端会在开播瞬间空出一块，
+        其它控件整体右移；保留禁用态既守住了「直播中不能换源」，
+        也让底栏的排布纹丝不动。
         轮播源**完全不调用 getUserMedia**，所以用它开播不需要摄像头权限。
 
         为什么点开才去拿摄像头 label：Chromium 在摄像头权限授予前不给 label
@@ -290,17 +291,12 @@
       -->
       <Teleport v-if="mode === 'server'" defer to="#room-start-host">
         <div class="foot-src">
-          <button
-            type="button"
-            class="btn btn-icon foot-ctl-btn"
-            :class="{ 'is-on': sourceMode === 'camera' }"
-            :title="isBroadcast ? t('bv.sourceLocked') : t('bv.sourceCamera')"
-            :disabled="isBroadcast"
-            @click="setSourceMode('camera')"
-          >
-            <AppIcon name="camera" size="sm" />
-          </button>
-
+          <!--
+            两个图标按钮的左右顺序：**轮播在前、摄像头在后**。
+            用户要求把「选择摄像头」和「轮播」调换位置（原来摄像头在前）。
+            摄像头设备下拉仍然紧跟在摄像头按钮后面 —— 它只在摄像头源下出现，
+            挨着摄像头按钮才读得出「这个下拉选的是哪个源」。
+          -->
           <button
             type="button"
             class="btn btn-icon foot-ctl-btn"
@@ -310,6 +306,17 @@
             @click="setSourceMode('playlist')"
           >
             <AppIcon name="play" size="sm" />
+          </button>
+
+          <button
+            type="button"
+            class="btn btn-icon foot-ctl-btn"
+            :class="{ 'is-on': sourceMode === 'camera' }"
+            :title="isBroadcast ? t('bv.sourceLocked') : t('bv.sourceCamera')"
+            :disabled="isBroadcast"
+            @click="setSourceMode('camera')"
+          >
+            <AppIcon name="camera" size="sm" />
           </button>
 
           <label
@@ -2598,9 +2605,9 @@ export default {
 
 /* ---------------------------------------------------------------- 底栏控件
    轮播控制开关 / 本机监听开关 / 音频输出设备下拉。
-   它们通过 <Teleport defer> 挂在 App.vue 的 .room-foot 里（排在「结束并返回」右侧），
+   它们通过 <Teleport defer> 挂在 App.vue 的 .room-foot 里（排在右端动作按钮的左侧），
    高度统一走 --foot-h（定义在 styles.css 的 .room-foot 上，会继承下来），
-   和「开始/停止直播」「结束并返回」按钮一样高。 */
+   和「开始直播」「结束并返回」按钮一样高。 */
 .foot-ctl {
     display: flex;
     align-items: center;
