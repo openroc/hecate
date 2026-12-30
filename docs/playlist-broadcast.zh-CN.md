@@ -1864,3 +1864,84 @@ err.playlistSwitchFailed
 - 没有重新打包安装包（`dist_electron_v036` 里的 0.3.6 安装包是**这次改动之前**的产物）。
 - 截图已生成（`.smoke/plswitch/shot-foot.png`、`shot-full.png`）供人工核对，
   但本轮**没有**逐张目视复核（判定口径是内容级测量，本模型读不了图）。
+
+## 22. 播放区域的摄像头名挪到左上角，左上角改成统一的「当前源信息」芯片（2026-12-30）
+
+### 22.1 需求
+
+播放区域（画面工具条右侧那组芯片）里的 "Full HD webcam (1bcf:2283)" 挪到**左上角**；
+左上角原来那枚「正在播：xxx」芯片改成**统一的当前源信息**芯片 ——
+摄像头直播时显示摄像头信息，轮播时显示轮播当前的信息。
+
+### 22.2 做法
+
+- 删掉 `.stage-bar-right` 里那枚摄像头名芯片（`<span class="stage-chip">{{ cameraName }}</span>`）；
+- `.stage-tl`（画面左上角）里原来的「正在播」芯片换成统一芯片，渲染条件与文案
+  都由新 computed `sourceChip` 决定：
+
+  | 源 | 芯片图标 | 芯片文字 | title |
+  | --- | --- | --- | --- |
+  | 摄像头直播 | `camera` | 实际在用的摄像头名 | 同文字 |
+  | 轮播直播 | `play` | `bv.playlistNowPlaying`（本地化「正在播：{name}」/ "Now playing: {name}") | 同文字 |
+
+  摄像头名取 `cameraName`（真正在采集的那台设备的 label，降级回默认设备时也如实显示）；
+  轮播取 `playlistNowPlaying`（`onFileChange` 里赋值，切文件时自动跟着变）；
+- 新增 computed `sourceChip`：只在**主播端且直播中**返回内容，其余情况返回 `null`
+  （不开播时画面上还没有「在播的是什么」可言）；
+- 新增 CSS `.stage-chip-src`（inline-flex + gap 5px）与 `.stage-chip-src-text`
+  （`min-width:0` + ellipsis）。`.stage-chip` 本身不是 flex 容器，截断必须落在文字节点上，
+  否则长文件名会把芯片顶开；
+- **没有新增 i18n 键**：轮播前缀复用既有的 `bv.playlistNowPlaying`，中英两表仍是
+  **190 / 190** 对齐（`node .smoke/i18n-check.js` → `ALIGNED`）。
+
+### 22.3 实测（内容级，不看图）
+
+源码实例 + CDP 9441（`HECATE_ROOM_ID=PLSW1`、`HECATE_WS_PORT=7799`、`HECATE_AUTO_BROADCAST=0`）。
+
+**摄像头直播**（真实进房 → 点「开始直播」）：
+
+- 芯片 class = `stage-chip stage-chip-src`，文字 `Full HD webcam (1bcf:2283)`，
+  title 同文字，图标 SVG = 摄像头（`<rect x="2" y="6" width="13" height="12" rx="2">…`）；
+- 位置 x=31 / y=135（舞台左上角，`stage.x=18`、`stage.y=127`），
+  宽 202 × 高 25，`atTopLeft: true`；
+- **工具条右侧那组芯片里已经没有摄像头名**：剩下的只有
+  `Out 0 bps` / `Peers 1`，`barRightHasCameraName: false`。
+
+**轮播直播**（重载后切「本地轮播」→ 填目录 `.smoke/plswitch/media`（3 个 mp4）→ 开播）：
+
+- 芯片文字 `Now playing: a.mp4`（英文）/ `正在播：a.mp4`（中文），title 同文字，
+  图标 SVG = 播放三角（`<path d="M7 4.5v15l12-7.5z">`）；
+- 位置 x=31 / y=135，宽 116 × 高 25（中文）/ 152 × 25（英文），
+  `atTopLeft: true`；
+- 轮播面板里的 `.pl-now-name` 同时显示 `Now playing: a.mp4` / `正在播：a.mp4`，
+  两处一致；
+- 工具条右侧仍然只剩 `Out 0 bps · Source 1.69 Mbps` / `Peers 1`。
+
+**主题与窗口宽度矩阵**（宽 1074 / 窄 520 × 暗色 / 亮色，共 4 组）：
+
+- 四组芯片都在场，文字都是 `正在播：a.mp4`；
+- `insideStage: true`（芯片矩形完全在舞台内），`chipRight=147 < stageRight=502`（窄档）；
+- `overlapsStageBar: false`（不压底部工具条）；
+- 亮/暗两档计算样式一致：`color: rgb(255,255,255)`、`background: rgba(0,0,0,0.45)`、
+  `border-color: rgba(255,255,255,0.28)` —— 这是 `.stage-corner .stage-chip` 的既有底衬
+  （压在画面上的信息芯片要压一层深底才看得清），本次没有改。
+
+### 22.4 口径边界（哪些是实测，哪些没测）
+
+**实测**：两种源模式下芯片的文字 / title / 图标 / 坐标 / 尺寸；
+左上角定位判定；工具条右侧不再出现摄像头名；
+四种（宽 / 窄 × 暗 / 亮）组合下芯片都在舞台内、不压工具条；
+中英文文案（`Now playing: a.mp4` / `正在播：a.mp4`）。
+
+**没测**：
+
+- **观众端没有复测** —— `sourceChip` 对 `mode !== 'server'` 直接返回 `null`，
+  这是代码层判断，未在本轮实测；
+- **没有人工按观感复核**（芯片与画面内容的对比度、hover 观感）；
+- 窄窗口（520px）是 **CDP 视口模拟**（`Emulation.setDeviceMetricsOverride`），
+  **不是**真的把 Electron 窗口拖窄；
+- 摄像头名极长时的截断（ellipsis）只做了样式层断言，没有用超长设备名实测；
+- Windows 显示缩放（125% / 150%）下的 1px 错位没测；
+- 没有重新打包安装包（`dist_electron_v036` 里的 0.3.6 安装包仍然是本轮改动之前的产物）；
+- 截图已生成（`.smoke/plswitch/shot-chip-cam.png`、`shot-chip-pl.png`）供人工核对，
+  但本轮**没有**逐张目视复核（判定口径是内容级测量，本模型读不了图）。

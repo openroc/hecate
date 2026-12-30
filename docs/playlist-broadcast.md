@@ -2137,3 +2137,100 @@ with the primary button not moving, and both languages' strings.
 - Screenshots were captured (`.smoke/plswitch/shot-foot.png`, `shot-full.png`) for a manual
   look, but they were **not** reviewed image by image this round (the criterion is
   content-level measurement; this model cannot read images).
+
+## 22. The camera name moved to the top-left; the top-left corner is now one unified "current source" chip (2026-12-30)
+
+### 22.1 Requirement
+
+The "Full HD webcam (1bcf:2283)" chip in the playback area (in the group on the right of
+the stage toolbar) moves to the **top-left corner**; the chip that used to sit there
+("Now playing: …") becomes a **unified current-source chip** — it shows the camera
+information while the camera is live, and the current playlist information while a
+playlist is live.
+
+### 22.2 Approach
+
+- The camera-name chip in `.stage-bar-right`
+  (`<span class="stage-chip">{{ cameraName }}</span>`) is deleted;
+- the "now playing" chip in `.stage-tl` (the top-left corner of the picture) is replaced
+  by the unified chip, whose condition and text both come from the new computed
+  `sourceChip`:
+
+  | Source | Icon | Chip text | title |
+  | --- | --- | --- | --- |
+  | camera live | `camera` | the camera actually in use | same text |
+  | playlist live | `play` | `bv.playlistNowPlaying` (localized "Now playing: {name}") | same text |
+
+  The camera name comes from `cameraName` (the label of the device really capturing —
+  shown truthfully even when the app fell back to the default device); the playlist text
+  comes from `playlistNowPlaying` (assigned in `onFileChange`, so it follows the file
+  being played);
+- the new computed `sourceChip` returns content **only on the broadcaster side while
+  broadcasting**, and `null` otherwise (before going live there is no "what is playing"
+  to report);
+- new CSS `.stage-chip-src` (inline-flex, gap 5px) and `.stage-chip-src-text`
+  (`min-width:0` + ellipsis). `.stage-chip` itself is not a flex container, so the
+  truncation has to live on the text node — otherwise a long file name pushes the chip
+  open;
+- **no new i18n key**: the playlist prefix reuses the existing `bv.playlistNowPlaying`,
+  so both tables stay **190 / 190** aligned (`node .smoke/i18n-check.js` → `ALIGNED`).
+
+### 22.3 Measured (content-level, no image review)
+
+Source instance + CDP 9441 (`HECATE_ROOM_ID=PLSW1`, `HECATE_WS_PORT=7799`,
+`HECATE_AUTO_BROADCAST=0`).
+
+**Camera live** (real room entry → click "Start streaming"):
+
+- chip class = `stage-chip stage-chip-src`, text `Full HD webcam (1bcf:2283)`,
+  same text as title, icon SVG = camera (`<rect x="2" y="6" width="13" height="12" rx="2">…`);
+- position x=31 / y=135 (top-left of the stage; `stage.x=18`, `stage.y=127`),
+  202 × 25 px, `atTopLeft: true`;
+- **the camera name is gone from the toolbar group**: only `Out 0 bps` and `Peers 1`
+  remain, `barRightHasCameraName: false`.
+
+**Playlist live** (reload → switch to *Local playlist* → set the directory
+`.smoke/plswitch/media` (3 mp4 files) → start broadcasting):
+
+- chip text `Now playing: a.mp4` (English) / `正在播：a.mp4` (Chinese), same text as
+  title, icon SVG = play triangle (`<path d="M7 4.5v15l12-7.5z">`);
+- position x=31 / y=135, 116 × 25 px (Chinese) / 152 × 25 px (English),
+  `atTopLeft: true`;
+- the playlist panel's `.pl-now-name` shows the same "Now playing: a.mp4" /
+  `正在播：a.mp4` — the two agree;
+- the toolbar group still holds only `Out 0 bps · Source 1.69 Mbps` and `Peers 1`.
+
+**Theme and viewport matrix** (wide 1074 / narrow 520 × dark / light, 4 samples):
+
+- the chip is present in all four, text `正在播：a.mp4` throughout;
+- `insideStage: true` (the chip rectangle is fully inside the stage),
+  `chipRight=147 < stageRight=502` in the narrow sample;
+- `overlapsStageBar: false` (it does not cover the bottom toolbar);
+- light and dark compute to the same styles: `color: rgb(255,255,255)`,
+  `background: rgba(0,0,0,0.45)`, `border-color: rgba(255,255,255,0.28)` — that is the
+  existing `.stage-corner .stage-chip` backing (a chip floating over the picture needs a
+  dark backing to stay legible); nothing about it changed here.
+
+### 22.4 Scope of the evidence (what was measured, what was not)
+
+**Measured**: the chip's text / title / icon / coordinates / size in both source modes;
+the top-left placement verdict; the camera name no longer appearing in the toolbar group;
+the chip staying inside the stage and clear of the toolbar in all four
+(wide / narrow × dark / light) combinations; the English and Chinese strings.
+
+**Not measured**:
+
+- **the viewer side was not re-tested** — `sourceChip` returns `null` for
+  `mode !== 'server'`; that is a code-level reading, not measured this round;
+- **no visual review by eye** (chip-to-picture contrast, hover appearance);
+- the narrow window (520px) is a **CDP viewport emulation**
+  (`Emulation.setDeviceMetricsOverride`), **not** an actually narrowed Electron window;
+- the ellipsis for a very long camera name was asserted at the style level only; no
+  super-long device name was tried;
+- Display scaling (Windows 125% / 150%) and any resulting 1px misalignment were not
+  measured;
+- the installer was **not** rebuilt (`dist_electron_v036` still holds the 0.3.6 build from
+  *before* this change);
+- Screenshots were captured (`.smoke/plswitch/shot-chip-cam.png`, `shot-chip-pl.png`)
+  for a manual look, but they were **not** reviewed image by image this round (the
+  criterion is content-level measurement; this model cannot read images).
