@@ -2663,12 +2663,26 @@ The camera is 600×300 (2:1) while the screen is 16:9, so `object-fit: contain` 
 about 80 px of black bar top and bottom — the row-band sampling matches that geometry, and
 **no row of UI chrome appears** (header / footer / top bar are all absent from the shot).
 
+**Addendum 1: clicking the "restore" button inside fullscreen exits it**
+(`.smoke/plswitch/pl-fs-restore.js`): once fullscreen, the restore button sits at
+(28, 1412) (bottom-left of the picture); a real mouse click on it → `fullscreenElement:
+null`, viewport back to 1200×900. So there are **two** ways out of fullscreen: Esc and
+the restore button in the picture overlay.
+
+**Addendum 2: the viewer side (watch view) behaves the same**
+(`.smoke/plswitch/start-watch.ps1` starts an instance on 9442 that joins PLSW1): the
+fullscreen element is `stage` there too, the header / footer / top bar are not inside it,
+the background is `rgb(0, 0, 0)`, and Esc exits normally. (That instance's viewport
+measures 2203×1440 because its own DevTools panel is docked on the right — the same
+gotcha as in §24.2.)
+
 ### 25.4 Scope of the evidence (what was measured, what was not)
 
 **Measured**: the fullscreen element is `.stage`; both the viewport and `.stage` are
 2560×1440 filling the screen; the background and the video letterbox are pure black; the
 header / footer / top bar are not inside the fullscreen element (corroborated by the
-row-band sampling); Esc exits; the maximize button icon flips.
+row-band sampling); Esc exits; clicking the restore button inside fullscreen also exits;
+the viewer side behaves the same; the maximize button icon flips.
 
 **Not measured**:
 
