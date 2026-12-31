@@ -18,6 +18,7 @@ hyperswarm peer 连接上，不经过任何 http/flv 服务。载荷格式沿用
 - **6 位房间码** —— Crockford base32，可以复制成邀请链接分享。
 - **迟到入网** —— 中途进房的观众从最近一个含关键帧的 Cluster 起播。
 - **观众互转** —— 观众之间互相转发，主播不是唯一数据源。
+- **观众端弹幕** —— 观众发的一条短消息会在房间里其他观众的舞台上滚过（仅 P2P 链路）。
 - **中英界面** —— 在设置浮层里切换，立即生效。
 - **明暗主题** —— 浅色 / 深色，或跟随系统，在设置浮层里切换，立即生效。
 - **无边框原生窗口** —— 自绘标题栏、拖拽区、缩放边，以及最小化 / 最大化 / 关闭。
@@ -82,6 +83,16 @@ npm run lint      # eslint（flat config）
 2. 状态行会告诉你当前是「通道已打开」「已收到媒体」还是「正在播放」（见下）。
 3. 远端画面在视频舞台播放，舞台工具条有 *静音* 与 *离开直播间*。
 
+### 观众端弹幕
+
+在 P2P 房间里，每个观众都能发一条短消息，在其他观众的舞台上滚过。点舞台左下角的 **说点什么…**，填昵称和内容，按 **发送**（或回车）。昵称存在 `localStorage` 的 `hecate.nick`。
+
+舞台工具条上还有一颗**弹幕开关**：一键关闭 / 开启画面上的弹幕。关掉只是不显示——弹幕照样收、也照样能发；这个选择存在 `localStorage` 的 `hecate.danmaku`。
+
+弹幕复用媒体的那棵转发树，但使用独立帧类型，因此不干扰视频流，丢一条弹幕也不会造成画面缺口。限流是 10 秒 5 条，发太快时界面会如实提示。WS 回退链路不支持弹幕，界面会明示而不是静默失效。
+
+**混版本房间**：弹幕帧是 0.3.7 之后新增的帧类型，老版本节点收到它会静默丢弃（不显示也不转发）。支持弹幕的节点会在状态帧里声明自己的能力位，所以新节点**只对声明支持的对端发弹幕帧**，不会出现「我发了、别人没收到」。房间里一个支持弹幕的节点都没有时，发送会被明确拒绝，界面提示「房间内没有支持弹幕的节点（其他人可能用的是旧版本）」。视频播放完全不受影响。细节见 [docs/protocol.zh-CN.md](docs/protocol.zh-CN.md)。
+
 ### 房间码
 
 6 位 Crockford base32（`0123456789ABCDEFGHJKMNPQRSTVWXYZ`，去掉 I/L/O/U），用 `crypto.getRandomValues` 生成，
@@ -145,6 +156,7 @@ eslint.config.js           ESLint 10 flat config
 src/main/                  主进程（CommonJS）：窗口、IPC、P2P 直播
 src/main/p2p.js            P2P 传输层：topic 房间、长度前缀帧协议、hyperswarm 广播
 src/main/p2p-hub.js        P2P 中枢：房间管理、WebM 分帧、订阅者转发、迟到补发
+src/main/p2p-chat.js       弹幕协议：载荷编解码、校验、限流、三套 LRU 去重
 src/main/p2p-diag.js       加入过程分阶段计时插桩（HECATE_P2P_DIAG=1 才打开，默认关闭）
 src/main/webm.js           WebM 分帧器：定位 Cluster 边界、关键帧，切初始化段
 src/main/settings.js       userData 里的用户设置：引导节点 / DHT 端口 / firewalled，以及唯一的解析点
@@ -153,6 +165,7 @@ src/renderer/              Vue 渲染层
 src/renderer/App.vue       视图状态机（首页 / 创建 / 加入）+ 设置浮层
 src/renderer/components/AppIcon.vue         内联 SVG 图标集（离线，不依赖图标字体 / CDN）
 src/renderer/components/BroadcastVideo.vue  视频舞台（主播预览 / 观众播放）
+src/renderer/components/DanmakuLayer.vue    弹幕层（滚动的弹幕行 + 输入条）
 src/renderer/assets/styles.css              设计系统（「A 极简白」）
 src/renderer/assets/hecate-icon.svg        应用图标（唯一设计源，渲染层与打包 exe 共用）
 src/renderer/lib/roomcode.js                6 位房间码（Crockford base32）与归一化
@@ -169,6 +182,7 @@ scripts/p2p-test.js        P2P 收发验证 CLI（pub/sub）
 scripts/p2p-relay-test.js  转发链确定性测试（内存管道连 pub→mid→leaf，不依赖网络）
 scripts/p2p-mesh-test.js    同机 N peer 组网测试（拓扑/覆盖率/连续性/帧层故障注入，9 组硬断言）
 scripts/p2p-mesh-recovery-test.js  同机 N peer 掉线/重新组网测试（随机掉线、重新入网、追平、树重建，57 组硬断言）
+scripts/p2p-chat-test.js           弹幕测试（101 条硬断言：协议单测 + 内存树路由 + 真实多 peer 组网 + 混版本组网）
 scripts/settings-priority.js    设置优先级自测（20 条断言：默认 / 留空覆盖配置 / 设置页优先 / 外部变量优先）
 scripts/ui-cdp.js               用 CDP 驱动窗口做 UI 检查（渲染文本 / 点击 / 填值 / 几何 / 截图）
 scripts/pixel-probe.js          从 CDP 截图里取真实像素颜色（在进程内解码 PNG）

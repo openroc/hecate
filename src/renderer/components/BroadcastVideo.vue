@@ -55,6 +55,29 @@
         </button>
 
         <!--
+          弹幕开关：控制画面上**显示**弹幕，不影响收发。
+
+          为什么放工具条：它是播放区（画面工具条）上的控件，
+          跟静音 / 全屏按钮同一排，用户一眼找得到。
+
+          关掉只是不上屏 —— 弹幕照样收、输入条照样能用（关弹幕 ≠ 禁言）。
+          状态落在 localStorage，换房间 / 重开窗口都保持。
+
+          全屏时这颗按钮留着：全屏下弹幕层仍然可见，
+          用户正是在全屏看画面时才最需要「把弹幕关掉」。
+        -->
+        <button
+          type="button"
+          class="stage-btn stage-btn-danmaku"
+          :class="{ 'is-off': !danmakuOn }"
+          :title="danmakuOn ? t('chat.danmakuHide') : t('chat.danmakuShow')"
+          :aria-label="danmakuOn ? t('chat.danmakuHide') : t('chat.danmakuShow')"
+          @click="toggleDanmaku"
+        >
+          <AppIcon :name="danmakuOn ? 'danmaku' : 'danmaku-off'" size="sm" />
+        </button>
+
+        <!--
           工具条右侧的芯片组：静音告警 / 码率 / peers。
 
           为什么分组：.stage-chip 之前各自带 margin-left:auto，
@@ -404,6 +427,27 @@
           </label>
         </div>
       </Teleport>
+
+      <!--
+        弹幕层：观众端的聊天。
+
+        为什么挂在 .stage 里：.stage 是 position:relative + overflow:hidden，
+        弹幕层绝对定位铺满画面，超出部分自然被裁掉。
+        层本身 pointer-events:none —— 不挡视频点击，也不挡底部工具条；
+        只有输入条要接收鼠标事件。
+
+        全屏时弹幕**仍然可见**（全屏看直播就该看到弹幕），
+        但输入条会被 styles.css 的全屏隐藏清单盖掉
+        （全屏不能打字，沿用 .pl-panel 的先例）。
+      -->
+      <DanmakuLayer
+        :messages="chatMessages"
+        :visible="danmakuOn"
+        :can-send="chatCanSend"
+        :note="chatNote"
+        :error="chatError"
+        @send="onChatSend"
+      />
     </div>
   </div>
 </template>
@@ -433,6 +477,30 @@ import {
 } from "../lib/peer-stats.js"
 
 import AppIcon from './AppIcon.vue'
+import DanmakuLayer from './DanmakuLayer.vue'
+
+/**
+ * 弹幕显示开关的本地存储键。
+ * 只记「显示 / 不显示」这一个显示偏好，不记别的。
+ */
+const DANMAKU_PREF_KEY = 'hecate.danmaku'
+
+/**
+ * 读上次的弹幕显示偏好，默认开。
+ *
+ * 读不到（隐私模式 / 无 localStorage）就按默认值走，不报错 ——
+ * 这只是个显示偏好，不该因为它读不出来就让页面出问题。
+ */
+function readDanmakuPref() {
+    try {
+        const v = window.localStorage.getItem(DANMAKU_PREF_KEY)
+        if (v === '0') return false
+        if (v === '1') return true
+    } catch (e) {
+        // ignore
+    }
+    return true
+}
 
 
 export default {
@@ -441,6 +509,7 @@ export default {
     //
     components: {
         AppIcon,
+        DanmakuLayer,
     },
     //
     props: {
@@ -478,6 +547,88 @@ export default {
     methods: {
         /** 翻译（模板里直接用） */
         t,
+        // =============================================================
+        // 弹幕（观众端聊天）
+        // =============================================================
+        //
+        // 只走 P2P 链路。WS 回退链路不支持弹幕：服务器那条通道
+        // 对观众->服务器方向的文本帧直接 return（见 main/index.js 的
+        // `if (!isBinary) return`），所以 WS 模式只能如实说「不支持」。
+        //
+        /**
+         * 发一条弹幕。
+         *
+         * @param {{nickname:string, text:string}} payload
+         * @param {(ok:boolean)=>void} done 回调：确认发出去之后才清掉输入框
+         */
+        onChatSend(payload, done) {
+            const self = this
+            const finish = typeof done === "function" ? done : () => {}
+            if (!window.main || !window.main.p2pSendChat) {
+                self.chatError = t("chat.sendFailed")
+                finish(false)
+                return
+            }
+            if (self.transport !== "p2p" || !self.roomId) {
+                self.chatError = t("chat.wsUnsupported")
+                finish(false)
+                return
+            }
+            window.main.p2pSendChat(self.roomId, payload.nickname, payload.text)
+                .then((res) => {
+                    if (res && res.ok) {
+                        self.chatError = ""
+                        finish(true)
+                        return
+                    }
+                    const err = (res && res.error) || ""
+                    self.chatError =
+                        err === "rate"
+                            ? t("chat.rateLimited")
+                            : err === "unsupported"
+                                ? t("chat.noCapablePeer")
+                                : t("chat.sendFailed")
+                    finish(false)
+                })
+                .catch((e) => {
+                    console.warn("p2p chat failed", e)
+                    self.chatError = t("chat.sendFailed")
+                    finish(false)
+                })
+        },
+        /**
+         * 收到一条弹幕 -> 追加到列表。
+         *
+         * 主进程已经保证「同一个节点只呈现一次」（room 里的 delivered 表），
+         * 这里不需要再自己去重。
+         */
+        pushChatMessage(payload) {
+            if (!payload || !payload.id) return
+            this.chatMessages.push({
+                id: payload.id,
+                nickname: payload.nickname || "",
+                text: payload.text || "",
+                sentAt: payload.sentAt || 0,
+            })
+            // 只留最近 200 条：房间开着不动的话列表不能无限长
+            if (this.chatMessages.length > 200) {
+                this.chatMessages.splice(0, this.chatMessages.length - 200)
+            }
+        },
+        /**
+         * 弹幕显示开关：开 / 关画面上的弹幕。
+         *
+         * 只影响**显示**：弹幕照样收、照样能发（关弹幕 ≠ 禁言）。
+         * 状态写 localStorage —— 换房间、重开窗口都保持。
+         */
+        toggleDanmaku() {
+            this.danmakuOn = !this.danmakuOn
+            try {
+                window.localStorage.setItem(DANMAKU_PREF_KEY, this.danmakuOn ? "1" : "0")
+            } catch (e) {
+                // ignore（隐私模式下 localStorage 可能不可写）
+            }
+        },
         // =============================================================
         // common
         // =============================================================
@@ -1854,6 +2005,21 @@ export default {
     //
     computed: {
         /**
+         * 能不能发弹幕：只有 P2P 链路支持。
+         * WS 回退链路的观众->服务器方向是死路（服务器只回 hecate-peers）。
+         */
+        chatCanSend() {
+            return this.transport === "p2p" && !!this.roomId
+        },
+        /**
+         * 不能发时的说明文案（如实说，不静默失效）。
+         */
+        chatNote() {
+            if (this.chatCanSend) return ""
+            if (this.transport === "ws") return t("chat.wsUnsupported")
+            return t("chat.notReady")
+        },
+        /**
          * 下拉框里的摄像头选项。
          *
          * 显示名优先用设备自己的 label（用户认得出来）；
@@ -2095,6 +2261,11 @@ export default {
             peerHistory: {},
             peerStatsTimer: null,
             peersOpen: false,
+            // 弹幕（观众端聊天）：收到的弹幕列表 + 发送失败时的提示
+            chatMessages: [],
+            chatError: "",
+            // 弹幕显示开关：只影响上屏，不影响收发
+            danmakuOn: readDanmakuPref(),
         }
     },
     mounted() {
@@ -2136,6 +2307,16 @@ export default {
 
         // 主播发来「init 段 + 关键帧尾巴」的兜底包时，之前那一段流要作废，
         // 否则两段流会被拼在一起，解码必然出错。
+        // 弹幕回调。主播端和观众端都收（主播是树根，观众的消息会冒上来）。
+        // 按 roomId 过滤：同一个渲染进程里可能同时存在主控端和客户端。
+        if (window.main && window.main.p2pOnChat) {
+            this.chatListenerId = window.main.p2pOnChat((payload) => {
+                const self = this
+                if (!payload || payload.roomId !== self.roomId) return
+                self.pushChatMessage(payload)
+            })
+        }
+
         if (window.main && window.main.p2pOnReset) {
             this.resetListenerId = window.main.p2pOnReset((payload) => {
                 const self = this
@@ -2175,6 +2356,10 @@ export default {
         if (this.resetListenerId && window.main && window.main.p2pOffReset) {
             window.main.p2pOffReset(this.resetListenerId)
             this.resetListenerId = 0
+        }
+        if (this.chatListenerId && window.main && window.main.p2pOffChat) {
+            window.main.p2pOffChat(this.chatListenerId)
+            this.chatListenerId = 0
         }
     },
 }

@@ -175,6 +175,38 @@ Measured with the CDP sequence `scripts/theme-check.json` on a fresh profile. Th
 
 Pixel sampling of the rendered screenshots (`scripts/pixel-probe.js`, decoding the PNG in-process) agrees with the computed styles: page background `rgb(251, 251, 250)` → `rgb(14, 15, 19)`, top bar `rgb(255, 255, 255)` → `rgb(23, 25, 32)`, primary role card `rgb(63, 95, 230)` in dark.
 
+### Danmaku (viewer chat)
+
+The video stage carries a danmaku layer (`src/renderer/components/DanmakuLayer.vue`), mounted inside the stage element of `BroadcastVideo.vue`.
+
+| Aspect | Behaviour |
+| --- | --- |
+| Default state | Collapsed into a single *Say something…* button in the bottom-left corner of the stage; clicking it expands the input row |
+| Nickname | Stored in `localStorage` under `hecate.nick`, trimmed to 24 characters; the input field has `maxlength="24"` |
+| Text field | `maxlength="100"`; Enter sends |
+| Draft handling | The draft is cleared **only after** the main process confirms the send (`ok = true`); a rate-limited or failed send leaves the text in place so it can be edited and resent |
+| Sending state | The button reads *Sending…* and both the text field and the button are disabled while the main process has not answered yet |
+| Pointer events | The danmaku layer itself is `pointer-events: none`, so it never blocks the picture or the stage toolbar; only the input row and the open button are `pointer-events: auto` |
+| Text rendering | Vue text interpolation only — `v-html` is used nowhere, so a message coming from another node can never inject markup |
+| Layout | 6 lanes × 24 px, starting 6 px below the top of the stage; the least recently used lane is chosen |
+| Capacity | At most 30 danmaku on screen (the oldest is pushed out); the message list kept in memory is capped at 200 entries in `BroadcastVideo.vue` |
+| Lifetime | 8.2 s per message, then it is removed |
+| Animation | 8 s linear horizontal travel, driven by `100cqw` (container-query units) rather than `100vw`, because the stage is narrower than the window |
+| Reduced motion | `prefers-reduced-motion` turns the travel into a static display |
+| Full screen | The danmaku layer stays **visible** in full screen; the input row and the open button are on the full-screen hidden list — the switch button stays visible on purpose, so the danmaku can still be turned off while watching full screen |
+| Display switch | The stage toolbar carries a danmaku switch (next to *Mute* / *Full screen*). Off = nothing is shown on screen; the messages are still received and can still be sent — this is a display switch, not a mute. The state is kept in `localStorage` under `hecate.danmaku` (default: on) |
+| Transport support | P2P only. `chatCanSend` is `transport === 'p2p' && !!roomId`; in WS mode the layer states *Chat is not available in WebSocket mode (P2P only)* and the send button stays disabled |
+| Failures | A rate-limited or failed send shows a short message (`You are sending too fast…` / `Message could not be sent`) instead of failing silently |
+| Mixed-version room | When no peer in the room announces danmaku support, the main process rejects the send with `unsupported` and the interface says *No node in this room supports chat (others may be on an older version)* — this is the capability-bit mechanism, see `docs/protocol.md` |
+
+The layer also receives the danmaku of the publisher's own window — the filter is by room id only, not by role.
+
+The parent pushes new messages into the **same** array in place, so the layer watches the list with `deep: true`. Without it the watcher never fires and not a single danmaku would appear on screen.
+
+While the switch is off the layer clears the danmaku already on screen (no leftovers drifting on) and stops adding new ones. The messages are still received and still counted as seen, so switching back on does not release the backlog all at once.
+
+**Note on verification**: the checks performed for this feature are the rendered DOM text, the `getBoundingClientRect` geometry and the computed styles, collected by a throwaway local probe that mounts the real `BroadcastVideo.vue` (the probe is not part of the repository). **No pixel-level visual inspection was done** — the screenshot path of that probe returned unreadable frames, so the colours and the overall look of the layer were never checked.
+
 ### Status semantics
 
 The viewer status line distinguishes three states that are easy to conflate:

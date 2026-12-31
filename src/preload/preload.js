@@ -12,6 +12,10 @@
  * P2P 直播相关：渲染层不直接碰 hyperswarm，全部经主进程 P2PHub 中转：
  *   发送：p2pPublish(roomId, ArrayBuffer) -> ipcRenderer.invoke('p2p:publish')
  *   接收：p2pOnMedia(cb) 注册回调，主进程用 'P2P_MEDIA' 事件推过来
+ *
+ * 弹幕（观众端聊天）同样走主进程：
+ *   发送：p2pSendChat(roomId, nickname, text) -> ipcRenderer.invoke('p2p:chat')
+ *   接收：p2pOnChat(cb) 注册回调，主进程用 'P2P_CHAT' 事件推过来
  */
 const { contextBridge, ipcRenderer } = require('electron')
 
@@ -35,6 +39,8 @@ const autoBroadcast = readArg('--hecate-auto-broadcast=', '0') === '1'
 const mediaListeners = new Map()
 /** 已注册的「流重置」回调（bootstrap 兜底包到达时，渲染层要重建 MediaSource） */
 const resetListeners = new Map()
+/** 已注册的弹幕回调（观众端聊天） */
+const chatListeners = new Map()
 /** 已注册的窗口状态回调（最大化 / 还原） */
 const windowStateListeners = new Map()
 let listenerSeq = 0
@@ -70,6 +76,24 @@ ipcRenderer.on('P2P_RESET', (_event, payload) => {
       cb({ roomId: payload && payload.roomId })
     } catch (err) {
       console.warn('p2p reset listener failed', err)
+    }
+  }
+})
+
+ipcRenderer.on('P2P_CHAT', (_event, payload) => {
+  if (!payload) return
+  for (const cb of chatListeners.values()) {
+    try {
+      cb({
+        roomId: payload.roomId,
+        id: payload.id,
+        nickname: payload.nickname || '',
+        text: payload.text || '',
+        sentAt: payload.sentAt || 0,
+        originId: payload.originId || '',
+      })
+    } catch (err) {
+      console.warn('p2p chat listener failed', err)
     }
   }
 })
@@ -175,6 +199,28 @@ contextBridge.exposeInMainWorld('main', {
   p2pOffReset: (id) => {
     if (id === undefined || id === null) resetListeners.clear()
     else resetListeners.delete(id)
+    return true
+  },
+  // ------------------------------------------------------------------
+  // 观众端弹幕（chat）
+  // ------------------------------------------------------------------
+  /**
+   * 发一条弹幕。
+   * 只走 P2P 链路：WS 回退链路的观众->服务器方向是死路，
+   * 所以 WS 模式下这一条会返回不支持。
+   */
+  p2pSendChat: (roomId, nickname, text) =>
+    ipcRenderer.invoke('p2p:chat', { roomId, nickname, text }),
+  /** 注册弹幕回调；返回一个 id，用 p2pOffChat(id) 精确注销 */
+  p2pOnChat: (cb) => {
+    const id = ++listenerSeq
+    chatListeners.set(id, cb)
+    return id
+  },
+  /** 取消弹幕回调：给 id 就只取消那一个，不给就全清 */
+  p2pOffChat: (id) => {
+    if (id === undefined || id === null) chatListeners.clear()
+    else chatListeners.delete(id)
     return true
   },
 })

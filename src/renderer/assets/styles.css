@@ -485,7 +485,7 @@ input[type='number'] {
   background: #000;
 }
 
-/* 全屏：只保留画面左下角的「还原」按钮，其余画面浮层全部隐藏。
+/* 全屏：保留画面左下角的「还原」按钮和弹幕开关，其余画面浮层全部隐藏。
 
    为什么用 CSS 的 :fullscreen 而不是在组件里加状态：
    全屏元素就是 .stage（见上面两条规则），这些浮层全是它的子元素，
@@ -500,6 +500,9 @@ input[type='number'] {
      · .stage-tr         右上角频道 id 芯片
      · .stage-peer-panel peer 面板
      · .pl-panel / .pl-panel-live  轮播目录面板（开播前 / 开播中）
+     · .danmaku-input / .danmaku-open  弹幕输入条和它的入口按钮
+                          （全屏不能打字，沿用 .pl-panel 的先例；
+                            弹幕**内容**在 .danmaku-layer 上，全屏照常可见）
 
    保留：
      · .stage-btn-max    还原按钮（画面左下角）—— 全屏唯一的出口
@@ -507,16 +510,24 @@ input[type='number'] {
                          它是内容提示而不是界面 chrome，而且正常观看时
                          根本不存在（showEmpty 只在没流时为真），
                          留着免得全屏下黑屏一片让人以为程序卡死。
+     · .danmaku-layer    弹幕层（弹幕内容本身要看得见）
+     · .stage-btn-danmaku 弹幕开关按钮 —— **有意保留**
+                         全屏下弹幕层照样可见，用户正是在全屏看画面时
+                         最需要「把弹幕关掉」，把它藏了就等于全屏里关不掉。
+                         它和还原按钮一样是 30×30 的圆角按钮，
+                         并排留在画面左下角。
 
    .stage-bar 自己的渐变底也一起去掉：它是一条横在画面底部的黑带，
-   留着就跟「画面上只留一颗按钮」的诉求对不上。 */
+   留着就跟「画面上只留少数几颗按钮」的诉求对不上。 */
 .stage:fullscreen .stage-btn-mute,
 .stage:fullscreen .stage-bar-right,
 .stage:fullscreen .stage-tl,
 .stage:fullscreen .stage-tr,
 .stage:fullscreen .stage-peer-panel,
 .stage:fullscreen .pl-panel,
-.stage:fullscreen .pl-panel-live {
+.stage:fullscreen .pl-panel-live,
+.stage:fullscreen .danmaku-input,
+.stage:fullscreen .danmaku-open {
   display: none;
 }
 
@@ -657,6 +668,177 @@ input[type='number'] {
 .stage-btn.is-off {
   color: #ff9d9d;
   border-color: rgba(255, 140, 140, 0.35);
+}
+
+/* 弹幕开关按钮：开着时用弹幕的蓝色，跟旁边中性的按钮区分开；
+   关掉时走 .stage-btn.is-off 的红色（关着的状态要一眼能看出来）。 */
+.stage-btn-danmaku {
+  color: #8fd7ff;
+  border-color: rgba(143, 215, 255, 0.35);
+}
+
+/* ── 弹幕（观众端聊天）────────────────────────────────────────────────
+   弹幕层挂在 .stage 里（position:relative + overflow:hidden），
+   绝对定位铺满画面，超出画面的部分被裁掉。
+
+   层本身 pointer-events:none —— 不挡视频的点击切换静音，也不挡底部工具条；
+   只有输入条（.danmaku-input）和入口按钮（.danmaku-open）接收鼠标事件。
+
+   横向动画用 transform + **容器查询单位**（100cqw）：
+     起点 left:100%            = 贴在画面右缘之外；
+     终点 translateX(calc(-100cqw - 100%)) = 完全移出画面左缘。
+   这里不用 100vw：舞台比窗口窄，用 vw 会让弹幕提前小半程就消失。 */
+.danmaku-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  overflow: hidden;
+}
+
+.danmaku-track {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  /* 容器查询单位 100cqw 的基准就是这个轨道的宽度 */
+  container-type: inline-size;
+}
+
+.danmaku-item {
+  position: absolute;
+  left: 100%;
+  white-space: nowrap;
+  font-size: 15px;
+  line-height: 24px;
+  font-weight: 600;
+  color: #fff;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.85), 0 0 4px rgba(0, 0, 0, 0.55);
+  animation: danmaku-fly 8s linear forwards;
+  will-change: transform;
+}
+
+.danmaku-nick {
+  color: #8fd7ff;
+  margin-right: 6px;
+}
+
+@keyframes danmaku-fly {
+  from {
+    transform: translateX(0);
+  }
+  to {
+    transform: translateX(calc(-100cqw - 100%));
+  }
+}
+
+/* 尊重系统的「减少动态效果」设置：不再横飞，改为静态显示在左上角 */
+@media (prefers-reduced-motion: reduce) {
+  .danmaku-item {
+    animation: none;
+    left: 12px;
+  }
+}
+
+/* 入口按钮 + 输入条：唯一接收鼠标事件的两块 */
+.danmaku-open {
+  position: absolute;
+  left: 12px;
+  bottom: 56px;
+  pointer-events: auto;
+  font-size: 12px;
+  color: #d6dae0;
+  background: rgba(0, 0, 0, 0.45);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  border-radius: 8px;
+  padding: 4px 10px;
+  cursor: pointer;
+}
+
+.danmaku-open:hover {
+  background: rgba(0, 0, 0, 0.62);
+}
+
+.danmaku-open.is-off {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.danmaku-input {
+  position: absolute;
+  left: 12px;
+  bottom: 56px;
+  pointer-events: auto;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  max-width: calc(100% - 24px);
+  background: rgba(0, 0, 0, 0.55);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  border-radius: 9px;
+  padding: 5px 6px;
+}
+
+.danmaku-field {
+  font-size: 12px;
+  color: #fff;
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 6px;
+  padding: 4px 8px;
+  outline: none;
+}
+
+.danmaku-field:focus {
+  border-color: rgba(143, 215, 255, 0.55);
+}
+
+.danmaku-field::placeholder {
+  color: #8b929c;
+}
+
+.danmaku-field-nick {
+  width: 96px;
+}
+
+.danmaku-field-text {
+  width: 220px;
+}
+
+.danmaku-send {
+  font-size: 12px;
+  color: #06121a;
+  background: #8fd7ff;
+  border: none;
+  border-radius: 6px;
+  padding: 5px 10px;
+  cursor: pointer;
+}
+
+.danmaku-send:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+/* 说明 / 错误提示：都是如实告知，不静默失效 */
+.danmaku-note,
+.danmaku-error {
+  position: absolute;
+  left: 12px;
+  pointer-events: none;
+  font-size: 11.5px;
+  color: #b9c0c9;
+  background: rgba(0, 0, 0, 0.42);
+  border-radius: 6px;
+  padding: 3px 8px;
+  max-width: calc(100% - 24px);
+}
+
+.danmaku-note {
+  bottom: 114px;
+}
+
+.danmaku-error {
+  bottom: 92px;
+  color: #ffb4b4;
 }
 
 /* 主播端的摄像头选择下拉：现在在底栏「开始直播」左侧，

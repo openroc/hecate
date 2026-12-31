@@ -453,6 +453,28 @@ ipcMain.handle('p2p:diagnostics', (event, payload) => {
 })
 
 /**
+ * 发送一条弹幕（观众端聊天）。
+ *
+ * 只走 P2P 链路。WS 回退链路不支持弹幕：服务器的 `ws.on('message')`
+ * 对非二进制帧直接 return，观众 -> 服务器方向的文本通道根本走不通
+ * （见本文件里 `if (!isBinary) return` 那段）。
+ */
+ipcMain.handle('p2p:chat', async (event, payload) => {
+  const roomId = String((payload && payload.roomId) || '').trim()
+  if (!roomId) return { ok: false, error: 'empty room id' }
+  try {
+    const res = await hub.chat(roomId, payload && payload.nickname, payload && payload.text)
+    if (!res || res.ok !== true) {
+      return { ok: false, error: (res && res.error) || 'chat rejected' }
+    }
+    return { ok: true, id: res.key }
+  } catch (err) {
+    logger.error(`p2p chat failed room=${roomId}: ${err.message}`)
+    return { ok: false, error: err.message }
+  }
+})
+
+/**
  * peer 面板的数据源：房间里连着的节点 + 每个节点的累计收发字节。
  *
  * 两条链路各给各的：

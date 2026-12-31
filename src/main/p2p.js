@@ -53,6 +53,8 @@ const HyperDHT = require('hyperdht')
 
 const { diagEnabled, installDhtDiagnostics, installSwarmDiagnostics, RoomDiag, fmtAddr } = require('./p2p-diag')
 const { ContainerFramer, detectContainer } = require('./container-framer')
+// 弹幕协议独立成文件（编解码 + 限流 + 去重），不跟 6392 行的媒体逻辑混在一起
+const { ChatRouter, FRAME_CHAT } = require('./p2p-chat')
 
 /** 帧类型 */
 const FRAME_MEDIA = 0x01
@@ -125,6 +127,16 @@ const FRAME_PROPOSE_RESULT = 0x09
  *   载荷里的 targetId 始终是「被提名的上游」，一路不变。
  */
 const FRAME_PROPOSE_ROUTED = 0x0a
+
+/**
+ * 0x0b FRAME_CHAT  **弹幕**（观众端聊天）
+ *
+ * 常量本体定义在 ./p2p-chat.js（弹幕协议独立成文件），这里只是并入帧类型表，
+ * 免得只看 p2p.js 的人漏掉这一帧。
+ *
+ * 载荷格式与转发语义见 p2p-chat.js 的文件头注释。
+ * 要点：帧头 seq 固定 0，**不占用媒体序号**，不触发 FRAME_REQ、不进补发缓存。
+ */
 
 /** PROPOSE_RESULT 的 action */
 const PROPOSE_ACCEPT = 1
@@ -365,6 +377,22 @@ const STATE_FLAG_ANCESTORS = 0x08
  * 截断的集合**不用于判定**（会漏报），退回 Bloom 兜底。
  */
 const STATE_FLAG_ANCESTOR_SET = 0x10
+
+/**
+ * STATE / 保活载荷 flags bit6 = 0x40：**我支持弹幕帧**（能收、能呈现、能转发）。
+ *
+ * 为什么要有这个位：弹幕帧 0x0b 是**新增**的帧类型，老版本（0.3.7）收到它会
+ * 静默丢弃（`_handleFrame` 是一条没有 else 的 if 链）—— 既不显示也不转发。
+ * 于是混版本房间里，一条弹幕只要路过一个老节点就断了。
+ *
+ * 这个位让新节点**只对声明支持弹幕的对端发弹幕帧**：
+ * 老节点永远不发这个位 -> 新节点不往它身上发 -> 不浪费带宽，
+ * 也不会出现「发了没人收」的假象。
+ *
+ * 位号是 0x40（bit6）：0x01~0x20 已经被 init/children/capacity/
+ * ancestors/ancestorSet/proposal 占掉了。
+ */
+const STATE_FLAG_CHAT = 0x40
 /**
  * 祖先集合 Bloom 过滤器的字节数（256 bit / 32 字节）。
  *
@@ -652,6 +680,17 @@ class P2PRoom extends EventEmitter {
     this.bootstrap =
       opts.bootstrap || parseBootstrap(process.env.HECATE_DHT_BOOTSTRAP || '')
     this.role = opts.role === 'pub' ? 'pub' : 'peer'
+    /**
+     * 我是否支持弹幕帧（能力位）。
+     *
+     * 默认开。`opts.chatCapable: false` 或环境变量 `HECATE_CHAT_CAP=0`
+     * 可以关掉：关掉之后本节点**不宣告**弹幕能力（老版本口径），
+     * 并且**丢弃**收到的 0x0b 帧 —— 用来在测试里精确模拟 0.3.7 老节点。
+     */
+    this.chatCapable =
+      opts.chatCapable === undefined
+        ? process.env.HECATE_CHAT_CAP !== '0'
+        : !!opts.chatCapable
     this.dhtPort = opts.dhtPort || 0
     this.firewalled = opts.firewalled === undefined ? false : !!opts.firewalled
     this.ephemeral = opts.ephemeral === undefined ? false : !!opts.ephemeral
@@ -770,6 +809,21 @@ class P2PRoom extends EventEmitter {
     this.conns = new Set()
     this.peers = new Map() // conn -> { id, seq, parentId, role, at, parser }
     this.peerId = crypto.randomBytes(8)
+    /**
+     * 弹幕路由器（观众端聊天）。
+     *
+     * 独立成文件的原因见 p2p-chat.js 头注：弹幕有自己的一套载荷格式、
+     * 限流桶和三套去重表，和媒体的序号体系（selfSeq / recvHigh / 补发缓存）
+     * **完全隔离** —— 弹幕丢一条不影响直播画面。
+     */
+    this._chat = new ChatRouter({
+      peerId: () => this.peerId,
+      parent: () => this.parent,
+      children: () => this._chatChildren(),
+      write: (conn, payload) => this._writeChatFrame(conn, payload),
+      supports: (conn) => this._chatSupported(conn),
+      deliver: (msg) => this.emit('chat', msg),
+    })
     /**
      * 步骤 4：祖先集合守卫（防环）。
      *
@@ -1141,6 +1195,10 @@ class P2PRoom extends EventEmitter {
     /** 保活定时器（定时互发 PING） */
     this.keepaliveTimer = null
     this.stats = {
+      /** 因对端不支持弹幕（能力位缺失）而被跳过的弹幕帧数 */
+      chatSkippedUnsupported: 0,
+      /** 本节点不支持弹幕时丢弃掉的 0x0b 帧数（模拟老版本口径） */
+      chatDroppedUnsupported: 0,
       bytesIn: 0,
       bytesOut: 0,
       peers: 0,
@@ -1911,7 +1969,8 @@ class P2PRoom extends EventEmitter {
     payload[28] =
       (this._initSeen ? 0x01 : 0x00) |
       0x02 |
-      (this.proposalMode ? STATE_FLAG_PROPOSAL : 0x00)
+      (this.proposalMode ? STATE_FLAG_PROPOSAL : 0x00) |
+      (this.chatCapable ? STATE_FLAG_CHAT : 0x00)
     payload[29] = Math.min(255, this.children.size)
     return payload
   }
@@ -1994,6 +2053,8 @@ class P2PRoom extends EventEmitter {
       childrenReported: children,
       /** 第四轮 P1b：对端是否支持「父边两阶段提交」（保活帧里也带这个能力位） */
       proposalSupported: !!(flags & STATE_FLAG_PROPOSAL),
+      /** 对端是否支持弹幕帧（能力位 bit6）；保活帧里也带这个位 */
+      chatSupported: !!(flags & STATE_FLAG_CHAT),
     }
   }
 
@@ -3254,6 +3315,7 @@ class P2PRoom extends EventEmitter {
       (this._initSeen ? 0x01 : 0x00) |
       0x02 |
       (ext ? STATE_FLAG_CAPACITY : 0x00) |
+      (this.chatCapable ? STATE_FLAG_CHAT : 0x00) |
       STATE_FLAG_ANCESTORS |
       (setList ? STATE_FLAG_ANCESTOR_SET : 0x00) |
       (this.proposalMode ? STATE_FLAG_PROPOSAL : 0x00)
@@ -3310,6 +3372,8 @@ class P2PRoom extends EventEmitter {
       this._handleProposeRouted(conn, frame.payload)
     } else if (frame.type === FRAME_PROPOSE_RESULT) {
       this._handleProposalResult(conn, frame.payload)
+    } else if (frame.type === FRAME_CHAT) {
+      this._handleChat(conn, frame.payload)
     }
   }
 
@@ -5357,6 +5421,8 @@ class P2PRoom extends EventEmitter {
       chainVersion: buf.length >= 24 ? buf.readUInt16BE(22) : -1,
       /** 第四轮 P1b：对端是否支持「父边两阶段提交」 */
       proposalSupported: !!(flags & STATE_FLAG_PROPOSAL),
+      /** 对端是否支持弹幕帧（能力位 bit6）；老版本没有这一位 -> 不支持 */
+      chatSupported: !!(flags & STATE_FLAG_CHAT),
       /** 步骤 4：对端自报的祖先集合（256 位 Bloom，null = 载荷太短/不支持） */
       ancestorBloom:
         buf.length >= ANCESTOR_BLOOM_OFFSET + ANCESTOR_BLOOM_BYTES
@@ -5418,6 +5484,8 @@ class P2PRoom extends EventEmitter {
     //  - extSupported / childrenReported：对方的下游数量（我据此判断它是不是叶子）
     if (state.peerHasInit !== undefined) peer.peerHasInit = !!state.peerHasInit
     if (state.extSupported !== undefined) peer.extSupported = !!state.extSupported
+    // 对端是否支持弹幕帧：STATE 和保活共用这条路径，两边都会带这个位
+    if (state.chatSupported !== undefined) peer.chatSupported = !!state.chatSupported
     if (state.childrenReported !== undefined) {
       peer.childrenReported = state.extSupported ? state.childrenReported : -1
     }
@@ -6235,6 +6303,89 @@ class P2PRoom extends EventEmitter {
     return { seq, sent }
   }
 
+  /**
+   * 发一条弹幕（观众端聊天）。
+   *
+   * @param {string} nickname 昵称
+   * @param {string} text 正文
+   * @returns {{ok:boolean, error?:string, key?:string, message?:object}}
+   */
+  publishChat(nickname, text) {
+    if (!this._chat) return { ok: false, error: 'unavailable' }
+    return this._chat.publish(nickname, text)
+  }
+
+  /**
+   * 收到弹幕帧。
+   *
+   * 注意：弹幕帧的 seq 固定是 0，**不参与**媒体序号体系
+   * （不碰 selfSeq / recvHigh / outSeq / _fwdSeen，也不进补发缓存），
+   * 所以弹幕丢一条不影响直播画面。
+   */
+  _handleChat(conn, payload) {
+    if (!this._chat) return
+    if (!this.chatCapable) {
+      // 本节点不宣告弹幕能力 -> 按老版本口径：收到 0x0b 直接丢
+      // （老版本没有 FRAME_CHAT 分支，帧分发是一条没有 else 的 if 链）
+      this.stats.chatDroppedUnsupported += 1
+      return
+    }
+    this._chat.handle(payload, conn)
+  }
+
+  /**
+   * 对端是否支持弹幕帧。
+   *
+   * @returns {true|false|undefined} true=声明支持；false=明确不支持；
+   *   undefined=还不知道（还没收到它的 STATE / 保活）
+   */
+  _chatSupported(conn) {
+    const peer = this.peers.get(conn)
+    if (!peer) return undefined
+    return peer.chatSupported
+  }
+
+  /**
+   * 写一帧弹幕：**只对明确声明支持弹幕的对端写**。
+   *
+   * 为什么这么严：老版本收到 0x0b 会静默丢弃，既不显示也不转发。
+   * 如果无差别地发，一条弹幕在混版本房间里会在老节点处断掉，
+   * 看起来像「我发了、别人没收到」。现在改成：能力位缺失就不发。
+   *
+   * @returns {boolean} 写成功与否
+   */
+  _writeChatFrame(conn, payload) {
+    if (!conn || !this.conns.has(conn)) return false
+    if (!this.chatCapable) return false
+    const peer = this.peers.get(conn)
+    if (!peer || peer.chatSupported !== true) {
+      this.stats.chatSkippedUnsupported += 1
+      return false
+    }
+    return this._writeFrame(conn, FRAME_CHAT, 0, 0, payload)
+  }
+
+  /**
+   * 弹幕的下游集合：**严格**口径 —— 只推给「parentId 就是我」的 peer。
+   *
+   * 为什么比媒体链路的 `_pushTargets()` 严格：弹幕是**树**语义
+   * （消息沿树向上冒到根，再从根向下扇出），
+   * 沿树走必须用「谁把我选成上游」这条明确的关系。
+   * 媒体那条链路允许平铺转发，弹幕不允许。
+   *
+   * 已知限制：parentId 为空的 peer 收不到弹幕（要等它选好上游）。
+   */
+  _chatChildren() {
+    const out = []
+    for (const conn of this.conns) {
+      const p = this.peers.get(conn)
+      if (!p || !p.parentId) continue
+      if (!this.peerId.equals(p.parentId)) continue
+      out.push(conn)
+    }
+    return out
+  }
+
   /** 淘汰过期的补发缓存：先按时间，再按数量 */
   _pruneCache() {
     const now = Date.now()
@@ -6359,6 +6510,8 @@ module.exports = {
   FRAME_CANDIDATES,
   FRAME_PROPOSE,
   FRAME_PROPOSE_RESULT,
+  // 弹幕帧（常量本体在 p2p-chat.js）
+  FRAME_CHAT,
   FRAME_HEADER,
   FLAG_FILL,
   FLAG_BOOTSTRAP,

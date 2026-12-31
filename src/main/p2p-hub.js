@@ -236,6 +236,29 @@ class P2PHub {
       }
     })
 
+    // 远端来的弹幕 -> 转发给本房间的订阅者（渲染层）。
+    //
+    // 只送**这个节点真正呈现过**的那条（room 内部做了去重）：
+    // 弹幕沿树向上冒到根再向下扇出，同一条消息会经过每个节点多次，
+    // room 的 delivered 表保证一条消息在同一个节点只呈现一次。
+    room.on('chat', (m) => {
+      const payload = {
+        roomId,
+        id: m.key,
+        nickname: m.nickname,
+        text: m.text,
+        sentAt: m.sentAt,
+        originId: m.originId.toString('hex'),
+      }
+      for (const wc of entry.subscribers) {
+        try {
+          wc.send('P2P_CHAT', payload)
+        } catch (err) {
+          this.logger.warn(`p2p chat forward failed room=${roomId}: ${err.message}`)
+        }
+      }
+    })
+
     try {
       await room.start()
     } catch (err) {
@@ -244,6 +267,26 @@ class P2PHub {
     }
 
     return entry
+  }
+
+  /**
+   * 主播 / 观众发一条弹幕。
+   *
+   * 弹幕**不走** WS 回退链路：服务器那条通道的观众->服务器方向是死路
+   * （index.js 的 `if (!isBinary) return` 直接把文本帧丢了），
+   * 所以本轮只实现 P2P 链路，界面会明示「WS 模式不支持弹幕」。
+   *
+   * @returns {{ok:boolean, error?:string, key?:string}}
+   */
+  async chat(roomId, nickname, text) {
+    const entry = await this._room(roomId)
+    const res = entry.room.publishChat(nickname, text)
+    if (!res.ok) {
+      this.logger.warn(`p2p chat rejected room=${roomId}: ${res.error}`)
+      return res
+    }
+    this.logger.debug(`p2p chat room=${roomId} key=${res.key} -> forwarded`)
+    return res
   }
 
   /** 渲染层加入房间（既可以看，也可以开） */

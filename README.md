@@ -15,6 +15,7 @@ A prototype of the hecate live-streaming app. The 2022 prototype ran on vue-cli 
 - **Six-character room codes** — Crockford base32, shareable as an invite link.
 - **Late join** — a viewer arriving mid-stream starts at the most recent keyframe cluster.
 - **Viewer-to-viewer relaying** — viewers relay to each other, so the publisher is not the only source.
+- **Viewer danmaku** — a short message from a viewer scrolls across the stage of the other viewers in the room (P2P only).
 - **English / Chinese interface** — switchable in the settings overlay, applied immediately.
 - **Light / dark theme** — or follow the system setting; switchable in the settings overlay, applied immediately.
 - **Frameless native window** — custom title bar, drag region, self-drawn resize edges, minimize / maximize / close.
@@ -79,6 +80,16 @@ The settings overlay is a floating layer inside the page body, not a fourth view
 2. The status line tells you whether the channel is open, media has arrived or the stream is playing (see below).
 3. The remote stream plays in the video stage; the stage toolbar offers *Mute* and *Leave room*.
 
+### Danmaku (viewer chat)
+
+In a P2P room every viewer can send a short message that scrolls across the stage of the other viewers. Click **Say something…** in the bottom-left corner of the stage, fill in a nickname and a message, then press **Send** (or Enter). The nickname is remembered in `localStorage` under `hecate.nick`.
+
+The stage toolbar carries a danmaku switch: one button turns the danmaku off and on again. Switching it off only hides the danmaku on screen — messages are still received and can still be sent; the choice is kept in `localStorage` under `hecate.danmaku`.
+
+The danmaku rides on the same relay tree as the media but on its own frame type, so it never disturbs the video stream and a lost danmaku never opens a media gap. The limit is 5 messages per 10 seconds, and the interface says so when you are too fast. The WebSocket fallback transport does not support danmaku — the interface states that explicitly instead of failing silently.
+
+**Mixed-version rooms**: the danmaku frame type did not exist in 0.3.7, and an old node silently drops such a frame (no display, no relay). A node that supports danmaku announces it in the capability bits of its state frame, so a current node only sends danmaku frames to peers that announced support — instead of "I sent it and nobody received it". When no peer in the room announces support, the send is rejected explicitly and the interface says *No node in this room supports chat (others may be on an older version)*. Video playback is completely unaffected. Details: [docs/protocol.md](docs/protocol.md).
+
 ### Room codes
 
 Six characters from Crockford base32 (`0123456789ABCDEFGHJKMNPQRSTVWXYZ` — no `I`/`L`/`O`/`U`), generated with `crypto.getRandomValues`; 32⁶ ≈ 1.07 billion combinations. `normalizeRoomInput()` strips whitespace and a `hecate://` prefix and upper-cases six-character codes, so a hand-typed `audpbg` matches `HECATE_ROOM_ID=audpbg`; a `#secret` suffix is never case-folded. Details: [docs/ui.md](docs/ui.md).
@@ -133,6 +144,7 @@ eslint.config.js           ESLint 10 flat config
 src/main/                  main process (CommonJS): windows, IPC, P2P live streaming
 src/main/p2p.js            P2P transport: topic rooms, length-prefixed framing, hyperswarm broadcast
 src/main/p2p-hub.js        P2P hub: room management, WebM framing, subscriber forwarding, late-join backfill
+src/main/p2p-chat.js       danmaku protocol: payload encode/decode, validation, rate limiting, three LRU de-duplication tables
 src/main/p2p-diag.js       join stage-timing instrumentation (off unless HECATE_P2P_DIAG=1)
 src/main/webm.js           WebM framer: locate Cluster boundaries and keyframes, cut the init segment
 src/main/settings.js       user settings in the userData dir: bootstrap / DHT port / firewalled, with one single resolution point
@@ -141,6 +153,7 @@ src/renderer/              Vue renderer
 src/renderer/App.vue       view state machine (home / publish / watch) + the settings overlay
 src/renderer/components/AppIcon.vue       inline SVG icon set (offline, no icon font / CDN)
 src/renderer/components/BroadcastVideo.vue  the video stage (publisher preview / viewer playback)
+src/renderer/components/DanmakuLayer.vue    the danmaku layer (scrolling lines + the input row)
 src/renderer/assets/styles.css            the design system ("A minimal white")
 src/renderer/assets/hecate-icon.svg      the application icon (one design source, shared by the renderer and the packaged exe)
 src/renderer/lib/roomcode.js              6-character room codes (Crockford base32) + normalization
@@ -157,6 +170,7 @@ scripts/p2p-test.js        P2P send/receive verification CLI (pub/sub)
 scripts/p2p-relay-test.js  deterministic relay-chain test (in-memory pipes wiring pub→mid→leaf, no network)
 scripts/p2p-mesh-test.js    same-machine N-peer mesh test (topology / coverage / continuity / frame-layer fault injection, 9 hard assertions)
 scripts/p2p-mesh-recovery-test.js  same-machine N-peer dropout / re-mesh test (random outages, re-join, catch-up, tree rebuild, 27 hard assertions)
+scripts/p2p-chat-test.js           danmaku test (101 hard assertions: protocol unit + in-memory tree routing + real multi-peer mesh + mixed-version mesh)
 scripts/settings-priority.js    settings-priority self-test (20 assertions: default / empty-overrides-config / settings-first / external-first)
 scripts/ui-cdp.js               drive the window over CDP for UI checks (rendered text / click / fill / geometry / screenshot)
 scripts/pixel-probe.js          sample real pixel colours out of a CDP screenshot (decodes the PNG in-process)
