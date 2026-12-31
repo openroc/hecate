@@ -272,7 +272,15 @@ instead of failing silently.
 Published as GitHub Release **v0.4.0** assets by `.github/workflows/release.yml`:
 
 - Windows: `hecate-app-Setup-0.4.0.exe`, `hecate-app-Setup-0.4.0.exe.blockmap`, `latest.yml`
-- macOS: `hecate-app-0.4.0-x64.dmg`, `hecate-app-0.4.0-x64.dmg.blockmap`, `hecate-app-0.4.0-arm64.dmg`, `hecate-app-0.4.0-arm64.dmg.blockmap`
+- macOS: `hecate-app-0.4.0.dmg` (**x64**), `hecate-app-0.4.0.dmg.blockmap`,
+  `hecate-app-0.4.0-arm64.dmg` (**arm64**), `hecate-app-0.4.0-arm64.dmg.blockmap`
+
+**A note on the macOS file names.** electron-builder 26 omits the `-<arch>` suffix for the
+platform's default architecture, and macOS's default architecture is still `x64` — so the
+Intel build is the one **without** a suffix (`hecate-app-0.4.0.dmg`, ~144 MB) and the Apple
+Silicon build carries `-arm64` (~140 MB). v0.3.7 shipped with explicit `-x64` / `-arm64`
+suffixes because it was built with an older electron-builder that always included the
+architecture.
 
 A local Windows NSIS build (`dist_electron_v040\hecate-app-Setup-0.4.0.exe`,
 133,792,260 bytes, SHA-256
@@ -290,6 +298,9 @@ authoritative one built from the `v0.4.0` tag. **Code signing: none** on any art
   `package.json` and `package-lock.json` are in sync"*. The lockfile was regenerated
   (`npm install --package-lock-only`) and is now consistent; the change is purely additive
   apart from the `minimist` bump.
+- **The macOS job builds both architectures.** `macos-latest` is an Apple Silicon runner, so
+  the default `--mac` would only have produced an `arm64` dmg; the job now runs
+  `--mac --x64 --arm64` and produces both, matching the v0.3.7 asset set.
 
 ---
 
