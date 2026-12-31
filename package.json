@@ -1,6 +1,6 @@
 {
   "name": "hecate-app",
-  "version": "0.3.7",
+  "version": "0.4.0",
   "private": true,
   "description": "hecate 直播原型 —— Electron 45 + Vite 8 + Vue 3",
   "main": "src/main/index.js",
