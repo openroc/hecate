@@ -275,12 +275,14 @@ Published as GitHub Release **v0.4.0** assets by `.github/workflows/release.yml`
 - macOS: `hecate-app-0.4.0.dmg` (**x64**), `hecate-app-0.4.0.dmg.blockmap`,
   `hecate-app-0.4.0-arm64.dmg` (**arm64**), `hecate-app-0.4.0-arm64.dmg.blockmap`
 
-**A note on the macOS file names.** electron-builder 26 omits the `-<arch>` suffix for the
-platform's default architecture, and macOS's default architecture is still `x64` — so the
-Intel build is the one **without** a suffix (`hecate-app-0.4.0.dmg`, ~144 MB) and the Apple
-Silicon build carries `-arm64` (~140 MB). v0.3.7 shipped with explicit `-x64` / `-arm64`
-suffixes because it was built with an older electron-builder that always included the
-architecture.
+**A note on the macOS file names.** The Intel build is the one **without** an architecture
+suffix (`hecate-app-0.4.0.dmg`, ~144 MB) and the Apple Silicon build carries `-arm64`
+(~140 MB): electron-builder omits the `-<arch>` suffix for the platform's default
+architecture, and macOS's default architecture is still `x64`. The v0.3.7 assets carried
+explicit `-x64` / `-arm64` suffixes, but the repository has never contained a macOS
+`artifactName` configuration and v0.3.7 was built with the same electron-builder version
+(`^26.18.0`), so the difference does not come from the committed configuration — this
+release does not guess the reason.
 
 A local Windows NSIS build (`dist_electron_v040\hecate-app-Setup-0.4.0.exe`,
 133,792,260 bytes, SHA-256
