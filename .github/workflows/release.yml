@@ -1,0 +1,66 @@
+name: Release
+
+# 打 v* 标签（如 v0.4.0）或手动触发时，在 Windows 与 macOS 上构建 Electron 安装包，
+# 并上传为 GitHub Release 附件。安装包不签名。
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            args: --win
+          - os: macos-latest
+            args: --mac
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+        env:
+          # 本机（国内）scripts/install-electron.js 默认走 npmmirror；CI 在 GitHub 机房走官方源
+          ELECTRON_MIRROR: https://github.com/electron/electron/releases/download/
+
+      - name: Build renderer
+        run: npm run build
+
+      - name: Package installers
+        # 只用 action-gh-release 上传，避免 electron-builder 在 CI 下自行创建 Release 造成冲突
+        run: npx electron-builder ${{ matrix.args }} --publish never
+
+      - name: Upload release assets (Windows)
+        if: matrix.os == 'windows-latest'
+        uses: softprops/action-gh-release@v2
+        with:
+          body_path: docs/release-notes-v0.4.0.md
+          fail_on_unmatched_files: true
+          files: |
+            dist_electron/*.exe
+            dist_electron/*.exe.blockmap
+            dist_electron/latest.yml
+
+      - name: Upload release assets (macOS)
+        if: matrix.os == 'macos-latest'
+        uses: softprops/action-gh-release@v2
+        with:
+          fail_on_unmatched_files: true
+          files: |
+            dist_electron/*.dmg
+            dist_electron/*.dmg.blockmap

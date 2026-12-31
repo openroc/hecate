@@ -18,10 +18,15 @@
     </div>
 
     <!--
-      输入条。默认收起成一个「说点什么…」的按钮，
-      点开才展开昵称 + 正文输入（避免长期占着画面底部）。
+      输入条。默认收起，入口按钮（「Say something…」）在父组件的工具条上，
+      紧挨弹幕开关（见 BroadcastVideo.vue）。点开才展开昵称 + 正文输入
+      （避免长期占着画面底部）。
+
+      visible = false（弹幕显示关掉）时整条输入条一起藏：
+      关弹幕时留着输入入口没有意义 —— 界面上没有弹幕可看，
+      也没有要发的弹幕。
     -->
-    <div v-if="open" class="danmaku-input">
+    <div v-if="open && visible" class="danmaku-input" @keydown.esc="closeInput">
       <input
         class="danmaku-field danmaku-field-nick"
         type="text"
@@ -49,18 +54,23 @@
       >
         {{ sending ? t('chat.sending') : t('chat.send') }}
       </button>
+      <!--
+        收起输入条。三条路都能关：
+          · 这颗 ×（最直接）
+          · Esc（手在键盘上时最省事）
+          · 工具条上那颗「Say something…」再点一下（它现在是开关）
+        收起时**不清草稿**：误手滑关掉了，重新打开字还在。
+      -->
+      <button
+        type="button"
+        class="danmaku-close"
+        :title="t('chat.close')"
+        :aria-label="t('chat.close')"
+        @click="closeInput"
+      >
+        ×
+      </button>
     </div>
-
-    <button
-      v-else
-      type="button"
-      class="danmaku-open"
-      :class="{ 'is-off': !canSend }"
-      :title="canSend ? t('chat.open') : note"
-      @click="openInput"
-    >
-      {{ t('chat.open') }}
-    </button>
 
     <!-- 不支持弹幕时如实说明（不静默失效） -->
     <div v-if="!canSend && note" class="danmaku-note">{{ note }}</div>
@@ -120,7 +130,7 @@ export default {
             default: '',
         },
     },
-    emits: ['send'],
+    emits: ['send', 'open-change'],
     data() {
         return {
             /** 当前在屏幕上飘的弹幕 */
@@ -165,12 +175,14 @@ export default {
             deep: true,
         },
         /**
-         * 显示开关：关掉时把已经在屏幕上的弹幕清掉（不留残影）。
+         * 显示开关：关掉时把已经在屏幕上的弹幕清掉（不留残影），
+         * 同时把输入条也收起来（输入条只在弹幕显示时可见）。
          */
         visible: {
             handler(on) {
                 if (on) return
                 this.clearItems()
+                this.closeInput()
             },
         },
     },
@@ -207,14 +219,44 @@ export default {
         onDraftInput(e) {
             this.draft = e.target.value
         },
+        /**
+         * 打开输入条。
+         *
+         * 入口按钮在父组件（BroadcastVideo）的工具条上，所以是父组件
+         * 通过 $refs 调进来的。弹幕显示关着时不开：输入条只在 visible 时可见，
+         * 否则会出现「开关一开，输入条突然冒出来」的情况。
+         */
         openInput() {
-            if (!this.canSend) return
+            if (!this.canSend || !this.visible) return
             this.open = true
+            this.$emit('open-change', true)
             // 展开后把焦点给正文输入框（昵称框留给想改的人）
             this.$nextTick(() => {
                 const el = this.$el.querySelector('.danmaku-field-text')
                 if (el && el.focus) el.focus()
             })
+        },
+        /**
+         * 收起输入条。
+         *
+         * 草稿**不清**：误手滑关掉了，重新打开字还在。
+         * 顺带告诉父组件（工具条上那颗按钮的文案要跟着变）。
+         */
+        closeInput() {
+            if (!this.open) return
+            this.open = false
+            this.$emit('open-change', false)
+        },
+        /**
+         * 开 / 关切换：工具条上那颗按钮现在是个开关。
+         */
+        toggleInput() {
+            if (!this.canSend || !this.visible) return
+            if (this.open) {
+                this.closeInput()
+                return
+            }
+            this.openInput()
         },
         submit() {
             const text = this.draft.trim()

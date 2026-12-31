@@ -181,7 +181,9 @@ The video stage carries a danmaku layer (`src/renderer/components/DanmakuLayer.v
 
 | Aspect | Behaviour |
 | --- | --- |
-| Default state | Collapsed into a single *Say something…* button in the bottom-left corner of the stage; clicking it expands the input row |
+| Default state | Collapsed into a single *Say something…* button **in the stage toolbar, immediately to the right of the danmaku on/off switch** (it used to float in the bottom-left corner of the picture); clicking it expands the input row |
+| Collapsing the input row | Three ways: the **×** button at the right end of the input row, **Esc**, or clicking the toolbar button a second time (it is a toggle, reads *Close* and highlights while expanded). Collapsing **keeps the draft** so an accidental close does not lose the text |
+| With the danmaku display off | The *Say something…* button and the input row are both hidden — there is nothing on screen to chat about, so the entry point goes away too |
 | Nickname | Stored in `localStorage` under `hecate.nick`, trimmed to 24 characters; the input field has `maxlength="24"` |
 | Text field | `maxlength="100"`; Enter sends |
 | Draft handling | The draft is cleared **only after** the main process confirms the send (`ok = true`); a rate-limited or failed send leaves the text in place so it can be edited and resent |
@@ -192,7 +194,7 @@ The video stage carries a danmaku layer (`src/renderer/components/DanmakuLayer.v
 | Capacity | At most 30 danmaku on screen (the oldest is pushed out); the message list kept in memory is capped at 200 entries in `BroadcastVideo.vue` |
 | Lifetime | 8.2 s per message, then it is removed |
 | Animation | 8 s linear horizontal travel, driven by `100cqw` (container-query units) rather than `100vw`, because the stage is narrower than the window |
-| Reduced motion | `prefers-reduced-motion` turns the travel into a static display |
+| Reduced motion | **Not honoured** — the danmaku keeps travelling even when the system reports `prefers-reduced-motion: reduce`. The danmaku is a content stream, not decoration: pinned to the top-left it would pile up and cover the picture. (Fixed 2026-12-31, after it was seen stuck on the left on a machine with animation effects switched off.) |
 | Full screen | The danmaku layer stays **visible** in full screen; the input row and the open button are on the full-screen hidden list — the switch button stays visible on purpose, so the danmaku can still be turned off while watching full screen |
 | Display switch | The stage toolbar carries a danmaku switch (next to *Mute* / *Full screen*). Off = nothing is shown on screen; the messages are still received and can still be sent — this is a display switch, not a mute. The state is kept in `localStorage` under `hecate.danmaku` (default: on) |
 | Transport support | P2P only. `chatCanSend` is `transport === 'p2p' && !!roomId`; in WS mode the layer states *Chat is not available in WebSocket mode (P2P only)* and the send button stays disabled |

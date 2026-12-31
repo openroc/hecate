@@ -500,7 +500,7 @@ input[type='number'] {
      · .stage-tr         右上角频道 id 芯片
      · .stage-peer-panel peer 面板
      · .pl-panel / .pl-panel-live  轮播目录面板（开播前 / 开播中）
-     · .danmaku-input / .danmaku-open  弹幕输入条和它的入口按钮
+     · .danmaku-input / .stage-btn-chat  弹幕输入条和它的入口按钮
                           （全屏不能打字，沿用 .pl-panel 的先例；
                             弹幕**内容**在 .danmaku-layer 上，全屏照常可见）
 
@@ -527,7 +527,7 @@ input[type='number'] {
 .stage:fullscreen .pl-panel,
 .stage:fullscreen .pl-panel-live,
 .stage:fullscreen .danmaku-input,
-.stage:fullscreen .danmaku-open {
+.stage:fullscreen .stage-btn-chat {
   display: none;
 }
 
@@ -682,7 +682,8 @@ input[type='number'] {
    绝对定位铺满画面，超出画面的部分被裁掉。
 
    层本身 pointer-events:none —— 不挡视频的点击切换静音，也不挡底部工具条；
-   只有输入条（.danmaku-input）和入口按钮（.danmaku-open）接收鼠标事件。
+   只有输入条（.danmaku-input）接收鼠标事件
+   （入口按钮已经挪到工具条上，跟着工具条走）。
 
    横向动画用 transform + **容器查询单位**（100cqw）：
      起点 left:100%            = 贴在画面右缘之外；
@@ -730,38 +731,42 @@ input[type='number'] {
   }
 }
 
-/* 尊重系统的「减少动态效果」设置：不再横飞，改为静态显示在左上角 */
-@media (prefers-reduced-motion: reduce) {
-  .danmaku-item {
-    animation: none;
-    left: 12px;
-  }
-}
+/* 弹幕**不**跟随系统的「减少动态效果」设置。
+   2026-12-31：winlap 那台机器开了「动画效果 → 关」，命中原来的
+   @media (prefers-reduced-motion: reduce) 分支（animation:none; left:12px），
+   弹幕直接钉死在画面左侧、完全不横飞，看着像功能坏了。
+   弹幕是**内容流**不是装饰动效：钉在左上角时多条弹幕挤在同一点互相遮挡，
+   而且彻底失去「弹幕」的意义（主流直播在减少动态效果下同样保留滚动）。
+   所以这里不设媒体查询分支 —— 横飞由 .danmaku-item 的 animation 一律执行。 */
 
-/* 入口按钮 + 输入条：唯一接收鼠标事件的两块 */
-.danmaku-open {
-  position: absolute;
-  left: 12px;
-  bottom: 56px;
-  pointer-events: auto;
+/* 弹幕输入入口按钮：现在长在工具条上（紧挨弹幕开关），
+   所以不再自己绝对定位 —— 宽度按内容排，跟旁边 30×30 的图标按钮同一排。 */
+.stage-btn-chat {
+  width: auto;
+  padding: 0 10px;
   font-size: 12px;
+  font-weight: 500;
   color: #d6dae0;
-  background: rgba(0, 0, 0, 0.45);
+  white-space: nowrap;
+  border-radius: 9px;
+  background: rgba(255, 255, 255, 0.08);
   border: 1px solid rgba(255, 255, 255, 0.18);
-  border-radius: 8px;
-  padding: 4px 10px;
   cursor: pointer;
 }
 
-.danmaku-open:hover {
-  background: rgba(0, 0, 0, 0.62);
+.stage-btn-chat:hover {
+  background: rgba(255, 255, 255, 0.16);
 }
 
-.danmaku-open.is-off {
-  opacity: 0.55;
-  cursor: default;
+/* 输入条展开着：工具条那颗按钮变成「收起」，并且高亮一下，
+   免得用户点了没反应（原来点第二下毫无反应，输入条再也关不掉）。 */
+.stage-btn-chat.is-open {
+  color: #8fd7ff;
+  border-color: rgba(143, 215, 255, 0.45);
+  background: rgba(143, 215, 255, 0.12);
 }
 
+/* 输入条：唯一接收鼠标事件的那块（入口按钮已挪进工具条） */
 .danmaku-input {
   position: absolute;
   left: 12px;
@@ -816,6 +821,23 @@ input[type='number'] {
 .danmaku-send:disabled {
   opacity: 0.45;
   cursor: default;
+}
+
+/* 收起输入条的那颗 ×（在输入条最右端） */
+.danmaku-close {
+  font-size: 16px;
+  line-height: 1;
+  color: #b9c0c9;
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 6px;
+  padding: 3px 7px;
+  cursor: pointer;
+}
+
+.danmaku-close:hover {
+  color: #fff;
+  background: rgba(255, 255, 255, 0.18);
 }
 
 /* 说明 / 错误提示：都是如实告知，不静默失效 */

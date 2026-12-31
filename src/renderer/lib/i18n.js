@@ -225,6 +225,7 @@ const DICT = {
         'bv.peerRatePending': 'measuring…',
         // ---------------------------------------------------------- 弹幕（观众端聊天）
         'chat.open': 'Say something…',
+        'chat.close': 'Close',
         'chat.send': 'Send',
         'chat.sending': 'Sending…',
         'chat.inputPlaceholder': 'Type a message (Enter to send)',
@@ -455,6 +456,7 @@ const DICT = {
         'bv.peerRatePending': '测量中…',
         // ---------------------------------------------------------- 弹幕（观众端聊天）
         'chat.open': '说点什么…',
+        'chat.close': '收起',
         'chat.send': '发送',
         'chat.sending': '发送中…',
         'chat.inputPlaceholder': '输入内容（回车发送）',

@@ -78,6 +78,29 @@
         </button>
 
         <!--
+          弹幕输入入口（「Say something…」）。
+
+          原来它自己浮在画面左下角（.danmaku-open），跟工具条上的按钮
+          不在一条线上，得低头找；现在挪到弹幕开关**右侧**，
+          同一排里挨着它 —— 关掉弹幕顺手就能点开输入。
+
+          弹幕显示关掉时（danmakuOn = false）整颗按钮一起藏：
+          画面上都没有弹幕了，还杵着一个输入入口没有意义。
+
+          全屏时也藏（跟输入条同一条规则）：全屏不能打字。
+        -->
+        <button
+          v-if="danmakuOn"
+          type="button"
+          class="stage-btn stage-btn-chat"
+          :class="{ 'is-off': !chatCanSend, 'is-open': chatInputOpen }"
+          :title="chatCanSend ? (chatInputOpen ? t('chat.close') : t('chat.open')) : chatNote"
+          @click="toggleChatInput"
+        >
+          {{ chatInputOpen ? t('chat.close') : t('chat.open') }}
+        </button>
+
+        <!--
           工具条右侧的芯片组：静音告警 / 码率 / peers。
 
           为什么分组：.stage-chip 之前各自带 margin-left:auto，
@@ -441,12 +464,14 @@
         （全屏不能打字，沿用 .pl-panel 的先例）。
       -->
       <DanmakuLayer
+        ref="danmakuLayer"
         :messages="chatMessages"
         :visible="danmakuOn"
         :can-send="chatCanSend"
         :note="chatNote"
         :error="chatError"
         @send="onChatSend"
+        @open-change="chatInputOpen = $event"
       />
     </div>
   </div>
@@ -628,6 +653,29 @@ export default {
             } catch (e) {
                 // ignore（隐私模式下 localStorage 可能不可写）
             }
+        },
+        /**
+         * 打开弹幕输入条（工具条上「Say something…」按钮）。
+         *
+         * 入口按钮从弹幕层挪到了工具条，输入条本身仍在弹幕层里
+         * （悬在画面左下角），所以这里通过 $refs 去叫子组件的方法。
+         * 不能发（WS 模式 / 未入房）或弹幕显示关着时，子组件自己会拒绝，
+         * 父组件不重复判断这层逻辑。
+         */
+        openChatInput() {
+            const layer = this.$refs.danmakuLayer
+            if (layer && typeof layer.openInput === "function") layer.openInput()
+        },
+        /**
+         * 工具条上那颗「Say something…」现在是**开关**。
+         *
+         * 展开时文案变成「收起」，再点一下就把输入条收回去 ——
+         * 原来它只会 openInput，点第二下毫无反应，输入条就再也关不掉了。
+         * 收起时草稿保留（子组件那边的事）。
+         */
+        toggleChatInput() {
+            const layer = this.$refs.danmakuLayer
+            if (layer && typeof layer.toggleInput === "function") layer.toggleInput()
         },
         // =============================================================
         // common
@@ -2266,6 +2314,8 @@ export default {
             chatError: "",
             // 弹幕显示开关：只影响上屏，不影响收发
             danmakuOn: readDanmakuPref(),
+            // 弹幕输入条是不是展开着：工具条那颗按钮的文案/高亮跟着它走
+            chatInputOpen: false,
         }
     },
     mounted() {
@@ -2501,7 +2551,9 @@ export default {
     position: absolute;
     right: 12px;
     bottom: 56px;
-    width: 400px;
+    /* 400px 在「↑ 7.701 kbps ↓ 1.273 Mbps」这类真实带宽下会把速率挤成两行；
+       460px 经实测可让 id + 角色 + 上下行速率 + 累计字节在同一行完整排开。 */
+    width: 460px;
     max-width: calc(100% - 24px);
     padding: 10px 12px;
     border-radius: 12px;
@@ -2511,6 +2563,8 @@ export default {
     color: var(--ink);
     font-size: 12px;
     z-index: 6;
+    /* 舞台被缩得很窄（max-width 生效）或数字特别长时的兜底：宁可横向滚动，不裁内容 */
+    overflow-x: auto;
 }
 
 .stage-peer-head {
@@ -2538,16 +2592,22 @@ export default {
     gap: 8px;
     padding: 5px 0;
     border-top: 1px solid var(--border);
+    /* 每个 peer 一行到底：带宽数字带单位（bps / kbps / Mbps）时不能拆到第二行，
+       否则↑↓速率被竖着切开，「实时带宽」看起来像折叠坏了。 */
+    flex-wrap: nowrap;
+    white-space: nowrap;
 }
 
 .stage-peer-id {
     flex: none;
+    white-space: nowrap;
 }
 
 .stage-peer-tag {
     flex: none;
     color: var(--muted);
     font-size: 11px;
+    white-space: nowrap;
 }
 
 .stage-peer-rates {
@@ -2555,14 +2615,18 @@ export default {
     display: flex;
     gap: 10px;
     font-variant-numeric: tabular-nums;
+    flex: none;
+    white-space: nowrap;
 }
 
 .stage-peer-rates .up {
     color: #7ce0b0;
+    white-space: nowrap;
 }
 
 .stage-peer-rates .down {
     color: #9fc7ff;
+    white-space: nowrap;
 }
 
 .stage-peer-total {
@@ -2570,6 +2634,7 @@ export default {
     color: var(--muted);
     font-size: 11px;
     font-variant-numeric: tabular-nums;
+    white-space: nowrap;
 }
 
 /* 静音直播警告：当前文件的音轨解不出来（AC-3 / DTS 等） */
