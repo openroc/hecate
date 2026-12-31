@@ -222,6 +222,7 @@ instead of failing silently.
 | `node .smoke/i18n-check.js` | `ALIGNED` — **203 / 203** keys, order aligned, no duplicates |
 | `npx eslint src/renderer/components/DanmakuLayer.vue src/renderer/components/BroadcastVideo.vue src/main/p2p-chat.js` | 0 errors |
 | `node scripts/p2p-chat-test.js --peers 4 --room chat4#k9 --port-base 49860` | **101 / 101 assertions pass**, 0 failed |
+| `npm ci --dry-run` | no `EUSAGE` — `package-lock.json` is in sync with `package.json` (see *Build infrastructure* below) |
 | Dual-instance & packaged-app UI probes (CDP) | 16 / 16 PASS for input-row collapse (×, Esc, toolbar toggle, draft retention, display switch) on both broadcaster and viewer plus the packaged build; 12 / 12 PASS for peer-panel no-wrap across 6 bandwidth samples |
 
 ---
@@ -274,10 +275,21 @@ Published as GitHub Release **v0.4.0** assets by `.github/workflows/release.yml`
 - macOS: `hecate-app-0.4.0-x64.dmg`, `hecate-app-0.4.0-x64.dmg.blockmap`, `hecate-app-0.4.0-arm64.dmg`, `hecate-app-0.4.0-arm64.dmg.blockmap`
 
 A local Windows NSIS build (`dist_electron_v040\hecate-app-Setup-0.4.0.exe`,
-133,792,410 bytes, SHA-256
-`E221CE4D7C4650B869551463C1B98139639E792B362B40C96C2AB54226AF8B19`) was produced
-before the peer-panel fix; the GitHub Release asset is the authoritative one built from
-the `v0.4.0` tag. **Code signing: none** on any artifact.
+133,792,260 bytes, SHA-256
+`0C38CE95EF16629F8A00299DB36D27117F179CA2A4D0E7DA25B4A2B976490C08`) was produced
+locally and contains every fix listed above; the GitHub Release asset is the
+authoritative one built from the `v0.4.0` tag. **Code signing: none** on any artifact.
+
+### Build infrastructure
+
+- **`package-lock.json` was out of sync with `package.json`** — the committed lockfile was
+  missing parts of the `electron-builder@26.18.0` dependency tree
+  (`electron-builder-squirrel-windows`, `@electron/windows-sign`, `electron-winstaller`,
+  `postject`, …) and pinned `minimist@1.2.6` where `1.2.8` was required. The first CI run
+  failed in `npm ci` with `EUSAGE` *"`npm ci` can only install packages when your
+  `package.json` and `package-lock.json` are in sync"*. The lockfile was regenerated
+  (`npm install --package-lock-only`) and is now consistent; the change is purely additive
+  apart from the `minimist` bump.
 
 ---
 
