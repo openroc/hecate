@@ -422,9 +422,6 @@ const ANCESTOR_SET_MAX = 16
 const ANCESTOR_SET_ENTRY_LEN = 8
 /** 精确祖先集合在 STATE 载荷里的起始偏移（紧跟 Bloom 之后） */
 const ANCESTOR_SET_OFFSET = STATE_PAYLOAD_LEN_ANC
-/** STATE 载荷长度：基础 19 + 步骤 2 的 flags/children(2) = 21；步骤 3 再 + freeSlots(1) = 22 */
-const STATE_PAYLOAD_LEN = 21
-const STATE_PAYLOAD_LEN_EXT = 22
 /** 一帧最多带几个候选（一条连接的媒体关系上限就是 MAX_PEERS，实际用不满） */
 const CANDIDATES_PER_FRAME = 8
 /** 候选池最多留几个（超了淘汰最老的） */
@@ -6516,6 +6513,9 @@ module.exports = {
   FLAG_FILL,
   FLAG_BOOTSTRAP,
   MAX_PEERS,
+  // 宽限槽位与硬上限（导出给 scripts/p2p-relay-test.js 的连接数上限断言）
+  MAX_PEERS_GRACE,
+  HARD_PEER_LIMIT,
   MIN_MEDIA_RELATIONS,
   CACHE_MAX_PACKETS,
   CACHE_MAX_AGE_MS,

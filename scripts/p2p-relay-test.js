@@ -23,7 +23,11 @@ const {
   FRAME_STATE,
   FRAME_CANDIDATES,
   MAX_PEERS,
+  MAX_PEERS_GRACE,
+  HARD_PEER_LIMIT,
   CANDIDATE_ENTRY_LEN,
+  CANDIDATE_ENTRY_LEN_EXT,
+  FRAME_FLAG_CAND_CAPACITY,
 } = require('../src/main/p2p')
 
 /** 一条假的连接：write 会把字节投递给对端 */
@@ -66,6 +70,21 @@ class FakeConn extends EventEmitter {
 
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms))
+}
+
+/**
+ * 轮询等待某个条件成立（比固定 sleep 更抗 CI 负载抖动）。
+ * @param {() => boolean} fn 条件
+ * @param {number} timeoutMs 最长等待
+ * @returns {Promise<boolean>} 是否在超时前成立
+ */
+async function waitUntil(fn, timeoutMs = 2000, stepMs = 25) {
+  const deadline = Date.now() + timeoutMs
+  for (;;) {
+    if (fn()) return true
+    if (Date.now() >= deadline) return false
+    await sleep(stepMs)
+  }
 }
 
 let failures = 0
@@ -251,6 +270,9 @@ async function main() {
     `got=${received.leaf.length}`)
 
   console.log('\n-- 8. 每房间连接数上限 --')
+  // 8.1 替换策略（默认）：上限是「MAX_PEERS + 1 个宽限槽位」= HARD_PEER_LIMIT。
+  //     满员后多出来的那一条**先进宽限槽位待定**（等对端状态到了再裁决踢谁），
+  //     超出硬上限的连接直接拒接（_destroySoon 延迟 80ms 断开）。
   const hub = makeRoom('cap#k1', 'cap')
   const peers = []
   for (let i = 0; i < 10; i++) {
@@ -258,9 +280,37 @@ async function main() {
     hub._attach(c, { id: Buffer.from(String(i).padStart(16, '0'), 'hex') })
     peers.push(c)
   }
-  check('连接数被限制在 7', hub.conns.size === 7, `conns=${hub.conns.size}`)
-  check('多余的连接被主动断开', peers.filter((c) => c.destroyed).length >= 3,
-    `destroyed=${peers.filter((c) => c.destroyed).length}`)
+  check(
+    '连接数不超过硬上限',
+    hub.conns.size <= HARD_PEER_LIMIT,
+    `conns=${hub.conns.size} hard=${HARD_PEER_LIMIT}`
+  )
+  check(
+    '宽限槽位最多占 1 条',
+    hub.conns.size === MAX_PEERS + MAX_PEERS_GRACE,
+    `conns=${hub.conns.size}`
+  )
+  // 等 _destroySoon 的 80ms 延迟真正断开（轮询等待，别写死 sleep，抗 CI 负载抖动）
+  const destroyedOk = await waitUntil(() => peers.filter((c) => c.destroyed).length >= 2, 3000)
+  const destroyed = peers.filter((c) => c.destroyed).length
+  check('超出硬上限的连接被拒接断开', destroyedOk && destroyed >= 2, `destroyed=${destroyed}`)
+  check('拒接后连接数仍不超过硬上限', hub.conns.size <= HARD_PEER_LIMIT, `conns=${hub.conns.size}`)
+
+  // 8.2 对照组（replaceEnabled=false，替换策略之前的老行为）：
+  //     一到 MAX_PEERS 就立刻踢掉一个「既不是上游也不是下游」的连接。
+  const hubOld = makeRoom('capold#k1', 'capold', 'peer', { replaceEnabled: false })
+  const peersOld = []
+  for (let i = 0; i < 10; i++) {
+    const c = new FakeConn('q' + i)
+    hubOld._attach(c, { id: Buffer.from(String(i).padStart(16, '0'), 'hex') })
+    peersOld.push(c)
+  }
+  check('老模式：连接数被限制在 MAX_PEERS', hubOld.conns.size === MAX_PEERS, `conns=${hubOld.conns.size}`)
+  check(
+    '老模式：多余的连接被主动断开',
+    peersOld.filter((c) => c.destroyed).length >= 3,
+    `destroyed=${peersOld.filter((c) => c.destroyed).length}`
+  )
 
   console.log('\n-- 9. keep alive：保活应答 + 包序号同步 --')
   // 9.1 双方互发 PING / PONG
@@ -354,9 +404,16 @@ async function main() {
   // 10.1 候选帧的编解码
   const cr = makeRoom('cand#k1', 'cr', 'peer')
   const pkA = crypto.randomBytes(32)
+  // 步骤 3：条目长度由**帧头 flags bit0** 决定，编解码都靠同一个 flags
+  const crFlags = cr._candidateFrameFlags()
+  const crEntryLen = crFlags & FRAME_FLAG_CAND_CAPACITY ? CANDIDATE_ENTRY_LEN_EXT : CANDIDATE_ENTRY_LEN
   const enc = cr._encodeCandidates([cand(pkA, 3, 1)])
-  check('候选载荷长度 = 1 + 44', enc.length === 1 + CANDIDATE_ENTRY_LEN, `len=${enc.length}`)
-  const dec = cr._parseCandidates(enc)
+  check(
+    `候选载荷长度 = 1 + 条目长度（flags=0x${crFlags.toString(16)} -> ${crEntryLen} 字节）`,
+    enc.length === 1 + crEntryLen,
+    `len=${enc.length}`
+  )
+  const dec = cr._parseCandidates(enc, crFlags)
   check(
     '候选条目往返一致（publicKey / hop / relation）',
     !!dec && dec.length === 1 && dec[0].pk.equals(pkA) && dec[0].hop === 3 && dec[0].relation === 1
@@ -365,17 +422,22 @@ async function main() {
     '候选条目带上 appPeerId（8 字节）',
     !!dec && dec[0].appPeerId.length === 8
   )
-  check('长度不足的候选帧被整帧丢弃', cr._parseCandidates(Buffer.alloc(10)) === null)
-  check('count 与实际长度不符时整帧丢弃', cr._parseCandidates(enc.subarray(0, 30)) === null)
+  check('长度不足的候选帧被整帧丢弃', cr._parseCandidates(Buffer.alloc(10), crFlags) === null)
+  check('count 与实际长度不符时整帧丢弃', cr._parseCandidates(enc.subarray(0, 30), crFlags) === null)
   // 一帧最多 8 个候选（协议上限），超了整帧丢弃
-  const overCount = Buffer.alloc(1 + 9 * CANDIDATE_ENTRY_LEN)
+  const overCount = Buffer.alloc(1 + 9 * crEntryLen)
   overCount[0] = 9
-  check('count 超过单帧上限（8）时整帧丢弃', cr._parseCandidates(overCount) === null)
+  check('count 超过单帧上限（8）时整帧丢弃', cr._parseCandidates(overCount, crFlags) === null)
+  // 帧头 flags 决定条目长度：用错的 flags 解析必须整帧丢弃（长度对不上）
+  check(
+    '帧头 flags 决定条目长度（用错的 flags 整帧丢弃）',
+    cr._parseCandidates(enc, crFlags ^ FRAME_FLAG_CAND_CAPACITY) === null
+  )
 
   // 10.2 非法载荷不崩、且不入池
   const bad = makeRoom('candbad#k1', 'candbad', 'peer')
   bad.swarm = makeFakeSwarm()
-  bad._handleCandidates(null, Buffer.alloc(7))
+  bad._handleCandidates(null, Buffer.alloc(7), bad._candidateFrameFlags())
   check('非法长度的候选帧被拒收', bad.stats.candidatesRejected === 1, `rejected=${bad.stats.candidatesRejected}`)
   check('非法候选帧不会进池', bad.candidates.size === 0)
 
@@ -384,9 +446,9 @@ async function main() {
   pool.swarm = makeFakeSwarm()
   pool.hop = 5
   const pkDup = crypto.randomBytes(32)
-  pool._handleCandidates(null, pool._encodeCandidates([cand(pkDup, 1, 1)]))
+  pool._handleCandidates(null, pool._encodeCandidates([cand(pkDup, 1, 1)]), pool._candidateFrameFlags())
   check('收到的候选进了候选池', pool.candidates.size === 1, `pool=${pool.candidates.size}`)
-  pool._handleCandidates(null, pool._encodeCandidates([cand(pkDup, 1, 1)]))
+  pool._handleCandidates(null, pool._encodeCandidates([cand(pkDup, 1, 1)]), pool._candidateFrameFlags())
   check('重复的候选不重复进池', pool.candidates.size === 1, `pool=${pool.candidates.size}`)
   check('重复候选被记账', pool.stats.candidatesDup === 1, `dup=${pool.stats.candidatesDup}`)
 
@@ -398,7 +460,7 @@ async function main() {
   const kc2 = new FakeConn('kc')
   kc2.remotePublicKey = pkKnown
   known._attach(kc2, { id: Buffer.alloc(8, 1), publicKey: pkKnown })
-  known._handleCandidates(null, known._encodeCandidates([cand(pkKnown, 1, 1)]))
+  known._handleCandidates(null, known._encodeCandidates([cand(pkKnown, 1, 1)]), known._candidateFrameFlags())
   check('已经连上的 peer 不进候选池', known.candidates.size === 0, `pool=${known.candidates.size}`)
   check('已连接的候选被记账', known.stats.candidatesKnown === 1, `known=${known.stats.candidatesKnown}`)
 
@@ -408,7 +470,7 @@ async function main() {
   dial.hop = 5
   const pkNear = crypto.randomBytes(32)
   const pkFar = crypto.randomBytes(32)
-  dial._handleCandidates(null, dial._encodeCandidates([cand(pkNear, 1, 1), cand(pkFar, 9, 2)]))
+  dial._handleCandidates(null, dial._encodeCandidates([cand(pkNear, 1, 1), cand(pkFar, 9, 2)]), dial._candidateFrameFlags())
   check('只拨「更靠近主播」的候选', dial.swarm.calls.join.length === 1, `join=${dial.swarm.calls.join.length}`)
   check(
     '拨的是 hop 更小的那个',
@@ -419,22 +481,46 @@ async function main() {
   check('拨号走 hyperswarm 的连接管理（joinPeer）', typeof dial.swarm.calls.join[0] === 'string')
 
   // 10.6 连接数到上限时不拨号（否则新连接会被立刻踢掉，白抖一轮拓扑）
+  // 上限口径随替换策略变化：replace 模式封到硬上限 HARD_PEER_LIMIT，老模式封到 MAX_PEERS
   const capped = makeRoom('candcap#k1', 'candcap', 'peer')
   capped.swarm = makeFakeSwarm()
   capped.hop = 5
-  for (let i = 0; i < MAX_PEERS; i++) {
+  for (let i = 0; i < HARD_PEER_LIMIT; i++) {
     capped._attach(new FakeConn('c' + i), { id: Buffer.alloc(8, i + 1) })
   }
-  capped._handleCandidates(null, capped._encodeCandidates([cand(crypto.randomBytes(32), 1, 1)]))
+  capped._handleCandidates(
+    null,
+    capped._encodeCandidates([cand(crypto.randomBytes(32), 1, 1)]),
+    capped._candidateFrameFlags()
+  )
   check('连接数到上限时不拨号', capped.swarm.calls.join.length === 0, `join=${capped.swarm.calls.join.length}`)
-  check('连接数仍受 MAX_PEERS 约束', capped.conns.size === MAX_PEERS, `conns=${capped.conns.size}`)
+  check('连接数不超过硬上限', capped.conns.size <= HARD_PEER_LIMIT, `conns=${capped.conns.size}`)
+
+  // 10.6b 对照组：老模式（replaceEnabled = false）按 MAX_PEERS 封顶
+  const cappedOld = makeRoom('candcapold#k1', 'candcapold', 'peer', { replaceEnabled: false })
+  cappedOld.swarm = makeFakeSwarm()
+  cappedOld.hop = 5
+  for (let i = 0; i < MAX_PEERS; i++) {
+    cappedOld._attach(new FakeConn('o' + i), { id: Buffer.alloc(8, i + 1) })
+  }
+  cappedOld._handleCandidates(
+    null,
+    cappedOld._encodeCandidates([cand(crypto.randomBytes(32), 1, 1)]),
+    cappedOld._candidateFrameFlags()
+  )
+  check(
+    '老模式下连接数到 MAX_PEERS 时不拨号',
+    cappedOld.swarm.calls.join.length === 0,
+    `join=${cappedOld.swarm.calls.join.length}`
+  )
+  check('老模式连接数仍受 MAX_PEERS 约束', cappedOld.conns.size === MAX_PEERS, `conns=${cappedOld.conns.size}`)
 
   // 10.7 拨号超时算失败，撤掉 explicit 标记；同一候选最多拨 2 次
   const retry = makeRoom('candretry#k1', 'candretry', 'peer')
   retry.swarm = makeFakeSwarm()
   retry.hop = 5
   const pkRetry = crypto.randomBytes(32)
-  retry._handleCandidates(null, retry._encodeCandidates([cand(pkRetry, 1, 1)]))
+  retry._handleCandidates(null, retry._encodeCandidates([cand(pkRetry, 1, 1)]), retry._candidateFrameFlags())
   const rc = [...retry.candidates.values()][0]
   rc.dialAt = Date.now() - 60000 // 模拟拨号超时
   retry._dialCandidates()
@@ -449,7 +535,7 @@ async function main() {
   exp.swarm = makeFakeSwarm()
   exp.hop = 5
   const pkExp = crypto.randomBytes(32)
-  exp._handleCandidates(null, exp._encodeCandidates([cand(pkExp, 1, 1)]))
+  exp._handleCandidates(null, exp._encodeCandidates([cand(pkExp, 1, 1)]), exp._candidateFrameFlags())
   const ec = [...exp.candidates.values()][0]
   ec.at = Date.now() - 120000 // 超过 TTL
   exp._dialCandidates()
@@ -462,7 +548,7 @@ async function main() {
   conn.swarm = makeFakeSwarm()
   conn.hop = 5
   const pkConn = crypto.randomBytes(32)
-  conn._handleCandidates(null, conn._encodeCandidates([cand(pkConn, 1, 1)]))
+  conn._handleCandidates(null, conn._encodeCandidates([cand(pkConn, 1, 1)]), conn._candidateFrameFlags())
   const cc2 = new FakeConn('cc2')
   cc2.remotePublicKey = pkConn
   conn._onConnection(cc2, { id: Buffer.alloc(8, 9), publicKey: pkConn })
@@ -486,23 +572,25 @@ async function main() {
   await sleep(150)
   check('A 认主播为上游', A.parent === paA, `parent=${A.parent ? A.parent.name : 'null'}`)
   // B 告诉 A：X 可以当候选
-  A._handleCandidates(abA, A._encodeCandidates([cand(pkX, 1, 1)]))
+  A._handleCandidates(abA, A._encodeCandidates([cand(pkX, 1, 1)]), A._candidateFrameFlags())
   // 记录 A 发出去的候选帧（按连接分开存，才能检查「没把对端自己通告回去」）
+  // 同时记下帧头 flags —— 条目长度由它决定，解析时必须用同一个
   const sentByConn = new Map()
   const origWrite = A._writeFrame.bind(A)
   A._writeFrame = (conn2, type, flags, seq, payload) => {
-    if (type === FRAME_CANDIDATES) sentByConn.set(conn2, payload)
+    if (type === FRAME_CANDIDATES) sentByConn.set(conn2, { payload, flags })
     return origWrite(conn2, type, flags, seq, payload)
   }
   A._sendCandidates()
   A._writeFrame = origWrite
   const sentPks = []
   for (const f of sentByConn.values()) {
-    const items = A._parseCandidates(f)
+    const items = A._parseCandidates(f.payload, f.flags)
     if (items) for (const it of items) sentPks.push(it.pk.toString('hex'))
   }
-  const frameToC = A._parseCandidates(sentByConn.get(acA))
-  const pksToC = frameToC ? frameToC.map((it) => it.pk.toString('hex')) : []
+  const frameToC = sentByConn.get(acA)
+  const toCItems = frameToC ? A._parseCandidates(frameToC.payload, frameToC.flags) : null
+  const pksToC = toCItems ? toCItems.map((it) => it.pk.toString('hex')) : []
   check('A 确实通告了自己的媒体关系 peer', sentByConn.size > 0 && sentPks.length > 0, `frames=${sentByConn.size}`)
   check(
     '通告里不含「收到的候选」（不转发，防放大）',
@@ -525,7 +613,7 @@ async function main() {
   elect.swarm = makeFakeSwarm()
   elect.hop = 5
   const pkElect = crypto.randomBytes(32)
-  elect._handleCandidates(null, elect._encodeCandidates([cand(pkElect, 1, 1)]))
+  elect._handleCandidates(null, elect._encodeCandidates([cand(pkElect, 1, 1)]), elect._candidateFrameFlags())
   const el = new FakeConn('el')
   el.remotePublicKey = pkElect
   elect._onConnection(el, { id: Buffer.alloc(8, 9), publicKey: pkElect })
