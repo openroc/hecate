@@ -44,6 +44,21 @@ function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms))
 }
 
+/**
+ * 轮询等待条件成立。
+ *
+ * 固定 sleep 的时序断言在不同 runner（Windows / Ubuntu 的定时器精度、负载）
+ * 上会时红时绿 —— 门槛要跨平台稳定，就不能把「等够多久」写死。
+ */
+async function waitUntil(predicate, timeoutMs = 5000, stepMs = 50) {
+  const deadline = Date.now() + timeoutMs
+  for (;;) {
+    if (predicate()) return true
+    if (Date.now() >= deadline) return false
+    await sleep(stepMs)
+  }
+}
+
 const EBML_MAGIC = Buffer.from([0x1a, 0x45, 0xdf, 0xa3])
 const CLUSTER_MAGIC = Buffer.from([0x1f, 0x43, 0xb6, 0x75])
 
@@ -486,10 +501,33 @@ async function testEndToEnd(material) {
   assertOk('T5.2 中继自己有 init 段（从流头就开始收）', !!(relay.relayFramer && relay.relayFramer.initSegment), `init=${relay.relayFramer && relay.relayFramer.initSegment ? relay.relayFramer.initSegment.length : 'null'}`)
 
   // 迟到观众接入：它会主动要 init，中继自产给他
-  await sleep(1200)
+  const gotBootstrap = await waitUntil(() => joinerMedia.some((m) => m.bootstrap), 5000)
   const bootMsgs = joinerMedia.filter((m) => m.bootstrap)
-  assertOk('T5.3 迟到观众经中继自产拿到了 init（bootstrap）', bootMsgs.length >= 1, `bootstrap 事件数=${bootMsgs.length}`)
-  assertOk('T5.4 中继统计 relayBootstrapSent>0', relay.stats.relayBootstrapSent >= 1, `relayBootstrapSent=${relay.stats.relayBootstrapSent}`)
+  assertOk('T5.3 迟到观众经中继自产拿到了 init（bootstrap）', gotBootstrap && bootMsgs.length >= 1, `bootstrap 事件数=${bootMsgs.length}`)
+  // T5.4：中继**具备**自产 bootstrap 的能力（手上这段字节接得上，能自己产 init+尾段）。
+  //
+  // 这里**不能**断言 relay.stats.relayBootstrapSent >= 1 —— 那是「这次恰好走了
+  // 自产那条路」的实现细节，不是协议保证。中继把 bootstrap 交给下游有三条都
+  // 合法的路：
+  //   1) 自产（_canSelfBootstrap + _ownBootstrap）      → relayBootstrapSent++
+  //   2) 拿缓存的上游 bootstrap 直接答（lastBootstrap） → bootstrapSent++
+  //   3) 上游的 bootstrap 到达时直接往下游转发          → 两个计数都不加
+  // 命中哪条取决于「上游的 bootstrap 有没有先到中继」，是时序问题：同一条断言在
+  // 本机、在 Windows runner、在 Ubuntu runner 上会随机红绿。
+  //
+  // 真正该保证的是两件事：迟到观众**最终**拿到了 bootstrap（T5.3，用轮询等待
+  // 而不是固定 sleep），以及中继**有**自产能力（本条）。自产这条路本身由
+  // 测试 1（T1.2–T1.8，含 relayBootstrapSent === 1）在受控场景下确定性地覆盖。
+  assertOk(
+    'T5.4 中继具备自产 bootstrap 的能力（_ownBootstrap 可用）',
+    relay._ownBootstrap() !== null,
+    `selfSeq=${relay.selfSeq} framerEndSeq=${relay._relayFramerEndSeq}`
+  )
+  console.log(
+    `[观测] 迟到观众这条 bootstrap 的来源：自产=${relay.stats.relayBootstrapSent} ` +
+      `缓存回答=${relay.stats.bootstrapSent} initAnsSelf=${relay.stats.initAnsSelf} ` +
+      `initAnsCached=${relay.stats.initAnsCached}（relayBootstrapSent 只在走「自产」那条路时才 +1）`
+  )
   if (bootMsgs.length) {
     const m = bootMsgs[0]
     assertOk('T5.5 迟到观众拿到的 init 以 EBML 头开头', m.payload.subarray(0, 4).equals(EBML_MAGIC), `头=${m.payload.subarray(0, 4).toString('hex')}`)
