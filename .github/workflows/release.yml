@@ -7,6 +7,11 @@ on:
     tags:
       - 'v*'
   workflow_dispatch:
+    inputs:
+      tag:
+        description: '要发布的 tag（例如 v0.4.1）。留空则用触发时的 ref 名；只发布已存在的 tag，不会在分支上凭空造一个'
+        required: false
+        type: string
 
 permissions:
   contents: write
@@ -49,9 +54,13 @@ jobs:
 
       - name: Upload release assets (Windows)
         if: matrix.os == 'windows-latest'
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3.1.1
         with:
-          body_path: docs/release-notes-v0.4.0.md
+          # tag_name 默认值是「触发 workflow 的那个 tag」，从分支 push / 定时 /
+          # workflow_dispatch 触发时这个默认值不成立 —— 显式指定，别让它拿分支名当 tag。
+          tag_name: ${{ inputs.tag || github.ref_name }}
+          target_commitish: ${{ github.sha }}
+          body_path: docs/release-notes-${{ inputs.tag || github.ref_name }}.md
           fail_on_unmatched_files: true
           files: |
             dist_electron/*.exe
@@ -60,9 +69,11 @@ jobs:
 
       - name: Upload release assets (macOS)
         if: matrix.os == 'macos-latest'
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3.1.1
         with:
-          body_path: docs/release-notes-v0.4.0.md
+          tag_name: ${{ inputs.tag || github.ref_name }}
+          target_commitish: ${{ github.sha }}
+          body_path: docs/release-notes-${{ inputs.tag || github.ref_name }}.md
           fail_on_unmatched_files: true
           files: |
             dist_electron/*.dmg
