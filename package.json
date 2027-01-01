@@ -13,6 +13,8 @@
     "preview": "vite preview",
     "start": "electron .",
     "lint": "eslint .",
+    "test": "node scripts/ci-selftest.js",
+    "test:slow": "node scripts/ci-selftest.js --slow",
     "dist": "npm run build && electron-builder --win",
     "dist:dir": "npm run build && electron-builder --win --dir"
   },

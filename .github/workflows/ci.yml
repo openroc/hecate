@@ -1,0 +1,95 @@
+name: CI
+
+# 「门槛」工作流：每次 push / PR 都跑一遍
+#   1. npm ci      —— lockfile 与 package.json 不同步时**直接失败**
+#                      （v0.4.0 发布前就踩过这个坑：npm ci 报 EUSAGE，CI 全红）
+#   2. npm run lint
+#   3. npm run build
+#   4. npm test    —— 一组不依赖公网 DHT 的 P2P 自测脚本
+#
+# 慢速 / 需要公网 DHT / 含随机性的自测放在单独的 non-blocking job 里，
+# 失败不会让主流程变红（否则上线第一周门槛长期挂着，会让人习惯性忽略红灯）。
+
+on:
+  push:
+    branches:
+      - '**'
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# 同一个分支的新 push 来了就取消旧的一轮，避免排队
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  gate:
+    name: 门槛（${{ matrix.os }}）
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    defaults:
+      run:
+        # 显式用 bash：windows-latest 的默认 shell 是 pwsh，
+        # 这里用 bash 才能让两个平台跑同一份命令
+        shell: bash
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+
+      - name: Install dependencies
+        # 这一步就是「lockfile 同步」门槛：package.json 与 package-lock.json
+        # 对不上时 npm ci 会直接报错退出，不会装出一半的依赖
+        run: npm ci
+        env:
+          # 本机（国内）scripts/install-electron.js 默认走 npmmirror；CI 走官方源
+          ELECTRON_MIRROR: https://github.com/electron/electron/releases/download/
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Build
+        run: npm run build
+
+      - name: Self-test
+        # 阻塞集合：秒级、不依赖公网 DHT 的确定性自测
+        run: npm test
+
+  extended:
+    name: 扩展自测（非阻塞）
+    runs-on: windows-latest
+    timeout-minutes: 25
+    # 慢速 / 需要公网 DHT / 含随机性 —— 红了也不影响主门槛
+    continue-on-error: true
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+        env:
+          ELECTRON_MIRROR: https://github.com/electron/electron/releases/download/
+
+      - name: Self-test (slow / needs network)
+        run: npm run test:slow
