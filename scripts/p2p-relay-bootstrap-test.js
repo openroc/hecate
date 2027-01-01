@@ -5,6 +5,9 @@
 // 用法：
 //   node scripts/p2p-relay-bootstrap-test.js [--webm <真实 webm 路径>] [--chunks 40]
 //
+// 素材默认用脚本自己合成的 WebM（不依赖仓库外的文件）；
+// 想跑真实素材就加 --webm <路径>。
+//
 // 本脚本**不依赖 DHT、不依赖网络**：用进程内的假连接（FakeConn）把几个 P2PRoom
 // 串成一条链 pub ── relay ── joiner，帧按真实协议走同一套 _handleFrame 路径。
 //
@@ -29,9 +32,7 @@ const {
   FRAME_REQ,
   FLAG_BOOTSTRAP,
 } = require('../src/main/p2p')
-const { WebMFramer } = require('../src/main/webm')
-
-const DEFAULT_WEBM = 'H:/code/hecate-app-evidence/pubdht-public-dht.webm'
+const { WebMFramer, readId, readSize } = require('../src/main/webm')
 
 function arg(name, fallback) {
   const idx = process.argv.indexOf(`--${name}`)
@@ -118,23 +119,219 @@ function reqWantInit(frame) {
 }
 
 // ── 素材 ──────────────────────────────────────────────────────
-function loadChunks(webmPath, chunkCount, chunkSize) {
-  if (fs.existsSync(webmPath)) {
-    const buf = fs.readFileSync(webmPath)
-    const chunks = []
-    for (let off = 0; off < buf.length && chunks.length < chunkCount; off += chunkSize) {
-      chunks.push(Buffer.from(buf.subarray(off, Math.min(off + chunkSize, buf.length))))
-    }
-    return { chunks, source: webmPath }
+//
+// 自测素材必须自带。早先这里默认去读仓库外的绝对路径
+// （H:/code/hecate-app-evidence/...）：本机有、别人的 clone 没有，
+// 而读不到时的兜底是「合成的非 WebM 字节」——素材静默退化，
+// 于是变成「本机 24 条断言全过、CI 上 init 段为空」的隐蔽红灯。
+//
+// 现在默认合成一段结构合法的 WebM（EBML 头 + Segment(unknown size)
+// + Info + Tracks + 一串 Cluster），并且**关键帧与非关键帧 Cluster 都有**，
+// 这样「尾段必须从关键帧 Cluster 开始」才是真的在判定，而不是恒真。
+
+/** EBML 长度字段（VINT）：按最小字节数编码（0x7f / 0x3fff ... 是「未知长度」的哨兵） */
+function vintSize(value) {
+  if (value < 0x7f) return Buffer.from([0x80 | value])
+  if (value < 0x3fff) {
+    const b = Buffer.alloc(2)
+    b.writeUInt16BE(0x4000 | value, 0)
+    return b
   }
-  // 兜底：合成非 WebM 数据（用来测「非 WebM 保护」），这里也拿它当素材
+  if (value < 0x1fffff) {
+    const b = Buffer.alloc(3)
+    b.writeUIntBE(0x200000 | value, 0, 3)
+    return b
+  }
+  const b = Buffer.alloc(4)
+  b.writeUIntBE(0x10000000 | value, 0, 4)
+  return b
+}
+
+/** EBML 元素 ID：按最短长度编码（readId 靠前导 1 位判定长度） */
+function idBytes(id) {
+  let len = 4
+  while (len > 1 && (id >>> ((len - 1) * 8)) === 0) len--
+  const b = Buffer.alloc(len)
+  b.writeUIntBE(id, 0, len)
+  return b
+}
+
+/** 一个完整的 EBML 元素：ID + 长度 + 内容 */
+function element(id, content) {
+  return Buffer.concat([idBytes(id), vintSize(content.length), content])
+}
+
+/** EBML 头 */
+function synthEbmlHeader() {
+  return element(
+    0x1a45dfa3,
+    Buffer.concat([
+      element(0x4286, Buffer.from([0x01])), // EBMLVersion
+      element(0x42f7, Buffer.from([0x01])), // EBMLReadVersion
+      element(0x42f2, Buffer.from([0x04])), // EBMLMaxIDLength
+      element(0x42f3, Buffer.from([0x08])), // EBMLMaxSizeLength
+      element(0x4282, Buffer.from('webm', 'latin1')), // DocType
+      element(0x4287, Buffer.from([0x02])), // DocTypeVersion
+      element(0x4285, Buffer.from([0x02])), // DocTypeReadVersion
+    ])
+  )
+}
+
+/** Segment 头：直播流的长度未知（unknown size） */
+function synthSegmentHeader() {
+  return Buffer.concat([
+    idBytes(0x18538067),
+    Buffer.from([0x01, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff]),
+  ])
+}
+
+/** 一个 Cluster：Timecode + 一个 SimpleBlock */
+function synthCluster(timecodeMs, keyframe, bodyLen) {
+  const body = Buffer.alloc(bodyLen)
+  for (let i = 0; i < bodyLen; i++) body[i] = (i * 31 + timecodeMs) & 0xff
+  // SimpleBlock 内容的第一个字节就是关键帧标志位（webm.js 就看这一位）
+  const blockContent = Buffer.concat([Buffer.from([keyframe ? 0x80 : 0x00]), body])
+  const tc = Buffer.from([(timecodeMs >> 8) & 0xff, timecodeMs & 0xff])
+  const content = Buffer.concat([element(0xe7, tc), element(0xa3, blockContent)])
+  return Buffer.concat([idBytes(0x1f43b675), vintSize(content.length), content])
+}
+
+/** 合成一段 WebM 直播流；每 8 个 Cluster 一个关键帧 */
+function synthWebM(totalBytes) {
+  const head = Buffer.concat([
+    synthEbmlHeader(),
+    synthSegmentHeader(),
+    element(
+      0x1549a966, // Info
+      Buffer.concat([
+        element(0x2ad7b1, Buffer.from([0x0f, 0x42, 0x40])), // TimecodeScale = 1000000
+        element(0x4d80, Buffer.from('hecate-selftest', 'latin1')),
+        element(0x5741, Buffer.from('hecate-selftest', 'latin1')),
+      ])
+    ),
+    element(
+      0x1654ae6b, // Tracks
+      element(
+        0xae, // TrackEntry
+        Buffer.concat([
+          element(0xd7, Buffer.from([0x01])), // TrackNumber
+          element(0x73c5, Buffer.from([0x00, 0x01])), // TrackUID
+          element(0x83, Buffer.from([0x01])), // TrackType = video
+          element(0x86, Buffer.from('V_VP8', 'latin1')), // CodecID
+          element(
+            0xe0, // Video
+            Buffer.concat([
+              element(0xb0, Buffer.from([0x01, 0x40])), // PixelWidth = 320
+              element(0xba, Buffer.from([0x00, 0xf0])), // PixelHeight = 240
+            ])
+          ),
+        ])
+      )
+    ),
+  ])
+
+  const parts = [head]
+  const clusters = []
+  let len = head.length
+  let tc = 0
+  let idx = 0
+  while (len < totalBytes) {
+    const keyframe = idx % 8 === 0
+    const start = len
+    const cl = synthCluster(tc, keyframe, 4000)
+    parts.push(cl)
+    len += cl.length
+    clusters.push({ start, end: len, keyframe })
+    tc += 40
+    idx += 1
+  }
+  const bytes = Buffer.concat(parts).subarray(0, totalBytes)
+  const full = clusters.filter((c) => c.end <= totalBytes)
+  return {
+    bytes,
+    keyframes: full.filter((c) => c.keyframe).length,
+    nonKeyframes: full.filter((c) => !c.keyframe).length,
+  }
+}
+
+/** 按 chunkSize 切分字节流 */
+function splitChunks(buf, chunkCount, chunkSize) {
   const chunks = []
-  for (let i = 0; i < chunkCount; i++) chunks.push(Buffer.alloc(chunkSize, i & 0xff))
-  return { chunks, source: 'synthetic(non-webm)' }
+  for (let off = 0; off < buf.length && chunks.length < chunkCount; off += chunkSize) {
+    chunks.push(Buffer.from(buf.subarray(off, Math.min(off + chunkSize, buf.length))))
+  }
+  return chunks
+}
+
+function loadChunks(webmPath, chunkCount, chunkSize) {
+  if (webmPath && fs.existsSync(webmPath)) {
+    const buf = fs.readFileSync(webmPath)
+    return {
+      chunks: splitChunks(buf, chunkCount, chunkSize),
+      source: webmPath,
+      keyframes: null,
+      nonKeyframes: null,
+    }
+  }
+  const synth = synthWebM(chunkCount * chunkSize)
+  return {
+    chunks: splitChunks(synth.bytes, chunkCount, chunkSize),
+    source: webmPath ? `${webmPath}（不存在，已改用合成素材）` : 'synthetic(webm)',
+    keyframes: synth.keyframes,
+    nonKeyframes: synth.nonKeyframes,
+  }
+}
+
+/**
+ * 尾段的第一个 Cluster 是不是关键帧 Cluster。
+ *
+ * 直接读字节判定，不能用 framer 的 clusters[0]：prune() 会把更早的
+ * Cluster 从 clusters 里剔掉，剩下的第一个未必是尾段真正的第一个 Cluster。
+ *
+ * 判定口径必须和 webm.js 一致：
+ *  - **Cluster 内只要有任一 SimpleBlock 带关键帧位**就算关键帧 Cluster
+ *    （webm.js 也是这么标的），只看第一个 SimpleBlock 会误判；
+ *  - Cluster 自己的长度字段可能是「未知长度」（直播流常态），所以按子元素
+ *    顺序一路走到下一个 Cluster 为止，不能拿 Cluster 长度当边界。
+ */
+function tailStartsWithKeyframeCluster(tail) {
+  if (!tail || tail.length < 8) return false
+  if (!tail.subarray(0, 4).equals(CLUSTER_MAGIC)) return false
+  const size = readSize(tail, 4)
+  if (!size) return false
+  let p = 4 + size.length
+  while (p < tail.length) {
+    const cid = readId(tail, p)
+    if (!cid) return false
+    if (cid.id === 0x1f43b675) return false // 走到下一个 Cluster 了：本 Cluster 没有关键帧
+    const csize = readSize(tail, p + cid.length)
+    if (!csize || csize.unknown) return false
+    const contentStart = p + cid.length + csize.length
+    const contentEnd = contentStart + csize.value
+    if (cid.id === 0xa3) {
+      // SimpleBlock：内容首字节就是关键帧标志位
+      if (tail[contentStart] & 0x80) return true
+    } else if (cid.id === 0xa0) {
+      // BlockGroup：里面的 Block(0xa1) 同样带关键帧标志位
+      let q = contentStart
+      while (q < contentEnd) {
+        const bid = readId(tail, q)
+        if (!bid) break
+        const bsize = readSize(tail, q + bid.length)
+        if (!bsize || bsize.unknown) break
+        const bStart = q + bid.length + bsize.length
+        if (bid.id === 0xa1 && tail[bStart] & 0x80) return true
+        q = bStart + bsize.value
+      }
+    }
+    p = contentEnd
+  }
+  return false
 }
 
 // ── 测试 1：中继自产 bootstrap ────────────────────────────────
-async function testRelaySelfBootstrap(chunks) {
+async function testRelaySelfBootstrap(material) {
+  const { chunks } = material
   const room = new P2PRoom('relay-self#t1', { role: 'peer' })
   // 直接把分片当作「从上游收到的媒体帧」喂进去（连续、seq 从 1 开始）
   for (let i = 0; i < chunks.length; i++) {
@@ -180,19 +377,18 @@ async function testRelaySelfBootstrap(chunks) {
   )
 
   // 尾段必须从**关键帧** Cluster 开始
-  // （整段 payload 一起解析：单独解析尾段的话 Cluster 落在顶层，会被跳过）
-  const parse = new WebMFramer()
-  parse.push(Buffer.from(payload))
-  const firstCluster = parse.clusters[0] || parse.current
-  const startsAtKeyframe = !!firstCluster && firstCluster.keyframe === true
-  assertOk('T1.8 尾段从关键帧 Cluster 开始（不退化到普通 Cluster）', startsAtKeyframe, `首个 Cluster=${firstCluster ? JSON.stringify(firstCluster) : 'null'}`)
+  // （直接读尾段字节判定：framer 的 prune 会把更早的 Cluster 剔出 clusters，
+  //  clusters[0] 未必是尾段真正的第一个 Cluster）
+  const startsAtKeyframe = tailStartsWithKeyframeCluster(tail)
+  assertOk('T1.8 尾段从关键帧 Cluster 开始（不退化到普通 Cluster）', startsAtKeyframe, `尾段首 Cluster 是否关键帧=${startsAtKeyframe}`)
 
   room.stop()
   return { boot, tail, selfSeq }
 }
 
 // ── 测试 2：横向请求者不能自产 ────────────────────────────────
-async function testLateralRequester(chunks) {
+async function testLateralRequester(material) {
+  const { chunks } = material
   const room = new P2PRoom('relay-lateral#t2', { role: 'peer' })
   for (let i = 0; i < chunks.length; i++) {
     room._handleMedia({ write() {}, destroy() {} }, 0, i + 1, chunks[i])
@@ -218,7 +414,7 @@ async function testLateralRequester(chunks) {
 }
 
 // ── 测试 3：新 peer 主动要 init ───────────────────────────────
-async function testActiveInitRequest(chunks) {
+async function testActiveInitRequest() {
   const room = new P2PRoom('joiner#t3', { role: 'peer' })
   const up = new FakeConn('up')
   room._attach(up, {})
@@ -251,7 +447,8 @@ async function testNonWebmGuard() {
 }
 
 // ── 测试 5：端到端 pub ── relay ── joiner ─────────────────────
-async function testEndToEnd(chunks) {
+async function testEndToEnd(material) {
+  const { chunks } = material
   const pubFramer = new WebMFramer()
   const pub = new P2PRoom('e2e#t5', {
     role: 'pub',
@@ -336,20 +533,33 @@ async function testEndToEnd(chunks) {
 }
 
 async function main() {
-  const webmPath = arg('webm', DEFAULT_WEBM)
+  const webmPath = arg('webm', '')
   const chunkCount = Number.parseInt(arg('chunks', '40'), 10)
   const chunkSize = Number.parseInt(arg('chunk-size', '16384'), 10)
-  const { chunks, source } = loadChunks(webmPath, chunkCount, chunkSize)
+  const material = loadChunks(webmPath, chunkCount, chunkSize)
 
-  console.log(`素材：${source}`)
-  console.log(`分片：${chunks.length} 片，每片 ${chunkSize} B`)
+  console.log(`素材：${material.source}`)
+  console.log(`分片：${material.chunks.length} 片，每片 ${chunkSize} B`)
+  if (material.keyframes !== null) {
+    console.log(`Cluster：关键帧 ${material.keyframes} 个 / 非关键帧 ${material.nonKeyframes} 个`)
+  }
   console.log('')
 
-  await testRelaySelfBootstrap(chunks)
-  await testLateralRequester(chunks)
-  await testActiveInitRequest(chunks)
+  // 素材自检：关键帧与非关键帧 Cluster 都得有，否则「尾段从关键帧开始」
+  // 这条断言就是恒真的，测不出东西。
+  if (material.keyframes !== null) {
+    assertOk(
+      'M.1 素材里同时有关键帧和非关键帧 Cluster',
+      material.keyframes > 0 && material.nonKeyframes > 0,
+      `关键帧=${material.keyframes} 非关键帧=${material.nonKeyframes}`
+    )
+  }
+
+  await testRelaySelfBootstrap(material)
+  await testLateralRequester(material)
+  await testActiveInitRequest()
   await testNonWebmGuard()
-  await testEndToEnd(chunks)
+  await testEndToEnd(material)
 
   console.log('── 断言 ─────────────────────────────')
   let failed = 0
@@ -362,7 +572,11 @@ async function main() {
   process.exit(failed ? 1 : 0)
 }
 
-main().catch((err) => {
-  console.error('测试异常：', err)
-  process.exit(2)
-})
+module.exports = { synthWebM, loadChunks, tailStartsWithKeyframeCluster }
+
+if (require.main === module) {
+  main().catch((err) => {
+    console.error('测试异常：', err)
+    process.exit(2)
+  })
+}
