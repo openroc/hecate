@@ -312,6 +312,30 @@ function simTests() {
   }
 }
 
+// ── 本地 DHT 引导节点 ───────────────────────────────────────────────────────
+//
+// 返回 null 表示**本环境不允许 bind UDP 端口**（受限的 CI runner 会直接报
+// permission denied）。这不是断言失败：真实组网段需要开本地 UDP 端口，
+// 环境不给就整段跳过并明确打出来 —— 不能让「环境不支持」记成「测试失败」，
+// 也不能让它悄悄变成「跑过了」。
+// 环境不允许 bind UDP 时的原因（供 main() 在汇总里如实说明）
+let envSkipReason = ''
+
+async function startLocalDht(port) {
+  const dht = HyperDHT.bootstrapper(port, '127.0.0.1')
+  try {
+    await dht.io.bind()
+  } catch (err) {
+    const msg = err && err.message ? err.message : String(err)
+    console.log('[chat] 本环境不允许 bind UDP 端口（' + msg + '）→ 跳过真实组网段')
+    envSkipReason = msg
+    try { await dht.destroy() } catch (e) { /* ignore */ }
+    return null
+  }
+  await dht.resume()
+  return dht
+}
+
 // ── C 段：真实多 peer 组网 ─────────────────────────────────────────────────
 async function meshTests(opts) {
   console.log('')
@@ -321,9 +345,8 @@ async function meshTests(opts) {
   const bootPort = opts.portBase
   const peerPortBase = opts.portBase + 1
 
-  const dht = HyperDHT.bootstrapper(bootPort, '127.0.0.1')
-  await dht.io.bind()
-  await dht.resume()
+  const dht = await startLocalDht(bootPort)
+  if (!dht) return null
   console.log('[chat] 本地 DHT 引导节点已起 127.0.0.1:' + bootPort)
 
   const instances = []
@@ -559,9 +582,8 @@ async function mixedTests(opts) {
 
   const bootPort = opts.portBase + 10
   const room = opts.room + 'x'
-  const dht = HyperDHT.bootstrapper(bootPort, '127.0.0.1')
-  await dht.io.bind()
-  await dht.resume()
+  const dht = await startLocalDht(bootPort)
+  if (!dht) return null
 
   const mk = (capable, dhtPort, role) => {
     const r = new P2PRoom(room, {
@@ -767,6 +789,9 @@ async function main() {
   const failed = assertions.filter((a) => !a.ok)
   console.log('')
   console.log('=== 汇总 ===')
+  if (envSkipReason) {
+    console.log('[chat] 注意：真实组网段（C/D）因环境限制未执行（' + envSkipReason + '），覆盖面小于本机全量运行')
+  }
   console.log('[chat] 断言总数 ' + assertions.length + '，通过 ' + (assertions.length - failed.length) + '，失败 ' + failed.length)
   if (failed.length) {
     for (const f of failed) console.log('[chat][FAIL] ' + f.name + (f.detail ? ' -- ' + f.detail : ''))

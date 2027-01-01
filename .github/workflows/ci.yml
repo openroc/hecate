@@ -92,4 +92,8 @@ jobs:
           ELECTRON_MIRROR: https://github.com/electron/electron/releases/download/
 
       - name: Self-test (slow / needs network)
+        # p2p-chat-test.js 的 C/D 段要 bind 本地 UDP 端口开真实组网，
+        # 受限的 runner 会直接拒绝（permission denied）；脚本会明确打印
+        # 「跳过真实组网段」并只跑 A/B 段 —— 那是环境受限，不是断言失败，
+        # 但也说明组网路径这次没被覆盖到。
         run: npm run test:slow
