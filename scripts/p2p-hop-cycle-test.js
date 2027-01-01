@@ -1232,13 +1232,30 @@ async function testProposalCommit() {
       pump(n3, l31.a); sample(); pump(n1, l31.b); sample()
     }
     const detected = n1.stats.parentCycleDetected + n2.stats.parentCycleDetected + n3.stats.parentCycleDetected
-    assertOk(
-      'T9.7 三节点并发提议**确实会提交出成环的父边**（提交瞬间采样证实；这是 P1b 的残余窗口）',
-      commitCycles > 0,
-      `commitCycles=${commitCycles} everCyclic=${everCyclic} detected=${detected} ` +
-        `committed=${n1.stats.proposalCommitted}/${n2.stats.proposalCommitted}/${n3.stats.proposalCommitted} ` +
-        `rejectedCycle=${n1.stats.proposalRejectedCycle + n2.stats.proposalRejectedCycle + n3.stats.proposalRejectedCycle}`
+    // T9.7：**观测项，不是门槛判据**。
+    //
+    // 这一段是 P1b 的残余窗口（没有主播裁决时，三节点并发提议**可能**把一条
+    // 成环的父边真的提交出去）。它的作用是给 9.16–9.18 的 P1c 修复做对照基线：
+    // 「同样的场景，加上主播协同提交后就再也提交不出成环父边」。
+    //
+    // 不能把它写成「必须复现成环」的门槛断言：复现与否取决于 60ms settle 的
+    // 时序精度（Linux / Windows 的事件循环与定时器精度不同 —— 实测 Windows
+    // 复现、Ubuntu 不复现）。把「缺陷必须存在」当门槛，会让 CI 随平台时序
+    // 随机红绿：既拦不住回退，也没人看得出红的是什么。
+    //
+    // 真正的判据是下面两条：
+    //   - T9.8  自愈收敛：最终父边森林必须无环；
+    //   - T9.16 P1c 提交层零成环（同一场景 + 主播裁决）。
+    // 残余窗口的**量化分布**由 scripts/p2p-proposal-residual-test.js 负责
+    // （40 轮测量，属非阻塞集合）。
+    const reproduced = commitCycles > 0
+    console.log(
+      `[观测] P1b 残余窗口：commitCycles=${commitCycles}（${reproduced ? '本轮复现' : '本轮未复现'}）` +
+        ` everCyclic=${everCyclic} detected=${detected}`
     )
+    if (reproduced) {
+      console.log('[观测] 本地模式下确实提交出了成环父边（已知缺陷），是否被自愈收敛由 T9.8 判定')
+    }
     assertOk(
       'T9.8 该成环**被自愈机制收敛**：最终父边森林无环',
       !parentForestCyclic([n1, n2, n3]),
