@@ -37,8 +37,6 @@
 const { EventEmitter } = require('events')
 const { P2PRoom } = require('../src/main/p2p')
 
-const HOP_UNKNOWN = 0xffff
-
 // ── 假连接：进程内字节管道（与 p2p-hop-cycle-test.js 同款）──
 class FakeConn extends EventEmitter {
   constructor(name) {
@@ -321,7 +319,6 @@ async function oneRoundRootDeep(i, settleMs) {
       proposalMode: true, proposalRoot: true, proposalSettleMs: settleMs,
     })
   const m1 = mk('m1'), m2 = mk('m2'), n1 = mk('n1'), n2 = mk('n2'), n3 = mk('n3')
-  const spine = [m1, m2]
   const ringNodes = [n1, n2, n3]
   const rooms = [m1, m2, n1, n2, n3]
 

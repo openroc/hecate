@@ -10,7 +10,6 @@ var log4js = require("log4js");
 //
 process.stdout.on("error", (err) => {
     if (err && err.code === "EPIPE") return;
-    // eslint-disable-next-line no-console
     console.error("stdout error:", err);
 });
 
@@ -30,7 +29,6 @@ if (LOG_FILE) {
             categories: { default: { appenders: ['out', 'file'], level: 'debug' } }
         });
     } catch (err) {
-        // eslint-disable-next-line no-console
         console.error('configure log file failed:', err);
     }
 }

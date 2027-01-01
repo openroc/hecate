@@ -24,10 +24,8 @@
 const { EventEmitter } = require('events')
 const { P2PRoom } = require('../src/main/p2p')
 
-const HOP_UNKNOWN = 0xffff
 const FRAME_PROPOSE_RESULT = 0x09
 const PROPOSE_ACCEPT = 1
-const PROPOSE_REJECT = 2
 const PROPOSE_REASON_NONE = 0
 
 /**

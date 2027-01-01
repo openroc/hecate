@@ -740,7 +740,7 @@ function testAncestorGuard() {
 
 // ── 测试 7：第三轮 P1「精确祖先集合 + 确定性拆环 + 转发去重」────────
 async function testAncestorExact() {
-  const { _bloomAdd, _bloomTest, ANCESTOR_BLOOM_BYTES } = require('../src/main/p2p')
+  const { _bloomAdd, ANCESTOR_BLOOM_BYTES } = require('../src/main/p2p')
   const tick = () => new Promise((r) => setImmediate(r))
 
   // 7a: 精确集合沿链传播（主播 -> n2），并真的进了 STATE 帧
@@ -1063,8 +1063,6 @@ async function testConcurrentElectionWire() {
 //   4) 陈旧 / 重复 / 乱序 / 已撤回的要约会不会被误处理？
 const FRAME_PROPOSE = 0x08
 const FRAME_PROPOSE_RESULT = 0x09
-const PROPOSE_ACCEPT = 1
-const PROPOSE_REJECT = 2
 const PROPOSE_WITHDRAW = 3
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
@@ -1208,11 +1206,10 @@ async function testProposalCommit() {
     n2._electParent()
     n3._electParent()
     let everCyclic = false
-    let cyclesSeen = 0
     // 采样点放在**每一帧**之后（不是每一轮之后）——
     // 「环出现过又被拆掉」如果发生在同一轮内，按轮采样会漏掉。
     const sample = () => {
-      if (parentForestCyclic([n1, n2, n3])) { everCyclic = true; cyclesSeen += 1 }
+      if (parentForestCyclic([n1, n2, n3])) { everCyclic = true }
     }
     // **提交期采样**：在每次父边落定（`_commitParent`）之后立刻检查**已落定森林**。
     // 这是区分两件事的关键：
@@ -1640,7 +1637,6 @@ async function testProposalRootV2() {
     const ghostHex = '0badc0de0badc0de'
     const ghostId = Buffer.from(ghostHex, 'hex')
     const targetHex = p2.peerId.toString('hex')
-    const ghostKey = `${ghostHex}->${targetHex}`
     // 造一条**非活边**的候选边（提议方是一个不存在的子节点），批准两个版本
     root._rootDecideProposal(l1.a, ghostId, 900, Buffer.from(p2.peerId))
     root._rootDecideProposal(l1.a, ghostId, 901, Buffer.from(p2.peerId))

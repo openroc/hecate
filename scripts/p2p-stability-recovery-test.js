@@ -30,7 +30,6 @@
 const { EventEmitter } = require('events')
 const { P2PRoom } = require('../src/main/p2p')
 
-const HOP_UNKNOWN = 0xffff
 /** PROPOSE_RESULT 的 reason（与 p2p.js 里的常量同值） */
 const PROPOSE_REASON_MUTUAL = 2
 const PROPOSE_REASON_NO_ROUTE = 5
@@ -132,7 +131,7 @@ async function main() {
   {
     // T3：候选存在，但**全被祖先守卫拦下** -> 「全被跳过」
     const r = mkRoom('t3')
-    const { conn, p } = attachPeer(r, '0102030405060708', { hop: 2 })
+    const { p } = attachPeer(r, '0102030405060708', { hop: 2 })
     // 它的祖先集合里包含我 -> 选它会成环 -> 守卫必须拦下
     p.ancestorSet = [Buffer.from(r.peerId)]
     p.ancestorSetTruncated = false
@@ -189,7 +188,7 @@ async function main() {
     check('T4 降权冷却 >= 30s', demotedAt - Date.now() > 25000,
       `remaining ${demotedAt - Date.now()}ms`)
     // 降权生效：选举时跳过它
-    const { conn, p } = attachPeer(r, 'aabbccddeeff0011', { hop: 1 })
+    const { conn } = attachPeer(r, 'aabbccddeeff0011', { hop: 1 })
     r._electParent()
     check('T4 选举跳过被降权的对端', r.stats.electSkipDemoted === 1,
       `got ${r.stats.electSkipDemoted}`)
@@ -213,8 +212,8 @@ async function main() {
   {
     const r = mkRoom('t5')
     const a = attachPeer(r, '0a0a0a0a0a0a0a0a', { seq: 10, hop: 1 })
-    const b = attachPeer(r, '0b0b0b0b0b0b0b0b', { seq: 5, hop: 2 })
-    const c = attachPeer(r, '0c0c0c0c0c0c0c0c', { seq: 1, hop: 3 })
+    attachPeer(r, '0b0b0b0b0b0b0b0b', { seq: 5, hop: 2 })
+    attachPeer(r, '0c0c0c0c0c0c0c0c', { seq: 1, hop: 3 })
     // 一个「只在 peer 表里、但没有建立连接」的对端 -> 不该被选
     r.peers.set(new FakeConn('ghost'), {
       id: Buffer.from('dedededededededede', 'hex'), seq: 9999, hop: 0, parentId: null, role: 'peer',
@@ -321,7 +320,7 @@ async function main() {
     r.parent = parent.conn
     r.hop = 4
     const same = attachPeer(r, '2200000000000000', { hop: 4, ageMs: 60000 })
-    const deeper = attachPeer(r, '3300000000000000', { hop: 5, ageMs: 60000 })
+    attachPeer(r, '3300000000000000', { hop: 5, ageMs: 60000 })
     const sent = r._maybeElectSecondaryParent()
     check('T8 比我更深的候选被拒（secondarySkipHop = 1）',
       r.stats.secondarySkipHop === 1, `got ${r.stats.secondarySkipHop}`)

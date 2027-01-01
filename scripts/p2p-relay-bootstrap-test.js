@@ -1,6 +1,6 @@
 'use strict'
 //
-// A+B 验证：① 新 peer 主动要 init　② 中继自产 bootstrap
+// A+B 验证：① 新 peer 主动要 init ② 中继自产 bootstrap
 //
 // 用法：
 //   node scripts/p2p-relay-bootstrap-test.js [--webm <真实 webm 路径>] [--chunks 40]
@@ -289,7 +289,6 @@ async function testEndToEnd(chunks) {
   assertOk('T5.2 中继自己有 init 段（从流头就开始收）', !!(relay.relayFramer && relay.relayFramer.initSegment), `init=${relay.relayFramer && relay.relayFramer.initSegment ? relay.relayFramer.initSegment.length : 'null'}`)
 
   // 迟到观众接入：它会主动要 init，中继自产给他
-  const before = joinerMedia.length
   await sleep(1200)
   const bootMsgs = joinerMedia.filter((m) => m.bootstrap)
   assertOk('T5.3 迟到观众经中继自产拿到了 init（bootstrap）', bootMsgs.length >= 1, `bootstrap 事件数=${bootMsgs.length}`)
